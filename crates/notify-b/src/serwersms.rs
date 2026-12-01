@@ -51,15 +51,30 @@ impl Notifier for Serwersms {
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
         let mut data = JsonMap::new();
-        copy_keys(&mut data, config, &[("username", "serwersmsUsername"), ("password", "serwersmsPassword")]);
-        data.insert("text".into(), json!(ctx.msg.chars().filter(char::is_ascii).collect::<String>()));
+        copy_keys(
+            &mut data,
+            config,
+            &[
+                ("username", "serwersmsUsername"),
+                ("password", "serwersmsPassword"),
+            ],
+        );
+        data.insert(
+            "text".into(),
+            json!(ctx.msg.chars().filter(char::is_ascii).collect::<String>()),
+        );
         copy_keys(&mut data, config, &[("sender", "serwersmsSenderName")]);
         if cfg_str(config, "serwersmsRecipientType") == "group" {
             copy_keys(&mut data, config, &[("group_id", "serwersmsGroupId")]);
         } else {
             copy_keys(&mut data, config, &[("phone", "serwersmsPhoneNumber")]);
         }
-        let resp = post_json(&ctx.http, &api("https://api2.serwersms.pl/messages/send_sms"), &Value::Object(data)).await?;
+        let resp = post_json(
+            &ctx.http,
+            &api("https://api2.serwersms.pl/messages/send_sms"),
+            &Value::Object(data),
+        )
+        .await?;
         let body = json_body(resp).await?;
         if !body.get("success").is_some_and(truthy) {
             match body.get("error") {
@@ -84,11 +99,19 @@ mod tests {
     #[tokio::test]
     async fn phone_strips_non_ascii() {
         let m = mock(200, r#"{"success":true}"#).await;
-        let c = cfg(json!({"serwersmsUsername": "webapi_u", "serwersmsPassword": "p", "serwersmsPhoneNumber": "48500",
-            "serwersmsSenderName": "Kuma", "serwersmsRecipientType": "phone"}));
-        assert_eq!(Serwersms.send(&c, &ctx_down()).await.ok().as_deref(), Some(SENT));
+        let c = cfg(
+            json!({"serwersmsUsername": "webapi_u", "serwersmsPassword": "p", "serwersmsPhoneNumber": "48500",
+            "serwersmsSenderName": "Kuma", "serwersmsRecipientType": "phone"}),
+        );
+        assert_eq!(
+            Serwersms.send(&c, &ctx_down()).await.ok().as_deref(),
+            Some(SENT)
+        );
         let r = m.one();
-        assert_eq!((r.method.as_str(), r.path()), ("POST", "/messages/send_sms"));
+        assert_eq!(
+            (r.method.as_str(), r.path()),
+            ("POST", "/messages/send_sms")
+        );
         assert_eq!(
             r.json(),
             json!({"username": "webapi_u", "password": "p", "text": "[My Site] [ Down] connection refused",
@@ -98,17 +121,35 @@ mod tests {
 
     #[tokio::test]
     async fn group_and_api_error() {
-        let m = mock(200, r#"{"success":false,"error":{"code":1001,"type":"auth","message":"bad"}}"#).await;
+        let m = mock(
+            200,
+            r#"{"success":false,"error":{"code":1001,"type":"auth","message":"bad"}}"#,
+        )
+        .await;
         let c = cfg(json!({"serwersmsRecipientType": "group", "serwersmsGroupId": "g1"}));
-        let e = Serwersms.send(&c, &ctx_test()).await.err().map(|e| e.to_string());
-        assert_eq!(e.as_deref(), Some("SerwerSMS.pl API returned error code 1001 (auth) with error message: bad"));
+        let e = Serwersms
+            .send(&c, &ctx_test())
+            .await
+            .err()
+            .map(|e| e.to_string());
+        assert_eq!(
+            e.as_deref(),
+            Some("SerwerSMS.pl API returned error code 1001 (auth) with error message: bad")
+        );
         assert_eq!(m.one().json()["group_id"], "g1");
     }
 
     #[tokio::test]
     async fn unexpected_response() {
         let _m = mock(200, "{}").await;
-        let e = Serwersms.send(&cfg(json!({})), &ctx_test()).await.err().map(|e| e.to_string());
-        assert_eq!(e.as_deref(), Some("SerwerSMS.pl API returned an unexpected response"));
+        let e = Serwersms
+            .send(&cfg(json!({})), &ctx_test())
+            .await
+            .err()
+            .map(|e| e.to_string());
+        assert_eq!(
+            e.as_deref(),
+            Some("SerwerSMS.pl API returned an unexpected response")
+        );
     }
 }

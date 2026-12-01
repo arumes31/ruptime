@@ -12,11 +12,17 @@ async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::R
     // The UP/DOWN symbols would be replaced with `???` by gtx-messaging
     let text = ctx.msg.replace("🔴 ", "").replace("✅ ", "");
     let form = [
-        ("from", cfg_str(config, "gtxMessagingFrom").trim().to_string()),
+        (
+            "from",
+            cfg_str(config, "gtxMessagingFrom").trim().to_string(),
+        ),
         ("to", cfg_str(config, "gtxMessagingTo").trim().to_string()),
         ("text", text),
     ];
-    let url = format!("{base}/smsc/sendsms/{}/json", cfg_str(config, "gtxMessagingApiKey"));
+    let url = format!(
+        "{base}/smsc/sendsms/{}/json",
+        cfg_str(config, "gtxMessagingApiKey")
+    );
     nu::send(ctx.http.post(url).form(&form)).await?;
     Ok(nu::SENT.into())
 }
@@ -32,7 +38,11 @@ impl Notifier for GtxMessaging {
     fn fields(&self) -> Vec<Field> {
         vec![
             Field::password("gtxMessagingApiKey", "API Key").required(),
-            Field::text("gtxMessagingFrom", "From Phone Number / Transmission Path Originating Address (TPOA)").required(),
+            Field::text(
+                "gtxMessagingFrom",
+                "From Phone Number / Transmission Path Originating Address (TPOA)",
+            )
+            .required(),
             Field::text("gtxMessagingTo", "To Phone Number").required(),
         ]
     }
@@ -50,17 +60,32 @@ mod tests {
     #[tokio::test]
     async fn sends_form() {
         let m = mock(200, "{}").await;
-        let c = cfg(json!({"gtxMessagingApiKey": "key", "gtxMessagingFrom": " Kuma ", "gtxMessagingTo": "+4912 "}));
+        let c = cfg(
+            json!({"gtxMessagingApiKey": "key", "gtxMessagingFrom": " Kuma ", "gtxMessagingTo": "+4912 "}),
+        );
         for ctx in [test_ctx(), down_ctx()] {
-            assert_eq!(send_to(&m.url, &c, &ctx).await.ok().as_deref(), Some("Sent Successfully."));
+            assert_eq!(
+                send_to(&m.url, &c, &ctx).await.ok().as_deref(),
+                Some("Sent Successfully.")
+            );
         }
         let r = m.requests();
-        assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/smsc/sendsms/key/json"));
-        assert_eq!(r[0].header("content-type"), "application/x-www-form-urlencoded");
+        assert_eq!(
+            (r[0].method.as_str(), r[0].path()),
+            ("POST", "/smsc/sendsms/key/json")
+        );
+        assert_eq!(
+            r[0].header("content-type"),
+            "application/x-www-form-urlencoded"
+        );
         let f = |s: &str| s.to_string();
         assert_eq!(
             r[1].form(),
-            vec![("from".into(), f("Kuma")), ("to".into(), f("+4912")), ("text".into(), f("[My Site] [Down] beat msg"))]
+            vec![
+                ("from".into(), f("Kuma")),
+                ("to".into(), f("+4912")),
+                ("text".into(), f("[My Site] [Down] beat msg"))
+            ]
         );
     }
 }

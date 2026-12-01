@@ -26,9 +26,9 @@ impl Notifier for Nextcloudtalk {
         vec![
             Field::text("host", "Nextcloud host").required(),
             Field::text("conversationToken", "Conversation token").required(),
-            Field::password("botSecret", "Bot secret")
-                .required()
-                .help("Installing a Nextcloud Talk bot requires administrative access to the server."),
+            Field::password("botSecret", "Bot secret").required().help(
+                "Installing a Nextcloud Talk bot requires administrative access to the server.",
+            ),
             Field::bool("sendSilentUp", "Send UP silently"),
             Field::bool("sendSilentDown", "Send DOWN silently"),
         ]
@@ -37,7 +37,8 @@ impl Notifier for Nextcloudtalk {
         // See https://nextcloud-talk.readthedocs.io/en/latest/bots/#sending-a-chat-message
         let random = hex::encode(rand::random::<[u8; 32]>());
         let signature = sign(&cfg_str(config, "botSecret"), &random, &ctx.msg)?;
-        let silent = (nu::is_up(ctx) && cfg_bool(config, "sendSilentUp")) || (nu::is_down(ctx) && cfg_bool(config, "sendSilentDown"));
+        let silent = (nu::is_up(ctx) && cfg_bool(config, "sendSilentUp"))
+            || (nu::is_down(ctx) && cfg_bool(config, "sendSilentDown"));
         let url = format!(
             "{}/ocs/v2.php/apps/spreed/api/v1/bot/{}/message",
             cfg_str(config, "host"),
@@ -64,28 +65,50 @@ mod tests {
     use crate::test_util::*;
 
     fn config(url: &str) -> JsonMap {
-        cfg(json!({"host": url, "conversationToken": "conv", "botSecret": "s3cret", "sendSilentUp": true}))
+        cfg(
+            json!({"host": url, "conversationToken": "conv", "botSecret": "s3cret", "sendSilentUp": true}),
+        )
     }
 
     #[tokio::test]
     async fn signed_message() {
         let m = mock(201, "").await;
-        assert_eq!(Nextcloudtalk.send(&config(&m.url), &down_ctx()).await.ok().as_deref(), Some("Sent Successfully."));
+        assert_eq!(
+            Nextcloudtalk
+                .send(&config(&m.url), &down_ctx())
+                .await
+                .ok()
+                .as_deref(),
+            Some("Sent Successfully.")
+        );
         Nextcloudtalk.send(&config(&m.url), &up_ctx()).await.ok();
         let r = m.requests();
-        assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/ocs/v2.php/apps/spreed/api/v1/bot/conv/message"));
+        assert_eq!(
+            (r[0].method.as_str(), r[0].path()),
+            ("POST", "/ocs/v2.php/apps/spreed/api/v1/bot/conv/message")
+        );
         assert_eq!(r[0].header("ocs-apirequest"), "true");
         let random = r[0].header("x-nextcloud-talk-bot-random");
         assert_eq!(random.len(), 64);
-        assert_eq!(r[0].header("x-nextcloud-talk-bot-signature"), sign("s3cret", &random, "[My Site] [🔴 Down] beat msg").unwrap_or_default());
-        assert_eq!(r[0].json(), json!({"message": "[My Site] [🔴 Down] beat msg", "silent": false}));
+        assert_eq!(
+            r[0].header("x-nextcloud-talk-bot-signature"),
+            sign("s3cret", &random, "[My Site] [🔴 Down] beat msg").unwrap_or_default()
+        );
+        assert_eq!(
+            r[0].json(),
+            json!({"message": "[My Site] [🔴 Down] beat msg", "silent": false})
+        );
         assert_eq!(r[1].json()["silent"], true);
     }
 
     #[tokio::test]
     async fn non_201_is_error() {
         let m = mock(200, "").await;
-        let e = Nextcloudtalk.send(&config(&m.url), &test_ctx()).await.err().map(|e| e.to_string());
+        let e = Nextcloudtalk
+            .send(&config(&m.url), &test_ctx())
+            .await
+            .err()
+            .map(|e| e.to_string());
         assert_eq!(e.as_deref(), Some("Nextcloud Talk Error 200"));
     }
 }

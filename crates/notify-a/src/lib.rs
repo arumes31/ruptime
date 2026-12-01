@@ -3,8 +3,6 @@ use std::sync::Arc;
 
 use kuma_plugin::Notifier;
 
-pub mod p360messenger;
-pub mod p46elks;
 pub mod alerta;
 pub mod alertnow;
 pub mod aliyun_sms;
@@ -60,6 +58,8 @@ pub mod onebot;
 pub mod onechat;
 pub mod onesender;
 pub mod ooredoo;
+pub mod p360messenger;
+pub mod p46elks;
 #[cfg(test)]
 mod test_util;
 

@@ -14,7 +14,10 @@ pub fn Login() -> impl IntoView {
         let navigate = navigate.clone();
         leptos::task::spawn_local(async move {
             if let Ok(st) = api::get::<AuthStatus>("/api/auth/status").await {
-                let replace = NavigateOptions { replace: true, ..Default::default() };
+                let replace = NavigateOptions {
+                    replace: true,
+                    ..Default::default()
+                };
                 if st.setup_required {
                     navigate("/setup", replace);
                 } else if st.logged_in {
@@ -39,14 +42,20 @@ pub fn Login() -> impl IntoView {
             username: username.get_untracked(),
             password: password.get_untracked(),
             remember: remember.get_untracked(),
-            token: token_required.get_untracked().then(|| token.get_untracked().trim().to_string()),
+            token: token_required
+                .get_untracked()
+                .then(|| token.get_untracked().trim().to_string()),
         };
         processing.set(true);
         leptos::task::spawn_local(async move {
             match api::post::<_, LoginResponse>("/api/auth/login", &body).await {
                 Ok(LoginResponse::Ok { me }) => {
                     error.set(None);
-                    state::app().auth.set(Some(AuthStatus { setup_required: false, logged_in: true, me: Some(me) }));
+                    state::app().auth.set(Some(AuthStatus {
+                        setup_required: false,
+                        logged_in: true,
+                        me: Some(me),
+                    }));
                     navigate("/dashboard", NavigateOptions::default());
                 }
                 Ok(LoginResponse::TwoFactorRequired) => {

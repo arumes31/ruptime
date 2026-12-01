@@ -10,7 +10,10 @@ const BASE: &str = "https://smsapi.free-mobile.fr";
 pub struct Freemobile;
 
 async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
-    let url = format!("{base}/sendmsg?msg={}", encode_uri_component(&ctx.msg.replacen('🔴', "⛔️", 1)));
+    let url = format!(
+        "{base}/sendmsg?msg={}",
+        encode_uri_component(&ctx.msg.replacen('🔴', "⛔️", 1))
+    );
     let body = json!({"user": cfg_str(config, "freemobileUser"), "pass": cfg_str(config, "freemobilePass")});
     nu::post_json(&ctx.http, &url, &body).await?;
     Ok(nu::SENT.into())
@@ -44,11 +47,23 @@ mod tests {
     async fn sends() {
         let m = mock(200, "").await;
         let c = cfg(json!({"freemobileUser": "u", "freemobilePass": "p"}));
-        assert_eq!(send_to(&m.url, &c, &test_ctx()).await.ok().as_deref(), Some("Sent Successfully."));
+        assert_eq!(
+            send_to(&m.url, &c, &test_ctx()).await.ok().as_deref(),
+            Some("Sent Successfully.")
+        );
         send_to(&m.url, &c, &down_ctx()).await.ok();
         let r = m.requests();
-        assert_eq!((r[0].method.as_str(), r[0].uri.as_str()), ("POST", "/sendmsg?msg=Test%20message"));
+        assert_eq!(
+            (r[0].method.as_str(), r[0].uri.as_str()),
+            ("POST", "/sendmsg?msg=Test%20message")
+        );
         assert_eq!(r[0].json(), json!({"user": "u", "pass": "p"}));
-        assert_eq!(r[1].query(), vec![("msg".to_string(), "[My Site] [⛔️ Down] beat msg".to_string())]);
+        assert_eq!(
+            r[1].query(),
+            vec![(
+                "msg".to_string(),
+                "[My Site] [⛔️ Down] beat msg".to_string()
+            )]
+        );
     }
 }

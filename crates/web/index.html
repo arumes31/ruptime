@@ -6,11 +6,13 @@
   <title>ruptime</title>
   <link data-trunk rel="copy-file" href="assets/icon.svg">
   <link data-trunk rel="copy-file" href="assets/favicon.ico">
+  <link data-trunk rel="copy-file" href="assets/sw.js">
   <link data-trunk rel="copy-dir" href="assets/lang">
   <link data-trunk rel="copy-file" href="assets/LICENSE-uptime-kuma.txt">
   <link rel="icon" href="/favicon.ico">
   <link data-trunk rel="css" href="style.css">
-  <link data-trunk rel="rust" data-wasm-opt="z">
+  <!-- data-wasm-opt="0": trunk would otherwise download binaryen (wasm-opt) for release builds; builds must work offline. -->
+  <link data-trunk rel="rust" data-wasm-opt="0">
 </head>
 <body></body>
 </html>

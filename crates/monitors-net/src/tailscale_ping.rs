@@ -44,7 +44,8 @@ pub fn parse_output(output: &str) -> Result<f64, String> {
 async fn run(host: &str, interval: i32) -> Result<String, String> {
     let timeout = Duration::from_secs_f64(f64::from(interval.max(1)) * 0.8);
     let mut cmd = tokio::process::Command::new("tailscale");
-    cmd.args(["ping", "--c", "1", host])
+    // --until-direct=false: newer tailscale exits non-zero after a relayed (DERP) pong otherwise
+    cmd.args(["ping", "--c", "1", "--until-direct=false", host])
         .stdin(Stdio::null())
         .kill_on_drop(true);
     let out = tokio::time::timeout(timeout, cmd.output())

@@ -78,11 +78,15 @@ thread_local! {
 type RawDict = HashMap<String, serde_json::Value>;
 
 fn parse(s: &str) -> HashMap<String, String> {
-    serde_json::from_str::<RawDict>(s).map(strings).unwrap_or_default()
+    serde_json::from_str::<RawDict>(s)
+        .map(strings)
+        .unwrap_or_default()
 }
 
 fn strings(m: RawDict) -> HashMap<String, String> {
-    m.into_iter().filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string()))).collect()
+    m.into_iter()
+        .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string())))
+        .collect()
 }
 
 fn i18n() -> I18n {
@@ -99,7 +103,11 @@ pub fn match_locale<'a>(candidates: impl IntoIterator<Item = &'a str>) -> &'stat
         if let Some(c) = known(loc) {
             return c;
         }
-        let alt = if loc.len() == 2 { format!("{loc}-{}", loc.to_uppercase()) } else { loc.chars().take(2).collect() };
+        let alt = if loc.len() == 2 {
+            format!("{loc}-{}", loc.to_uppercase())
+        } else {
+            loc.chars().take(2).collect()
+        };
         if let Some(c) = known(&alt) {
             return c;
         }
@@ -120,7 +128,11 @@ pub fn init() -> &'static str {
             v
         })
         .unwrap_or_default();
-    let cands: Vec<&str> = stored.as_deref().into_iter().chain(browser.iter().map(String::as_str)).collect();
+    let cands: Vec<&str> = stored
+        .as_deref()
+        .into_iter()
+        .chain(browser.iter().map(String::as_str))
+        .collect();
     match_locale(cands)
 }
 
@@ -133,9 +145,19 @@ pub fn locale() -> String {
 pub fn set_locale(code: &str) {
     let code = match_locale([code]).to_string();
     crate::state::local_set("locale", &code);
-    if let Some(el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.document_element()) {
+    if let Some(el) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.document_element())
+    {
         let _ = el.set_attribute("lang", &code);
-        let _ = el.set_attribute("dir", if RTL.contains(&code.as_str()) { "rtl" } else { "ltr" });
+        let _ = el.set_attribute(
+            "dir",
+            if RTL.contains(&code.as_str()) {
+                "rtl"
+            } else {
+                "ltr"
+            },
+        );
     }
     let i = i18n();
     if code == "en" {
@@ -156,8 +178,12 @@ pub fn set_locale(code: &str) {
 
 fn lookup(key: &str) -> String {
     let i = i18n();
-    let hit = i.dict.with(|d| d.as_ref().and_then(|d| d.get(key).filter(|s| !s.is_empty()).cloned()));
-    hit.or_else(|| EN.with(|en| en.get(key).cloned())).unwrap_or_else(|| key.to_string())
+    let hit = i.dict.with(|d| {
+        d.as_ref()
+            .and_then(|d| d.get(key).filter(|s| !s.is_empty()).cloned())
+    });
+    hit.or_else(|| EN.with(|en| en.get(key).cloned()))
+        .unwrap_or_else(|| key.to_string())
 }
 
 /// Translate `key` (reactive). Falls back to English, then to the key itself.
@@ -176,7 +202,9 @@ pub fn tn(key: &str, n: i64) -> String {
 }
 
 pub fn interpolate(s: &str, args: &[&str]) -> String {
-    args.iter().enumerate().fold(s.to_string(), |acc, (i, a)| acc.replace(&format!("{{{i}}}"), a))
+    args.iter().enumerate().fold(s.to_string(), |acc, (i, a)| {
+        acc.replace(&format!("{{{i}}}"), a)
+    })
 }
 
 /// vue-i18n plural choice: 2 forms = (one | many), 3 forms = (zero | one | many).
@@ -188,7 +216,12 @@ pub fn plural(s: &str, n: i64) -> String {
         _ => 0,
     };
     let n_str = n.to_string();
-    parts.get(idx).unwrap_or(&s).trim().replace("{n}", &n_str).replace("{count}", &n_str)
+    parts
+        .get(idx)
+        .unwrap_or(&s)
+        .trim()
+        .replace("{n}", &n_str)
+        .replace("{count}", &n_str)
 }
 
 #[cfg(test)]
@@ -209,7 +242,10 @@ mod tests {
         assert_eq!(plural("{n} hour | {n} hours", 1), "1 hour");
         assert_eq!(plural("{n} hour | {n} hours", 24), "24 hours");
         assert_eq!(plural("none | one | {n} many", 0), "none");
-        assert_eq!(interpolate("Signed in as {0}", &["bob"]), "Signed in as bob");
+        assert_eq!(
+            interpolate("Signed in as {0}", &["bob"]),
+            "Signed in as bob"
+        );
         assert!(EN.with(|en| en.contains_key("Dashboard")));
     }
 }

@@ -17,8 +17,12 @@ pub fn api(url: &str) -> String {
 /// Test build: never reaches the real provider (unset base -> dead local port).
 #[cfg(test)]
 pub fn api(url: &str) -> String {
-    let base = API_BASE.with(|b| b.borrow().clone()).unwrap_or_else(|| "http://127.0.0.1:9".into());
-    let Ok(u) = url::Url::parse(url) else { return base };
+    let base = API_BASE
+        .with(|b| b.borrow().clone())
+        .unwrap_or_else(|| "http://127.0.0.1:9".into());
+    let Ok(u) = url::Url::parse(url) else {
+        return base;
+    };
     let query = u.query().map(|q| format!("?{q}")).unwrap_or_default();
     format!("{base}{}{query}", u.path())
 }
@@ -32,14 +36,23 @@ pub fn monitor_url(ctx: &NotifyContext) -> Option<String> {
 
 /// `heartbeatJSON["timezone"]` and `heartbeatJSON["localDateTime"]`, `None` for test sends.
 pub fn local_time(ctx: &NotifyContext) -> Option<(String, String)> {
-    let hb = heartbeat_json(ctx.heartbeat.as_ref()?);
-    let s = |k: &str| hb.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    let hb = heartbeat_json(ctx.heartbeat.as_ref()?, ctx);
+    let s = |k: &str| {
+        hb.get(k)
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
     Some((s("timezone"), s("localDateTime")))
 }
 
 /// Copy config values into a JSON payload under new names, skipping missing keys
 /// (JavaScript drops `undefined` properties when serializing).
-pub fn copy_keys(out: &mut kuma_plugin::kuma_core::JsonMap, config: &kuma_plugin::kuma_core::JsonMap, pairs: &[(&str, &str)]) {
+pub fn copy_keys(
+    out: &mut kuma_plugin::kuma_core::JsonMap,
+    config: &kuma_plugin::kuma_core::JsonMap,
+    pairs: &[(&str, &str)],
+) {
     for (to, from) in pairs {
         if let Some(v) = config.get(*from) {
             out.insert((*to).to_string(), v.clone());

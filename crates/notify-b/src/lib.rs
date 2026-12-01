@@ -60,9 +60,9 @@ pub mod wxpusher;
 pub mod yzj;
 pub mod zoho_cliq;
 
-mod util;
 #[cfg(test)]
 mod testutil;
+mod util;
 
 pub fn all() -> Vec<Arc<dyn Notifier>> {
     vec![

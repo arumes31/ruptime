@@ -17,7 +17,10 @@ impl Notifier for Nostr {
     }
     fn fields(&self) -> Vec<Field> {
         vec![
-            Field::textarea("relays", "Nostr relays").required().placeholder("wss://127.0.0.1:7777/").help("One relay URL per line"),
+            Field::textarea("relays", "Nostr relays")
+                .required()
+                .placeholder("wss://127.0.0.1:7777/")
+                .help("One relay URL per line"),
             Field::password("sender", "Sender Private Key (nsec)").required(),
             Field::textarea("recipients", "Recipients Public Keys (npub)")
                 .required()

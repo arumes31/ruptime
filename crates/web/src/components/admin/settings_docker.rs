@@ -1,8 +1,8 @@
 //! Settings > Docker Hosts (upstream components/settings/Docker.vue + DockerHostDialog.vue). OWNER: web-admin agent.
 use super::common::{options, static_options};
-use super::crud::{text_input, CrudItem, CrudList};
-use kuma_core::DockerHost;
+use super::crud::{CrudItem, CrudList, text_input};
 use crate::i18n::t;
+use kuma_core::DockerHost;
 use leptos::prelude::*;
 
 impl CrudItem for DockerHost {

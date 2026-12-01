@@ -1,23 +1,25 @@
 //! Settings > Tags (upstream components/settings/Tags.vue + TagEditDialog.vue). OWNER: web-admin agent.
-use crate::components::confirm::{confirm};
-use crate::components::toast::{toast_error, toast_result};
-use crate::components::modal::{Modal};
 use crate::api;
+use crate::components::confirm::confirm;
+use crate::components::modal::Modal;
 use crate::components::tags::TAG_COLORS;
-use kuma_core::Tag;
+use crate::components::toast::{toast_error, toast_result};
 use crate::i18n::t;
+use kuma_core::Tag;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 #[component]
 pub fn TagsSettings() -> impl IntoView {
     let tags = RwSignal::new(Vec::<Tag>::new());
-    let load = move || spawn_local(async move {
-        match api::get::<Vec<Tag>>("/api/tags").await {
-            Ok(t) => tags.set(t),
-            Err(e) => toast_error(e),
-        }
-    });
+    let load = move || {
+        spawn_local(async move {
+            match api::get::<Vec<Tag>>("/api/tags").await {
+                Ok(t) => tags.set(t),
+                Err(e) => toast_error(e),
+            }
+        })
+    };
     load();
     let open = RwSignal::new(false);
     let edit = RwSignal::new(Tag::default());

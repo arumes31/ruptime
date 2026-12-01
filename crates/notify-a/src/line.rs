@@ -18,8 +18,12 @@ async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::R
                 Status::Up => "[✅ Up]",
                 _ => return Ok(nu::SENT.into()),
             };
-            let hb = nu::heartbeat_json(h);
-            let name = ctx.monitor.as_ref().map(|m| m.name.as_str()).unwrap_or_default();
+            let hb = nu::heartbeat_json(h, ctx);
+            let name = ctx
+                .monitor
+                .as_ref()
+                .map(|m| m.name.as_str())
+                .unwrap_or_default();
             format!(
                 "UptimeKuma Alert: {label}\nName: {name} \n{}\nTime ({}): {}",
                 hb["msg"].as_str().unwrap_or_default(),
@@ -28,11 +32,15 @@ async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::R
             )
         }
     };
-    let body = json!({"to": config.get("lineUserID"), "messages": [{"type": "text", "text": text}]});
+    let body =
+        json!({"to": config.get("lineUserID"), "messages": [{"type": "text", "text": text}]});
     let req = ctx
         .http
         .post(format!("{base}/v2/bot/message/push"))
-        .header("Authorization", format!("Bearer {}", cfg_str(config, "lineChannelAccessToken")))
+        .header(
+            "Authorization",
+            format!("Bearer {}", cfg_str(config, "lineChannelAccessToken")),
+        )
         .json(&body);
     nu::send(req).await?;
     Ok(nu::SENT.into())
@@ -48,7 +56,11 @@ impl Notifier for Line {
     }
     fn fields(&self) -> Vec<Field> {
         vec![
-            Field::password("lineChannelAccessToken", "Channel access token (Long-lived)").required(),
+            Field::password(
+                "lineChannelAccessToken",
+                "Channel access token (Long-lived)",
+            )
+            .required(),
             Field::text("lineUserID", "Your user ID").required(),
         ]
     }
@@ -67,16 +79,30 @@ mod tests {
         let m = mock(200, "{}").await;
         let c = cfg(json!({"lineChannelAccessToken": "tok", "lineUserID": "U1"}));
         for ctx in [test_ctx(), down_ctx(), up_ctx()] {
-            assert_eq!(send_to(&m.url, &c, &ctx).await.ok().as_deref(), Some("Sent Successfully."));
+            assert_eq!(
+                send_to(&m.url, &c, &ctx).await.ok().as_deref(),
+                Some("Sent Successfully.")
+            );
         }
         let r = m.requests();
-        assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/v2/bot/message/push"));
+        assert_eq!(
+            (r[0].method.as_str(), r[0].path()),
+            ("POST", "/v2/bot/message/push")
+        );
         assert_eq!(r[0].header("authorization"), "Bearer tok");
-        assert_eq!(r[0].json(), json!({"to": "U1", "messages": [{"type": "text", "text": "Test Successful!"}]}));
+        assert_eq!(
+            r[0].json(),
+            json!({"to": "U1", "messages": [{"type": "text", "text": "Test Successful!"}]})
+        );
         assert_eq!(
             r[1].json()["messages"][0]["text"],
             "UptimeKuma Alert: [🔴 Down]\nName: My Site \nbeat msg\nTime (UTC): 2023-11-14 22:13:20"
         );
-        assert!(r[2].json()["messages"][0]["text"].as_str().unwrap_or_default().starts_with("UptimeKuma Alert: [✅ Up]\n"));
+        assert!(
+            r[2].json()["messages"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("UptimeKuma Alert: [✅ Up]\n")
+        );
     }
 }

@@ -39,22 +39,38 @@ impl Notifier for Plivo {
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
         let id = cfg_str(config, "plivoAuthID");
-        let auth = base64::engine::general_purpose::STANDARD.encode(format!("{id}:{}", cfg_str(config, "plivoAuthToken")));
+        let auth = base64::engine::general_purpose::STANDARD
+            .encode(format!("{id}:{}", cfg_str(config, "plivoAuthToken")));
         let base = format!("https://api.plivo.com/v1/Account/{id}");
         let mut data = JsonMap::new();
         let url = if cfg_str(config, "plivoMessageType") == "call" {
-            let mut answer =
-                url::Url::parse(&cfg_str(config, "plivoAnswerUrl")).map_err(|_| anyhow::anyhow!("Invalid URL"))?;
+            let mut answer = url::Url::parse(&cfg_str(config, "plivoAnswerUrl"))
+                .map_err(|_| anyhow::anyhow!("Invalid URL"))?;
             // URLSearchParams.set: replace any existing `message` parameter
-            let kept: Vec<(String, String)> =
-                answer.query_pairs().into_owned().filter(|(k, _)| k != "message").collect();
-            answer.query_pairs_mut().clear().extend_pairs(kept).append_pair("message", &ctx.msg);
-            copy_keys(&mut data, config, &[("from", "plivoFromNumber"), ("to", "plivoToNumber")]);
+            let kept: Vec<(String, String)> = answer
+                .query_pairs()
+                .into_owned()
+                .filter(|(k, _)| k != "message")
+                .collect();
+            answer
+                .query_pairs_mut()
+                .clear()
+                .extend_pairs(kept)
+                .append_pair("message", &ctx.msg);
+            copy_keys(
+                &mut data,
+                config,
+                &[("from", "plivoFromNumber"), ("to", "plivoToNumber")],
+            );
             data.insert("answer_url".into(), json!(answer.as_str()));
             data.insert("answer_method".into(), json!("GET"));
             format!("{base}/Call/")
         } else {
-            copy_keys(&mut data, config, &[("src", "plivoFromNumber"), ("dst", "plivoToNumber")]);
+            copy_keys(
+                &mut data,
+                config,
+                &[("src", "plivoFromNumber"), ("dst", "plivoToNumber")],
+            );
             data.insert("text".into(), json!(ctx.msg));
             format!("{base}/Message/")
         };
@@ -78,20 +94,33 @@ mod tests {
     #[tokio::test]
     async fn sms() {
         let m = mock(202, "{}").await;
-        let c = cfg(json!({"plivoAuthID": "MA1", "plivoAuthToken": "tok", "plivoFromNumber": "+1", "plivoToNumber": "+2",
-            "plivoMessageType": "sms"}));
-        assert_eq!(Plivo.send(&c, &ctx_down()).await.ok().as_deref(), Some(SENT));
+        let c = cfg(
+            json!({"plivoAuthID": "MA1", "plivoAuthToken": "tok", "plivoFromNumber": "+1", "plivoToNumber": "+2",
+            "plivoMessageType": "sms"}),
+        );
+        assert_eq!(
+            Plivo.send(&c, &ctx_down()).await.ok().as_deref(),
+            Some(SENT)
+        );
         let r = m.one();
-        assert_eq!((r.method.as_str(), r.path()), ("POST", "/v1/Account/MA1/Message/"));
+        assert_eq!(
+            (r.method.as_str(), r.path()),
+            ("POST", "/v1/Account/MA1/Message/")
+        );
         assert_eq!(r.header("authorization"), "Basic TUExOnRvaw==");
-        assert_eq!(r.json(), json!({"src": "+1", "dst": "+2", "text": "[My Site] [🔴 Down] connection refused"}));
+        assert_eq!(
+            r.json(),
+            json!({"src": "+1", "dst": "+2", "text": "[My Site] [🔴 Down] connection refused"})
+        );
     }
 
     #[tokio::test]
     async fn call() {
         let m = mock(201, "{}").await;
-        let c = cfg(json!({"plivoAuthID": "MA1", "plivoAuthToken": "tok", "plivoFromNumber": "+1", "plivoToNumber": "+2",
-            "plivoMessageType": "call", "plivoAnswerUrl": "https://example.com/a.xml?x=1&message=old"}));
+        let c = cfg(
+            json!({"plivoAuthID": "MA1", "plivoAuthToken": "tok", "plivoFromNumber": "+1", "plivoToNumber": "+2",
+            "plivoMessageType": "call", "plivoAnswerUrl": "https://example.com/a.xml?x=1&message=old"}),
+        );
         Plivo.send(&c, &ctx_test()).await.ok();
         let r = m.one();
         assert_eq!(r.path(), "/v1/Account/MA1/Call/");

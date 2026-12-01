@@ -1,7 +1,9 @@
 //! Notification provider `slack`. Upstream: server/notification-providers/slack.js
 use kuma_plugin::async_trait::async_trait;
 use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{SENT, cfg_bool, cfg_str, extract_address, is_up, post_json, render_template};
+use kuma_plugin::notify_util::{
+    SENT, cfg_bool, cfg_str, extract_address, is_up, post_json, render_template,
+};
 use kuma_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
@@ -13,7 +15,15 @@ pub struct Slack;
 fn base(config: &JsonMap, text: &str) -> JsonMap {
     let mut d = JsonMap::new();
     d.insert("text".into(), json!(text));
-    copy_keys(&mut d, config, &[("channel", "slackchannel"), ("username", "slackusername"), ("icon_emoji", "slackiconemo")]);
+    copy_keys(
+        &mut d,
+        config,
+        &[
+            ("channel", "slackchannel"),
+            ("username", "slackusername"),
+            ("icon_emoji", "slackiconemo"),
+        ],
+    );
     d
 }
 
@@ -24,7 +34,15 @@ fn is_url(s: &str) -> bool {
     }
     let rest = match s.split_once("//") {
         Some(("", r)) => r,
-        Some((scheme, r)) if scheme.ends_with(':') && scheme[..scheme.len() - 1].chars().all(|c| c.is_alphanumeric() || c == '_') && scheme.len() > 1 => r,
+        Some((scheme, r))
+            if scheme.ends_with(':')
+                && scheme[..scheme.len() - 1]
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || c == '_')
+                && scheme.len() > 1 =>
+        {
+            r
+        }
         _ => return false,
     };
     if rest.starts_with("localhost") {
@@ -53,16 +71,29 @@ fn actions(ctx: &NotifyContext) -> Vec<Value> {
     actions
 }
 
-/// Upstream `buildBlocks`. Monitors carry no group path here, so the group context line never appears.
-fn blocks(ctx: &NotifyContext, title: &str, msg: &str) -> Vec<Value> {
+/// Upstream `monitorJSON.path.slice(0, -1).join(" / ")`: the parent groups, "" for top-level monitors.
+fn group_path(ctx: &NotifyContext) -> String {
+    let path = ctx
+        .monitor
+        .as_ref()
+        .and_then(|m| m.path_name.as_deref())
+        .unwrap_or_default();
+    path.rsplit_once(" / ")
+        .map(|(groups, _)| groups.to_string())
+        .unwrap_or_default()
+}
+
+/// Upstream `buildBlocks`.
+fn blocks(ctx: &NotifyContext, title: &str, msg: &str, group: &str) -> Vec<Value> {
     let (tz, local) = local_time(ctx).unwrap_or_default();
-    let mut blocks = vec![
-        json!({"type": "header", "text": {"type": "plain_text", "text": title}}),
-        json!({"type": "section", "fields": [
-            {"type": "mrkdwn", "text": format!("*Message*\n{msg}")},
-            {"type": "mrkdwn", "text": format!("*Time ({tz})*\n{local}")},
-        ]}),
-    ];
+    let mut blocks = vec![json!({"type": "header", "text": {"type": "plain_text", "text": title}})];
+    if !group.is_empty() {
+        blocks.push(json!({"type": "context", "elements": [{"type": "mrkdwn", "text": format!("_{group}_")}]}));
+    }
+    blocks.extend([json!({"type": "section", "fields": [
+        {"type": "mrkdwn", "text": format!("*Message*\n{msg}")},
+        {"type": "mrkdwn", "text": format!("*Time ({tz})*\n{local}")},
+    ]})]);
     let actions = actions(ctx);
     if !actions.is_empty() {
         blocks.push(json!({"type": "actions", "elements": actions}));
@@ -112,16 +143,37 @@ impl Notifier for Slack {
             return Ok(SENT.into());
         }
         if cfg_bool(config, "slackUseTemplate") {
-            let rendered = render_template(&cfg_str(config, "slackTemplate"), &NotifyContext { msg, ..ctx.clone() })?;
+            let rendered = render_template(
+                &cfg_str(config, "slackTemplate"),
+                &NotifyContext { msg, ..ctx.clone() },
+            )?;
             post_json(&ctx.http, &url, &Value::Object(base(config, &rendered))).await?;
             return Ok(SENT.into());
         }
-        let title = ctx.monitor.as_ref().map(|m| m.name.as_str()).filter(|n| !n.is_empty()).unwrap_or("Uptime Kuma Alert");
+        let title = ctx
+            .monitor
+            .as_ref()
+            .map(|m| m.name.as_str())
+            .filter(|n| !n.is_empty())
+            .unwrap_or("Uptime Kuma Alert");
+        // `slackIncludeGroupName ?? true`
+        let include_group = config
+            .get("slackIncludeGroupName")
+            .filter(|v| !v.is_null())
+            .is_none()
+            || cfg_bool(config, "slackIncludeGroupName");
+        let group = if include_group {
+            group_path(ctx)
+        } else {
+            String::new()
+        };
         let mut data = base(config, &msg);
         let mut attachments = vec![];
         if cfg_bool(config, "slackrichmessage") {
             let color = if is_up(ctx) { "#2eb886" } else { "#e01e5a" };
-            attachments.push(json!({"color": color, "blocks": blocks(ctx, title, &msg)}));
+            attachments.push(json!({"color": color, "blocks": blocks(ctx, title, &msg, &group)}));
+        } else if !group.is_empty() {
+            data.insert("text".into(), json!(format!("_{group}_\n{title}\n{msg}")));
         } else {
             data.insert("text".into(), json!(format!("{title}\n{msg}")));
         }
@@ -152,11 +204,19 @@ mod tests {
     #[tokio::test]
     async fn test_message() {
         let m = mock(200, "ok").await;
-        let c = cfg(json!({"slackwebhookURL": format!("{}/services/x", m.url), "slackchannel": "#ops", "slackchannelnotify": true}));
-        assert_eq!(Slack.send(&c, &ctx_test()).await.ok().as_deref(), Some(SENT));
+        let c = cfg(
+            json!({"slackwebhookURL": format!("{}/services/x", m.url), "slackchannel": "#ops", "slackchannelnotify": true}),
+        );
+        assert_eq!(
+            Slack.send(&c, &ctx_test()).await.ok().as_deref(),
+            Some(SENT)
+        );
         let r = m.one();
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/services/x"));
-        assert_eq!(r.json(), json!({"text": "Uptime Kuma Testing <!channel>", "channel": "#ops"}));
+        assert_eq!(
+            r.json(),
+            json!({"text": "Uptime Kuma Testing <!channel>", "channel": "#ops"})
+        );
     }
 
     #[tokio::test]
@@ -180,17 +240,58 @@ mod tests {
         let a = &j["attachments"][0];
         assert_eq!(a["color"], "#2eb886");
         assert_eq!(a["blocks"][0]["text"]["text"], "My Site");
-        assert_eq!(a["blocks"][1]["fields"][1]["text"], "*Time (UTC)*\n2026-01-02 03:04:05");
-        assert_eq!(a["blocks"][2]["elements"][0]["url"], "https://kuma.example/dashboard/7");
+        assert_eq!(
+            a["blocks"][1]["fields"][1]["text"],
+            "*Time (UTC)*\n2026-01-02 03:04:05"
+        );
+        assert_eq!(
+            a["blocks"][2]["elements"][0]["url"],
+            "https://kuma.example/dashboard/7"
+        );
         assert_eq!(a["blocks"][2]["elements"][1]["url"], "https://example.com/");
+    }
+
+    #[tokio::test]
+    async fn group_path_plain_and_rich() {
+        let m = mock(200, "ok").await;
+        let mut ctx = ctx_down();
+        if let Some(mon) = ctx.monitor.as_mut() {
+            mon.path_name = Some("Prod / Web / My Site".into());
+        }
+        let plain = cfg(json!({"slackwebhookURL": format!("{}/h", m.url)}));
+        Slack.send(&plain, &ctx).await.ok();
+        let rich =
+            cfg(json!({"slackwebhookURL": format!("{}/h", m.url), "slackrichmessage": true}));
+        Slack.send(&rich, &ctx).await.ok();
+        let off =
+            cfg(json!({"slackwebhookURL": format!("{}/h", m.url), "slackIncludeGroupName": false}));
+        Slack.send(&off, &ctx).await.ok();
+        let r = m.reqs();
+        assert_eq!(
+            r[0].json()["text"],
+            "_Prod / Web_\nMy Site\n[My Site] [🔴 Down] connection refused"
+        );
+        assert_eq!(
+            r[1].json()["attachments"][0]["blocks"][1],
+            json!({"type": "context", "elements": [{"type": "mrkdwn", "text": "_Prod / Web_"}]})
+        );
+        assert_eq!(
+            r[2].json()["text"],
+            "My Site\n[My Site] [🔴 Down] connection refused"
+        );
     }
 
     #[tokio::test]
     async fn template() {
         let m = mock(200, "ok").await;
-        let c = cfg(json!({"slackwebhookURL": format!("{}/h", m.url), "slackUseTemplate": true,
-            "slackTemplate": "{{name}}: {{msg}}"}));
+        let c = cfg(
+            json!({"slackwebhookURL": format!("{}/h", m.url), "slackUseTemplate": true,
+            "slackTemplate": "{{name}}: {{msg}}"}),
+        );
         Slack.send(&c, &ctx_down()).await.ok();
-        assert_eq!(m.one().json()["text"], "My Site: [My Site] [🔴 Down] connection refused");
+        assert_eq!(
+            m.one().json()["text"],
+            "My Site: [My Site] [🔴 Down] connection refused"
+        );
     }
 }

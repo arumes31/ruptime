@@ -12,7 +12,10 @@ use sqlx::{PgPool, Row};
 
 /// Server timezone without database access: `TZ` env, else UTC (upstream `getTimezone` order).
 fn env_timezone() -> Tz {
-    std::env::var("TZ").ok().and_then(|tz| tz.parse().ok()).unwrap_or(Tz::UTC)
+    std::env::var("TZ")
+        .ok()
+        .and_then(|tz| tz.parse().ok())
+        .unwrap_or(Tz::UTC)
 }
 
 /// Server timezone: `TZ` env, then the `serverTimezone` setting, else UTC.
@@ -21,7 +24,11 @@ pub(crate) async fn server_timezone(db: &PgPool) -> anyhow::Result<Tz> {
         return Ok(tz);
     }
     let setting = kuma_state::get_setting(db, "serverTimezone").await?;
-    Ok(setting.as_ref().and_then(Value::as_str).and_then(|s| s.parse().ok()).unwrap_or(Tz::UTC))
+    Ok(setting
+        .as_ref()
+        .and_then(Value::as_str)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(Tz::UTC))
 }
 
 /// Upstream `getTimezone`: the maintenance timezone unless empty or SAME_AS_SERVER.
@@ -44,7 +51,10 @@ fn calc_duration(start: &str, end: &str) -> Option<i64> {
 
 fn hour_minute(start_time: &str) -> Option<(u32, u32)> {
     let (h, m) = start_time.split_once(':')?;
-    Some((h.trim().parse().ok()?, m.trim().get(..2).unwrap_or(m.trim()).parse().ok()?))
+    Some((
+        h.trim().parse().ok()?,
+        m.trim().get(..2).unwrap_or(m.trim()).parse().ok()?,
+    ))
 }
 
 /// Upstream `generateCron` + duration: (cron pattern, duration seconds).
@@ -71,7 +81,10 @@ fn schedule(m: &Maintenance) -> Option<(String, i64)> {
                 list.push(d.to_string());
             }
             // Only lastDay1 maps to cron's L; lastDay2-4 are not supported by cron (as upstream).
-            if m.days_of_month.iter().any(|d| d.as_str() == Some("lastDay1")) {
+            if m.days_of_month
+                .iter()
+                .any(|d| d.as_str() == Some("lastDay1"))
+            {
                 list.push("L".into());
             }
             list.dedup();
@@ -84,7 +97,9 @@ fn schedule(m: &Maintenance) -> Option<(String, i64)> {
 
 /// Upstream `validateCron`.
 pub fn validate_cron(pattern: &str) -> anyhow::Result<()> {
-    Cron::from_str(pattern).map(|_| ()).map_err(|e| anyhow::anyhow!("{e}"))
+    Cron::from_str(pattern)
+        .map(|_| ())
+        .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 /// Whether a window of the schedule is running at `now` (upstream `getRunningTimeslot`).
@@ -190,7 +205,11 @@ pub async fn is_under_maintenance(db: &PgPool, monitor_id: i64) -> anyhow::Resul
             break; // parent cycle guard
         }
         seen.push(current);
-        if linked(db, current).await?.iter().any(|m| status_in(m, now, tz) == "under-maintenance") {
+        if linked(db, current)
+            .await?
+            .iter()
+            .any(|m| status_in(m, now, tz) == "under-maintenance")
+        {
             return Ok(true);
         }
         id = sqlx::query_scalar::<_, Option<i64>>("SELECT parent_id FROM monitors WHERE id = $1")
@@ -208,11 +227,18 @@ mod tests {
     use serde_json::json;
 
     fn at(s: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(s).map(|d| d.with_timezone(&Utc)).unwrap_or_else(|e| panic!("{s}: {e}"))
+        DateTime::parse_from_rfc3339(s)
+            .map(|d| d.with_timezone(&Utc))
+            .unwrap_or_else(|e| panic!("{s}: {e}"))
     }
 
     fn m(strategy: &str) -> Maintenance {
-        Maintenance { strategy: strategy.into(), active: true, timezone: Some("UTC".into()), ..Default::default() }
+        Maintenance {
+            strategy: strategy.into(),
+            active: true,
+            timezone: Some("UTC".into()),
+            ..Default::default()
+        }
     }
 
     fn st(m: &Maintenance, now: &str) -> String {
@@ -270,8 +296,18 @@ mod tests {
         assert_eq!(st(&x, "2024-01-01T09:10:00Z"), "scheduled");
         // SAME_AS_SERVER uses the server timezone.
         x.timezone = Some("SAME_AS_SERVER".into());
-        assert_eq!(status_in(&x, at("2024-01-01T01:10:00Z"), "Asia/Hong_Kong".parse().unwrap_or(Tz::UTC)), "under-maintenance");
-        assert_eq!(status_in(&x, at("2024-01-01T01:10:00Z"), Tz::UTC), "scheduled");
+        assert_eq!(
+            status_in(
+                &x,
+                at("2024-01-01T01:10:00Z"),
+                "Asia/Hong_Kong".parse().unwrap_or(Tz::UTC)
+            ),
+            "under-maintenance"
+        );
+        assert_eq!(
+            status_in(&x, at("2024-01-01T01:10:00Z"), Tz::UTC),
+            "scheduled"
+        );
     }
 
     #[test]

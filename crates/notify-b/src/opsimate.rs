@@ -51,9 +51,15 @@ mod tests {
     async fn down() {
         let m = mock(200, "{}").await;
         let c = cfg(json!({"opsimateURL": format!("{}/", m.url), "opsimateAPIToken": "tok"}));
-        assert_eq!(Opsimate.send(&c, &ctx_down()).await.ok().as_deref(), Some(SENT));
+        assert_eq!(
+            Opsimate.send(&c, &ctx_down()).await.ok().as_deref(),
+            Some(SENT)
+        );
         let r = m.one();
-        assert_eq!((r.method.as_str(), r.path()), ("POST", "/api/v1/alerts/custom/uptimekuma"));
+        assert_eq!(
+            (r.method.as_str(), r.path()),
+            ("POST", "/api/v1/alerts/custom/uptimekuma")
+        );
         assert_eq!(r.header("x-api-token"), "tok");
         assert_eq!(r.header("content-type"), "application/json");
         let j = r.json();
@@ -67,6 +73,9 @@ mod tests {
         let m = mock(200, "{}").await;
         let c = cfg(json!({"opsimateURL": m.url, "opsimateAPIToken": "tok"}));
         Opsimate.send(&c, &ctx_test()).await.ok();
-        assert_eq!(m.one().json(), json!({"heartbeat": null, "monitor": null, "msg": "Uptime Kuma Testing"}));
+        assert_eq!(
+            m.one().json(),
+            json!({"heartbeat": null, "monitor": null, "msg": "Uptime Kuma Testing"})
+        );
     }
 }

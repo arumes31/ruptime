@@ -13,7 +13,10 @@ use serde_json::json;
 
 /// Slug rules shown on the form: a-z, 0-9 and "-", no "--".
 pub fn valid_slug(s: &str) -> bool {
-    !s.is_empty() && !s.contains("--") && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    !s.is_empty()
+        && !s.contains("--")
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
 #[component]

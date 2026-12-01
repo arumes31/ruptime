@@ -11,7 +11,9 @@ use leptos_router::hooks::{use_navigate, use_params_map};
 use serde_json::Value;
 
 use crate::api;
-use crate::components::admin::common::{options, timezone_list, tz_offset_ms, utc_to_wall, wall_to_utc, MultiPicker, DATETIME_LOCAL};
+use crate::components::admin::common::{
+    DATETIME_LOCAL, MultiPicker, options, timezone_list, tz_offset_ms, utc_to_wall, wall_to_utc,
+};
 use crate::components::confirm::confirm;
 use crate::components::layout::Layout;
 use crate::components::toast::{toast_error, toast_result};
@@ -33,7 +35,13 @@ const QUICK_MINUTES: [i64; 8] = [15, 30, 60, 120, 240, 480, 720, 1440];
 /// IANA zone a maintenance timezone option stands for.
 fn zone_of(option: &str, server_tz: &str) -> String {
     match option {
-        "" | "SAME_AS_SERVER" => if server_tz.is_empty() { "UTC".into() } else { server_tz.into() },
+        "" | "SAME_AS_SERVER" => {
+            if server_tz.is_empty() {
+                "UTC".into()
+            } else {
+                server_tz.into()
+            }
+        }
         z => z.into(),
     }
 }
@@ -45,6 +53,15 @@ fn minutes_between(a: &str, b: &str) -> Option<i64> {
     Some((b - a).num_minutes())
 }
 
+#[derive(Clone)]
+struct Loaded {
+    zone: String,
+    start: String,
+    end: String,
+    start_at: Option<chrono::DateTime<chrono::Utc>>,
+    end_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 #[component]
 pub fn MaintenanceEdit() -> impl IntoView {
     view! { <Layout><Editor/></Layout> }
@@ -53,9 +70,10 @@ pub fn MaintenanceEdit() -> impl IntoView {
 #[component]
 fn Editor() -> impl IntoView {
     let params = use_params_map();
-    let id = params.with_untracked(|p| p.get("id")).and_then(|s| s.parse::<i64>().ok());
+    let id = params
+        .with_untracked(|p| p.get("id"))
+        .and_then(|s| s.parse::<i64>().ok());
     let navigate = use_navigate();
-    let now = chrono::Local::now().naive_local();
     let m = RwSignal::new(Maintenance {
         strategy: "single".into(),
         active: true,
@@ -67,9 +85,14 @@ fn Editor() -> impl IntoView {
         timezone: Some("SAME_AS_SERVER".into()),
         ..Default::default()
     });
-    // datetime-local strings, wall time in the maintenance zone.
-    let start = RwSignal::new(now.format(DATETIME_LOCAL).to_string());
-    let end = RwSignal::new((now + Duration::hours(1)).format(DATETIME_LOCAL).to_string());
+    // datetime-local strings, wall time in the maintenance zone; filled once the zone is known.
+    let start = RwSignal::new(String::new());
+    let end = RwSignal::new(String::new());
+    // As loaded: (zone, start text, end text, start instant, end instant). Unchanged fields keep their instant,
+    // so ambiguous wall times (DST fall-back) survive an edit of other fields.
+    let loaded_dates = StoredValue::new(None::<Loaded>);
+    // The form stays disabled on the edit route until the record has loaded.
+    let ready = RwSignal::new(id.is_none());
     let monitors = RwSignal::new(Vec::<i64>::new());
     let pages = RwSignal::new(Vec::<i64>::new());
     let all_pages = RwSignal::new(false);
@@ -79,19 +102,52 @@ fn Editor() -> impl IntoView {
     let zones = StoredValue::new(timezone_list());
 
     spawn_local(async move {
-        let (info, sp) = futures::join!(api::get::<ServerInfo>("/api/server-info"), api::get::<Vec<StatusPage>>("/api/status-pages"));
+        let (info, sp) = futures::join!(
+            api::get::<ServerInfo>("/api/server-info"),
+            api::get::<Vec<StatusPage>>("/api/status-pages")
+        );
         let info = info.unwrap_or_default();
         server_tz.set(info.server_timezone.clone());
         let sp = sp.unwrap_or_default();
         let sp_count = sp.len();
         page_list.set(sp);
-        let Some(id) = id else { return };
+        let Some(id) = id else {
+            // New maintenance: now .. now+1h in the server zone (the default SAME_AS_SERVER), unless already typed.
+            let zone = zone_of("", &info.server_timezone);
+            let now = chrono::Utc::now();
+            let wall = |d| {
+                utc_to_wall(d, |ms| tz_offset_ms(&zone, ms))
+                    .format(DATETIME_LOCAL)
+                    .to_string()
+            };
+            if start.get_untracked().is_empty() && end.get_untracked().is_empty() {
+                start.set(wall(now));
+                end.set(wall(now + Duration::hours(1)));
+            }
+            return;
+        };
         match api::get::<Maintenance>(&format!("/api/maintenance/{id}")).await {
             Ok(x) => {
                 let zone = zone_of(x.timezone.as_deref().unwrap_or(""), &info.server_timezone);
-                let wall = |d| utc_to_wall(d, |ms| tz_offset_ms(&zone, ms)).format(DATETIME_LOCAL).to_string();
-                start.set(x.start_date.map(wall).unwrap_or_default());
-                end.set(x.end_date.map(wall).unwrap_or_default());
+                let wall = |d| {
+                    utc_to_wall(d, |ms| tz_offset_ms(&zone, ms))
+                        .format(DATETIME_LOCAL)
+                        .to_string()
+                };
+                let (s, e) = (
+                    x.start_date.map(wall).unwrap_or_default(),
+                    x.end_date.map(wall).unwrap_or_default(),
+                );
+                loaded_dates.set_value(Some(Loaded {
+                    zone,
+                    start: s.clone(),
+                    end: e.clone(),
+                    start_at: x.start_date,
+                    end_at: x.end_date,
+                }));
+                start.set(s);
+                end.set(e);
+                ready.set(true);
                 monitors.set(x.monitor_ids.clone());
                 pages.set(x.status_page_ids.clone());
                 all_pages.set(sp_count > 0 && x.status_page_ids.len() == sp_count);
@@ -118,12 +174,25 @@ fn Editor() -> impl IntoView {
             toast_error(t("noMonitorsOrStatusPagesSelectedError"));
             return;
         }
-        let zone = zone_of(x.timezone.as_deref().unwrap_or(""), &server_tz.get_untracked());
-        let to_utc = |s: String| {
-            NaiveDateTime::parse_from_str(&s, DATETIME_LOCAL).ok().and_then(|w| wall_to_utc(w, |ms| tz_offset_ms(&zone, ms)))
+        let zone = zone_of(
+            x.timezone.as_deref().unwrap_or(""),
+            &server_tz.get_untracked(),
+        );
+        let to_utc = |s: &str| {
+            NaiveDateTime::parse_from_str(s, DATETIME_LOCAL)
+                .ok()
+                .and_then(|w| wall_to_utc(w, |ms| tz_offset_ms(&zone, ms)))
         };
-        x.start_date = to_utc(start.get_untracked());
-        x.end_date = to_utc(end.get_untracked());
+        let (s, e) = (start.get_untracked(), end.get_untracked());
+        let prev = loaded_dates.get_value().filter(|l| l.zone == zone);
+        x.start_date = match &prev {
+            Some(l) if l.start == s => l.start_at,
+            _ => to_utc(&s),
+        };
+        x.end_date = match &prev {
+            Some(l) if l.end == e => l.end_at,
+            _ => to_utc(&e),
+        };
         if x.strategy == "single" && (x.start_date.is_none() || x.end_date.is_none()) {
             toast_error(t("Effective Date Range"));
             return;
@@ -134,14 +203,21 @@ fn Editor() -> impl IntoView {
         }
         let navigate = navigate.clone();
         spawn_local(async move {
+            let mut x = x;
             if x.monitor_ids.is_empty() && !confirm(t("noMonitorsSelectedWarning")).await {
                 return;
             }
             processing.set(true);
-            let res = if x.id == 0 {
-                api::post::<_, Maintenance>("/api/maintenance", &x).await
-            } else {
-                api::put::<_, Maintenance>(&format!("/api/maintenance/{}", x.id), &x).await
+            // Create vs update follows the route, never the draft's id.
+            let res = match id {
+                Some(id) => {
+                    x.id = id;
+                    api::put::<_, Maintenance>(&format!("/api/maintenance/{id}"), &x).await
+                }
+                None => {
+                    x.id = 0;
+                    api::post::<_, Maintenance>("/api/maintenance", &x).await
+                }
             };
             processing.set(false);
             if toast_result(res, &t("Saved.")).is_ok() {
@@ -151,11 +227,19 @@ fn Editor() -> impl IntoView {
     };
 
     let monitor_options = Signal::derive(move || {
-        let mut v: Vec<(i64, String)> = app().monitors.with(|m| m.values().map(|m| (m.id, m.name.clone())).collect());
+        let mut v: Vec<(i64, String)> = app()
+            .monitors
+            .with(|m| m.values().map(|m| (m.id, m.name.clone())).collect());
         v.sort_by_key(|(_, n)| n.to_lowercase());
         v
     });
-    let page_options = Signal::derive(move || page_list.with(|l| l.iter().map(|p| (p.id, p.title.clone())).collect::<Vec<_>>()));
+    let page_options = Signal::derive(move || {
+        page_list.with(|l| {
+            l.iter()
+                .map(|p| (p.id, p.title.clone()))
+                .collect::<Vec<_>>()
+        })
+    });
     let set_str = move |f: fn(&mut Maintenance, Option<String>)| {
         move |ev: leptos::ev::Event| {
             let v = event_target_value(&ev);
@@ -343,7 +427,7 @@ fn Editor() -> impl IntoView {
                     </Show>
 
                     <div class="mt-5 mb-1">
-                        <button class="btn btn-primary" type="submit" disabled=move || processing.get()>{move || t("Save")}</button>
+                        <button class="btn btn-primary" type="submit" disabled=move || processing.get() || !ready.get()>{move || t("Save")}</button>
                     </div>
                 </div>
             </form>
@@ -382,7 +466,10 @@ mod tests {
 
     #[test]
     fn quick_duration() {
-        assert_eq!(minutes_between("2026-12-01T10:00", "2026-12-01T11:30"), Some(90));
+        assert_eq!(
+            minutes_between("2026-12-01T10:00", "2026-12-01T11:30"),
+            Some(90)
+        );
         assert_eq!(minutes_between("", "2026-12-01T11:30"), None);
     }
 }

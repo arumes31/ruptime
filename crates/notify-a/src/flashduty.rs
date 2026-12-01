@@ -3,7 +3,7 @@ use kuma_plugin::async_trait::async_trait;
 use kuma_plugin::kuma_core::{Field, JsonMap, Monitor, Status};
 use kuma_plugin::notify_util::{self as nu, cfg_opt, cfg_str};
 use kuma_plugin::{Notifier, NotifyContext};
-use serde_json::{json, Value};
+use serde_json::json;
 
 const BASE: &str = "https://api.flashcat.cloud";
 
@@ -21,30 +21,56 @@ fn gen_monitor_url(m: &Monitor) -> Option<String> {
 /// `Math.random().toString(36).substring(7)`-like random key.
 fn random_key() -> String {
     const CHARS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    (0..5).map(|_| CHARS[rand::random_range(0..CHARS.len())] as char).collect()
+    (0..5)
+        .map(|_| CHARS[rand::random_range(0..CHARS.len())] as char)
+        .collect()
 }
 
 async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
     let (title, body, monitor, event_status) = match (&ctx.heartbeat, &ctx.monitor) {
-        (Some(h), Some(m)) if h.status == Status::Up => ("Uptime Kuma Monitor ✅ Up", h.msg.clone(), m.clone(), Some("Ok".to_string())),
-        (Some(h), Some(m)) if h.status == Status::Down => {
-            ("Uptime Kuma Monitor 🔴 Down", h.msg.clone(), m.clone(), cfg_opt(config, "flashdutySeverity"))
-        }
+        (Some(h), Some(m)) if h.status == Status::Up => (
+            "Uptime Kuma Monitor ✅ Up",
+            h.msg.clone(),
+            m.clone(),
+            Some("Ok".to_string()),
+        ),
+        (Some(h), Some(m)) if h.status == Status::Down => (
+            "Uptime Kuma Monitor 🔴 Down",
+            h.msg.clone(),
+            m.clone(),
+            cfg_opt(config, "flashdutySeverity"),
+        ),
         (Some(_), _) => return Ok(nu::SENT.into()),
         (None, _) => {
-            let m = Monitor { kind: "ping".into(), url: Some(ctx.msg.clone()), name: "https://flashcat.cloud".into(), ..Default::default() };
+            let m = Monitor {
+                kind: "ping".into(),
+                url: Some(ctx.msg.clone()),
+                name: "https://flashcat.cloud".into(),
+                ..Default::default()
+            };
             ("Uptime Kuma Alert", ctx.msg.clone(), m, None)
         }
     };
-    let body = if body.is_empty() { "N/A".to_string() } else { body };
+    let body = if body.is_empty() {
+        "N/A".to_string()
+    } else {
+        body
+    };
     let mut labels = JsonMap::new();
-    labels.insert("resource".into(), gen_monitor_url(&monitor).map(Value::from).unwrap_or(Value::Null));
+    // undefined is dropped by JSON.stringify upstream
+    if let Some(resource) = gen_monitor_url(&monitor) {
+        labels.insert("resource".into(), resource.into());
+    }
     labels.insert("check".into(), monitor.name.clone().into());
     for t in &monitor.tags {
         labels.insert(t.name.clone(), t.value.clone().into());
     }
     let key = cfg_str(config, "flashdutyIntegrationKey");
-    let url = if key.starts_with("http") { key } else { format!("{base}/event/push/alert/standard?integration_key={key}") };
+    let url = if key.starts_with("http") {
+        key
+    } else {
+        format!("{base}/event/push/alert/standard?integration_key={key}")
+    };
     let data = json!({
         "description": format!("[{title}] [{}] {body}", monitor.name),
         "title": title,
@@ -70,10 +96,20 @@ impl Notifier for Flashduty {
     }
     fn fields(&self) -> Vec<Field> {
         vec![
-            Field::password("flashdutyIntegrationKey", "Push URL").required().placeholder("Copy from the alerting integration page"),
-            Field::select("flashdutySeverity", "Severity", &[("Info", "Info"), ("Warning", "Warning"), ("Critical", "Critical")])
+            Field::password("flashdutyIntegrationKey", "Push URL")
                 .required()
-                .default_value("Info"),
+                .placeholder("Copy from the alerting integration page"),
+            Field::select(
+                "flashdutySeverity",
+                "Severity",
+                &[
+                    ("Info", "Info"),
+                    ("Warning", "Warning"),
+                    ("Critical", "Critical"),
+                ],
+            )
+            .required()
+            .default_value("Info"),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
@@ -91,21 +127,39 @@ mod tests {
         let m = mock(200, "{}").await;
         let c = cfg(json!({"flashdutyIntegrationKey": "ikey", "flashdutySeverity": "Critical"}));
         let r = send_to(&m.url, &c, &test_ctx()).await;
-        assert_eq!(r.ok().as_deref(), Some("FlashDuty notification succeed: OK"));
+        assert_eq!(
+            r.ok().as_deref(),
+            Some("FlashDuty notification succeed: OK")
+        );
         send_to(&m.url, &c, &down_ctx()).await.ok();
         send_to(&m.url, &c, &up_ctx()).await.ok();
         let r = m.requests();
-        assert_eq!((r[0].method.as_str(), r[0].uri.as_str()), ("POST", "/event/push/alert/standard?integration_key=ikey"));
+        assert_eq!(
+            (r[0].method.as_str(), r[0].uri.as_str()),
+            ("POST", "/event/push/alert/standard?integration_key=ikey")
+        );
         assert_eq!(r[0].header("content-type"), "application/json");
         let b = r[0].json();
-        assert_eq!(b["description"], "[Uptime Kuma Alert] [https://flashcat.cloud] Test message");
+        assert_eq!(
+            b["description"],
+            "[Uptime Kuma Alert] [https://flashcat.cloud] Test message"
+        );
         assert_eq!(b["event_status"], "Info");
-        assert_eq!(b["labels"], json!({"resource": "Test message", "check": "https://flashcat.cloud"}));
+        assert_eq!(
+            b["labels"],
+            json!({"resource": "Test message", "check": "https://flashcat.cloud"})
+        );
         assert_eq!(b["alert_key"].as_str().map(str::len), Some(5));
         let b = r[1].json();
         assert_eq!(b["title"], "Uptime Kuma Monitor 🔴 Down");
-        assert_eq!(b["description"], "[Uptime Kuma Monitor 🔴 Down] [My Site] beat msg");
-        assert_eq!((b["event_status"].as_str(), b["alert_key"].as_str()), (Some("Critical"), Some("1")));
+        assert_eq!(
+            b["description"],
+            "[Uptime Kuma Monitor 🔴 Down] [My Site] beat msg"
+        );
+        assert_eq!(
+            (b["event_status"].as_str(), b["alert_key"].as_str()),
+            (Some("Critical"), Some("1"))
+        );
         assert_eq!(b["labels"]["resource"], "https://example.com");
         assert_eq!(r[2].json()["event_status"], "Ok");
     }

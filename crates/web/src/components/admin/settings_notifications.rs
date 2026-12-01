@@ -1,14 +1,16 @@
 //! Settings > Notifications (upstream components/settings/Notifications.vue + NotificationDialog.vue).
 //! OWNER: web-admin agent.
-use super::common::{add_expiry_day, options, settings_ctx, unique_default_name};
-use crate::components::confirm::{confirm};
-use crate::components::toast::{toast_error, toast_success, toast_result};
-use crate::components::field_form::{apply_defaults, validate, FieldForm};
-use crate::components::modal::{Modal};
+use super::common::{
+    add_expiry_day, options, settings_ctx, unique_default_name, webpush_subscribe,
+};
 use crate::api;
-use kuma_core::{JsonMap, Notification, ProviderInfo};
-use crate::i18n::t;
+use crate::components::confirm::confirm;
+use crate::components::field_form::{FieldForm, apply_defaults, validate};
 use crate::components::icons::Icon;
+use crate::components::modal::Modal;
+use crate::components::toast::{toast_error, toast_result, toast_success};
+use crate::i18n::t;
+use kuma_core::{JsonMap, Notification, ProviderInfo};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::Value;
@@ -26,12 +28,14 @@ fn notification_body(n: &Notification) -> Value {
 pub fn NotificationsSettings() -> impl IntoView {
     let list = RwSignal::new(Vec::<Notification>::new());
     let providers = RwSignal::new(Vec::<ProviderInfo>::new());
-    let load = move || spawn_local(async move {
-        match api::get::<Vec<Notification>>("/api/notifications").await {
-            Ok(l) => list.set(l),
-            Err(e) => toast_error(e),
-        }
-    });
+    let load = move || {
+        spawn_local(async move {
+            match api::get::<Vec<Notification>>("/api/notifications").await {
+                Ok(l) => list.set(l),
+                Err(e) => toast_error(e),
+            }
+        })
+    };
     load();
     spawn_local(async move {
         match api::get::<Vec<ProviderInfo>>("/api/notification-providers").await {
@@ -48,22 +52,40 @@ pub fn NotificationsSettings() -> impl IntoView {
     let config = RwSignal::new(JsonMap::new());
     let processing = RwSignal::new(false);
     let provider_name = move |id: &str| {
-        providers.with_untracked(|p| p.iter().find(|p| p.id == id).map(|p| p.name.clone())).unwrap_or_else(|| id.to_string())
+        providers
+            .with_untracked(|p| p.iter().find(|p| p.id == id).map(|p| p.name.clone()))
+            .unwrap_or_else(|| id.to_string())
     };
-    let existing_names = move || list.with_untracked(|l| l.iter().map(|n| n.name.clone()).collect::<Vec<_>>());
+    let existing_names =
+        move || list.with_untracked(|l| l.iter().map(|n| n.name.clone()).collect::<Vec<_>>());
     let show = move |n: Option<Notification>| {
         let n = n.unwrap_or_else(|| {
             let provider = providers.with_untracked(|p| {
-                p.iter().find(|p| p.id == "telegram").or(p.first()).map(|p| p.id.clone()).unwrap_or_default()
+                p.iter()
+                    .find(|p| p.id == "telegram")
+                    .or(p.first())
+                    .map(|p| p.id.clone())
+                    .unwrap_or_default()
             });
-            Notification { name: unique_default_name(&provider_name(&provider), &existing_names()), provider, active: true, ..Default::default() }
+            Notification {
+                name: unique_default_name(&provider_name(&provider), &existing_names()),
+                provider,
+                active: true,
+                ..Default::default()
+            }
         });
         config.set(n.config.clone());
-        edit.set(Notification { apply_existing: false, ..n });
+        edit.set(Notification {
+            apply_existing: false,
+            ..n
+        });
         open.set(true);
     };
     let change_provider = move |to: String| {
-        let old_default = unique_default_name(&provider_name(&edit.get_untracked().provider), &existing_names());
+        let old_default = unique_default_name(
+            &provider_name(&edit.get_untracked().provider),
+            &existing_names(),
+        );
         edit.update(|n| {
             if n.name.is_empty() || n.name == old_default {
                 n.name = unique_default_name(&provider_name(&to), &existing_names());
@@ -72,10 +94,18 @@ pub fn NotificationsSettings() -> impl IntoView {
         });
     };
     let provider_fields = move |id: &str| {
-        providers.with_untracked(|p| p.iter().find(|p| p.id == id).map(|p| p.fields.clone()).unwrap_or_default())
+        providers.with_untracked(|p| {
+            p.iter()
+                .find(|p| p.id == id)
+                .map(|p| p.fields.clone())
+                .unwrap_or_default()
+        })
     };
     let current = move || {
-        let mut n = Notification { config: config.get_untracked(), ..edit.get_untracked() };
+        let mut n = Notification {
+            config: config.get_untracked(),
+            ..edit.get_untracked()
+        };
         apply_defaults(&provider_fields(&n.provider), &mut n.config);
         n
     };
@@ -106,10 +136,15 @@ pub fn NotificationsSettings() -> impl IntoView {
         let n = current();
         processing.set(true);
         spawn_local(async move {
-            let res = api::post::<_, Value>("/api/notifications/test", &notification_body(&n)).await;
+            let res =
+                api::post::<_, Value>("/api/notifications/test", &notification_body(&n)).await;
             processing.set(false);
             match res {
-                Ok(v) => toast_success(v.get("msg").and_then(Value::as_str).unwrap_or("Sent Successfully.")),
+                Ok(v) => toast_success(
+                    v.get("msg")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Sent Successfully."),
+                ),
                 Err(e) => toast_error(e),
             }
         });
@@ -130,22 +165,32 @@ pub fn NotificationsSettings() -> impl IntoView {
     };
     let fields = Signal::derive(move || {
         let id = edit.with(|n| n.provider.clone());
-        providers.with(|p| p.iter().find(|p| p.id == id).map(|p| p.fields.clone()).unwrap_or_default())
+        providers.with(|p| {
+            p.iter()
+                .find(|p| p.id == id)
+                .map(|p| p.fields.clone())
+                .unwrap_or_default()
+        })
     });
 
     view! {
         <div class="notification-list my-4">
             <p>{move || t(if list.with(Vec::is_empty) { "Not available, please setup." } else { "notificationDescription" })}</p>
             <ul class="list-group mb-3">
-                <For each=move || list.get() key=|n| (n.id, n.name.clone()) let:n>
+                <For each=move || list.get() key=|n| (n.id, n.name.clone(), n.is_default) let:n>
                     {
-                        let nc = n.clone();
+                        let id = n.id;
                         view! {
                             <li class="list-group-item">
                                 {n.name.clone()}
                                 {n.is_default.then(|| view! { <span class="badge bg-primary ms-2">{move || t("Default")}</span> })}
                                 <br/>
-                                <a href="#" on:click=move |ev| { ev.prevent_default(); show(Some(nc.clone())) }>{move || t("Edit")}</a>
+                                <a href="#" on:click=move |ev| { ev.prevent_default();
+                                    // Look up the current row: a kept keyed row would hold a stale config.
+                                    if let Some(n) = list.with_untracked(|l| l.iter().find(|x| x.id == id).cloned()) {
+                                        show(Some(n))
+                                    }
+                                }>{move || t("Edit")}</a>
                             </li>
                         }
                     }
@@ -173,6 +218,27 @@ pub fn NotificationsSettings() -> impl IntoView {
                     <input id="notification-name" class="form-control" required prop:value=move || edit.with(|n| n.name.clone())
                         on:input=move |ev| edit.update(|n| n.name = event_target_value(&ev))/>
                 </div>
+                <Show when=move || edit.with(|n| n.provider.eq_ignore_ascii_case("webpush"))>
+                    <div class="mb-3">
+                        <button type="button" class="btn btn-outline-primary" disabled=move || processing.get() on:click=move |_| {
+                            processing.set(true);
+                            spawn_local(async move {
+                                let res = webpush_subscribe().await;
+                                processing.set(false);
+                                if let Ok(sub) = toast_result(res, &t("Subscribed")) {
+                                    config.update(|c| {
+                                        c.insert("subscription".into(), sub);
+                                    });
+                                }
+                            });
+                        }>{move || t("Subscribe this browser")}</button>
+                        <div class="form-text">{move || if config.with(|c| c.get("subscription").is_some_and(|s| s.get("endpoint").is_some())) {
+                            t("This browser is subscribed.")
+                        } else {
+                            t("Allow notifications in this browser to receive Web Push alerts.")
+                        }}</div>
+                    </div>
+                </Show>
                 <FieldForm fields value=config/>
                 <div class="mb-3 form-check form-switch">
                     <input id="notification-default" type="checkbox" class="form-check-input"
@@ -204,7 +270,12 @@ pub fn NotificationsSettings() -> impl IntoView {
 fn ExpiryDays(key: &'static str, title: &'static str, description: &'static str) -> impl IntoView {
     let ctx = settings_ctx();
     let input = RwSignal::new(String::new());
-    let days = move || -> Vec<i64> { ctx.get(key).as_array().map(|a| a.iter().filter_map(Value::as_i64).collect()).unwrap_or_default() };
+    let days = move || -> Vec<i64> {
+        ctx.get(key)
+            .as_array()
+            .map(|a| a.iter().filter_map(Value::as_i64).collect())
+            .unwrap_or_default()
+    };
     let add = move || {
         let mut d = days();
         if add_expiry_day(&mut d, &input.get_untracked()) {

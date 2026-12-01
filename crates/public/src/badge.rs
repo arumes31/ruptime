@@ -197,6 +197,9 @@ fn colors_for_background(color: &str) -> (&'static str, &'static str) {
 // ---------- rendering ----------
 
 pub fn escape_xml(s: &str) -> String {
+    // Characters XML 1.0 cannot represent would make the SVG unparsable; badge-maker keeps them, we drop them.
+    let valid = |c: &char| matches!(*c, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..);
+    let s: String = s.chars().filter(valid).collect();
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -220,6 +223,9 @@ fn strip_xml_whitespace(xml: &str) -> String {
 
 /// JavaScript `Number#toString` for the numbers badges and metrics print.
 pub fn js_num(v: f64) -> String {
+    if v.is_infinite() {
+        return if v > 0.0 { "Infinity" } else { "-Infinity" }.into();
+    }
     if v != 0.0 && v.is_finite() && (v.abs() < 1e-6 || v.abs() >= 1e21) {
         let s = format!("{v:e}");
         // Rust prints `1e21`, JavaScript `1e+21`.
@@ -479,13 +485,51 @@ pub fn to_precision4(v: f64) -> String {
     if !v.is_finite() {
         return js_num(v);
     }
-    let sci = format!("{v:.3e}");
-    let (mantissa, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
-    let exp: i32 = exp.parse().unwrap_or(0);
-    if !(-6..4).contains(&exp) {
-        return format!("{mantissa}e{}{exp}", if exp < 0 { "" } else { "+" });
+    if v == 0.0 {
+        return "0.000".into();
     }
-    format!("{v:.*}", (3 - exp) as usize)
+    // Round half away from zero on the exact decimal value like the spec's toPrecision
+    // (Rust's formatter rounds exact ties to even).
+    let sci = format!("{:.30e}", v.abs());
+    let (mantissa, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
+    let mut exp: i32 = exp.parse().unwrap_or(0);
+    let all: Vec<u8> = mantissa
+        .bytes()
+        .filter(u8::is_ascii_digit)
+        .map(|b| b - b'0')
+        .collect();
+    let mut digits: u32 = all
+        .iter()
+        .take(4)
+        .fold(0, |acc, d| acc * 10 + u32::from(*d));
+    if all.get(4).is_some_and(|d| *d >= 5) {
+        digits += 1;
+        if digits == 10_000 {
+            digits = 1000;
+            exp += 1;
+        }
+    }
+    let d = digits.to_string();
+    let sign = if v < 0.0 { "-" } else { "" };
+    if !(-6..4).contains(&exp) {
+        return format!(
+            "{sign}{}.{}e{}{exp}",
+            &d[..1],
+            &d[1..],
+            if exp < 0 { "" } else { "+" }
+        );
+    }
+    let body = if exp >= 0 {
+        let int_len = exp as usize + 1;
+        if int_len >= 4 {
+            d
+        } else {
+            format!("{}.{}", &d[..int_len], &d[int_len..])
+        }
+    } else {
+        format!("0.{}{d}", "0".repeat((-exp - 1) as usize))
+    };
+    format!("{sign}{body}")
 }
 
 /// upstream `percentageToColor`: chroma `hsl(hue, 90%, 40%)` as hex, hue from 10 (red) to 90 (green).
@@ -585,6 +629,8 @@ mod tests {
                 label_color: s("labelColor"),
                 style: s("style").unwrap_or("flat"),
             };
+            // badge-maker keeps XML-invalid control characters; we drop them (see escape_xml).
+            let expected = expected.replace('\u{7}', "");
             assert_eq!(
                 make_badge(&badge).expect("render"),
                 expected,
@@ -617,6 +663,11 @@ mod tests {
         assert_eq!(to_precision4(0.0), "0.000");
         assert_eq!(to_precision4(99.996), "100.0");
         assert_eq!(to_precision4(5.0), "5.000");
+        assert_eq!(to_precision4(78.125), "78.13");
+        assert_eq!(to_precision4(0.5), "0.5000");
+        assert_eq!(to_precision4(0.0001234), "0.0001234");
+        assert_eq!(to_precision4(12345.0), "1.235e+4");
+        assert_eq!(to_precision4(f64::INFINITY), "Infinity");
     }
 
     #[test]

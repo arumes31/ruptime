@@ -1,8 +1,8 @@
 //! Settings > Proxies (upstream components/settings/Proxies.vue + ProxyDialog.vue). OWNER: web-admin agent.
 use super::common::{options, static_options};
-use super::crud::{text_input, CrudItem, CrudList};
-use kuma_core::Proxy;
+use super::crud::{CrudItem, CrudList, text_input};
 use crate::i18n::t;
+use kuma_core::Proxy;
 use leptos::prelude::*;
 use serde_json::Value;
 
@@ -24,7 +24,13 @@ impl CrudItem for Proxy {
     }
 }
 
-fn check(edit: RwSignal<Proxy>, id: &'static str, label: &'static str, get: fn(&Proxy) -> bool, set: fn(&mut Proxy, bool)) -> impl IntoView {
+fn check(
+    edit: RwSignal<Proxy>,
+    id: &'static str,
+    label: &'static str,
+    get: fn(&Proxy) -> bool,
+    set: fn(&mut Proxy, bool),
+) -> impl IntoView {
     view! {
         <div class="mb-3 form-check">
             <input id=id type="checkbox" class="form-check-input" prop:checked=move || edit.with(get)

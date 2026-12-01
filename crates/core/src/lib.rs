@@ -51,7 +51,9 @@ pub enum FieldKind {
     Email,
     /// JSON object/array edited as text (headers, metadata, ...).
     Json,
-    Select { options: Vec<SelectOption> },
+    Select {
+        options: Vec<SelectOption>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -79,7 +81,15 @@ pub struct Field {
 
 impl Field {
     pub fn new(key: impl Into<String>, label: impl Into<String>, kind: FieldKind) -> Self {
-        Field { key: key.into(), label: label.into(), kind, required: false, default: None, help: None, placeholder: None }
+        Field {
+            key: key.into(),
+            label: label.into(),
+            kind,
+            required: false,
+            default: None,
+            help: None,
+            placeholder: None,
+        }
     }
     pub fn text(key: impl Into<String>, label: impl Into<String>) -> Self {
         Self::new(key, label, FieldKind::Text)
@@ -106,8 +116,18 @@ impl Field {
         Self::new(key, label, FieldKind::Json)
     }
     /// `options`: (value, label) pairs.
-    pub fn select(key: impl Into<String>, label: impl Into<String>, options: &[(&str, &str)]) -> Self {
-        let options = options.iter().map(|(v, l)| SelectOption { value: (*v).into(), label: (*l).into() }).collect();
+    pub fn select(
+        key: impl Into<String>,
+        label: impl Into<String>,
+        options: &[(&str, &str)],
+    ) -> Self {
+        let options = options
+            .iter()
+            .map(|(v, l)| SelectOption {
+                value: (*v).into(),
+                label: (*l).into(),
+            })
+            .collect();
         Self::new(key, label, FieldKind::Select { options })
     }
     pub fn required(mut self) -> Self {
@@ -195,6 +215,8 @@ pub struct Monitor {
     pub notification_ids: Vec<i64>,
     pub tags: Vec<MonitorTag>,
     pub created_at: Option<DateTime<Utc>>,
+    /// Read-only, filled by the server: "Parent / Child / Name".
+    pub path_name: Option<String>,
 }
 
 impl Default for Monitor {
@@ -228,6 +250,7 @@ impl Default for Monitor {
             notification_ids: vec![],
             tags: vec![],
             created_at: None,
+            path_name: None,
         }
     }
 }
@@ -529,6 +552,8 @@ pub struct ServerInfo {
     pub server_timezone: String,
     pub server_time: Option<DateTime<Utc>>,
     pub primary_base_url: Option<String>,
+    /// Running inside a container (hides host-only settings like nscd).
+    pub is_container: bool,
 }
 
 /// GET /api/status-page/:slug
@@ -554,11 +579,16 @@ pub struct StatusPageHeartbeats {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", content = "data", rename_all = "snake_case")]
-#[expect(clippy::large_enum_variant, reason = "events are short-lived; boxing would complicate every match in server and UI")]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "events are short-lived; boxing would complicate every match in server and UI"
+)]
 pub enum LiveEvent {
     Heartbeat(Heartbeat),
     MonitorChanged(Monitor),
-    MonitorDeleted { id: i64 },
+    MonitorDeleted {
+        id: i64,
+    },
     Uptime(UptimeSummary),
     MaintenanceChanged,
     NotificationsChanged,

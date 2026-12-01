@@ -27,27 +27,75 @@ enum Mode {
 const TYPE_GROUPS: &[(&str, &[&str])] = &[
     (
         "General Monitor Type",
-        &["http", "keyword", "port", "ping", "dns", "docker", "system-service", "pm2", "real-browser", "websocket-upgrade", "sftp"],
+        &[
+            "http",
+            "keyword",
+            "port",
+            "ping",
+            "dns",
+            "docker",
+            "system-service",
+            "pm2",
+            "real-browser",
+            "websocket-upgrade",
+            "sftp",
+        ],
     ),
     ("monitorTypeSpecial", &["group"]),
     ("Passive Monitor Type", &["push", "manual"]),
     (
         "Specific Monitor Type",
         &[
-            "globalping", "grpc-keyword", "json-query", "kafka-producer", "mqtt", "ntp", "rabbitmq", "sip-options", "smtp",
-            "snmp", "tailscale-ping",
+            "globalping",
+            "grpc-keyword",
+            "json-query",
+            "kafka-producer",
+            "mqtt",
+            "ntp",
+            "rabbitmq",
+            "sip-options",
+            "smtp",
+            "snmp",
+            "tailscale-ping",
         ],
     ),
-    ("monitorTypeDatabase", &["sqlserver", "mongodb", "mysql", "oracledb", "postgres", "radius", "redis"]),
+    (
+        "monitorTypeDatabase",
+        &[
+            "sqlserver",
+            "mongodb",
+            "mysql",
+            "oracledb",
+            "postgres",
+            "radius",
+            "redis",
+        ],
+    ),
     ("monitorTypeGameServer", &["gamedig", "steam"]),
 ];
 
+/// Types upstream hides when the server runs in a container.
+const NOT_IN_CONTAINER: &[&str] = &["system-service", "tailscale-ping"];
+
 /// Group the server's types for the select: (group label key, types in upstream order).
-fn group_types(types: &[MonitorTypeInfo]) -> Vec<(&'static str, Vec<MonitorTypeInfo>)> {
+fn group_types(
+    types: &[MonitorTypeInfo],
+    is_container: bool,
+) -> Vec<(&'static str, Vec<MonitorTypeInfo>)> {
+    let types: Vec<MonitorTypeInfo> = types
+        .iter()
+        .filter(|t| !(is_container && NOT_IN_CONTAINER.contains(&t.id.as_str())))
+        .cloned()
+        .collect();
     let find = |id: &str| types.iter().find(|t| t.id == id).cloned();
     let mut out: Vec<(&'static str, Vec<MonitorTypeInfo>)> = TYPE_GROUPS
         .iter()
-        .map(|(label, ids)| (*label, ids.iter().filter_map(|id| find(id)).collect::<Vec<_>>()))
+        .map(|(label, ids)| {
+            (
+                *label,
+                ids.iter().filter_map(|id| find(id)).collect::<Vec<_>>(),
+            )
+        })
         .filter(|(_, v)| !v.is_empty())
         .collect();
     let known = |id: &str| TYPE_GROUPS.iter().any(|(_, ids)| ids.contains(&id));
@@ -58,8 +106,36 @@ fn group_types(types: &[MonitorTypeInfo]) -> Vec<(&'static str, Vec<MonitorTypeI
     out
 }
 
-/// Apply upstream's per-type defaults when the type changes (port, timeout, interval, push token).
-fn on_type_change(m: &mut Monitor, info: Option<&MonitorTypeInfo>, changed: bool) {
+/// Upstream defaultValueList: (url, accepted status codes) for http-like and websocket-upgrade types.
+const HTTP_DEFAULTS: (&str, &str) = ("https://", "200-299");
+const WS_DEFAULTS: (&str, &str) = ("wss://", "1000");
+
+/// Apply upstream's per-type defaults when the type changes (EditMonitor.vue `monitor.type` watcher):
+/// url and accepted status codes for http/websocket, port, timeout, interval, push token, cleared
+/// conditions, and config defaults (a value equal to the old type's default is replaced, like
+/// upstream's connection string templates).
+fn on_type_change(
+    m: &mut Monitor,
+    old: Option<&MonitorTypeInfo>,
+    info: Option<&MonitorTypeInfo>,
+    changed: bool,
+) {
+    let swap = |m: &mut Monitor, from: (&str, &str), to: (&str, &str)| {
+        if m.url.as_deref().is_none_or(|u| u.is_empty() || u == from.0) {
+            m.url = Some(to.0.to_string());
+        }
+        if m.accepted_statuscodes.is_empty() || m.accepted_statuscodes == [from.1] {
+            m.accepted_statuscodes = vec![to.1.to_string()];
+        }
+    };
+    match m.kind.as_str() {
+        "websocket-upgrade" => swap(m, HTTP_DEFAULTS, WS_DEFAULTS),
+        "http" | "keyword" | "real-browser" => swap(m, WS_DEFAULTS, HTTP_DEFAULTS),
+        _ => {}
+    }
+    if changed {
+        m.conditions = Value::Array(vec![]);
+    }
     if m.kind == "push" && m.push_token.as_deref().is_none_or(str::is_empty) {
         m.push_token = new_push_token();
     }
@@ -85,6 +161,16 @@ fn on_type_change(m: &mut Monitor, info: Option<&MonitorTypeInfo>, changed: bool
         };
     }
     if let Some(info) = info {
+        for f in &info.fields {
+            let old_default = old
+                .and_then(|o| o.fields.iter().find(|of| of.key == f.key))
+                .and_then(|of| of.default.as_ref());
+            if let (Some(new), Some(old_default)) = (&f.default, old_default)
+                && m.config.get(&f.key) == Some(old_default)
+            {
+                m.config.insert(f.key.clone(), new.clone());
+            }
+        }
         apply_defaults(&info.fields, &mut m.config);
     }
 }
@@ -98,7 +184,11 @@ fn gen_secret(len: usize) -> Option<String> {
     while out.len() < len {
         crypto.get_random_values_with_u8_array(&mut buf).ok()?;
         // 248 = 4 * 62: drop bytes above it so every char is equally likely.
-        out.extend(buf.iter().filter(|b| **b < 248).map(|b| CHARS[usize::from(*b) % CHARS.len()] as char));
+        out.extend(
+            buf.iter()
+                .filter(|b| **b < 248)
+                .map(|b| CHARS[usize::from(*b) % CHARS.len()] as char),
+        );
     }
     out.truncate(len);
     Some(out)
@@ -125,7 +215,11 @@ fn base_url() -> String {
 
 /// Parse "200-299, 404" into the accepted status code list.
 pub fn parse_codes(s: &str) -> Vec<String> {
-    s.split([',', ' ']).map(str::trim).filter(|c| !c.is_empty()).map(str::to_string).collect()
+    s.split([',', ' '])
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 #[component]
@@ -165,7 +259,11 @@ fn EditForm(mode: Mode) -> impl IntoView {
     let load = move |m: Monitor| {
         config.set(m.config.clone());
         tags.set(m.tags.clone());
-        conditions.set(if m.conditions.is_array() { m.conditions.clone() } else { Value::Array(vec![]) });
+        conditions.set(if m.conditions.is_array() {
+            m.conditions.clone()
+        } else {
+            Value::Array(vec![])
+        });
         codes_text.set(m.accepted_statuscodes.join(", "));
         original_intervals.set_value((m.interval, m.retry_interval));
         form.set(Some(m));
@@ -184,37 +282,47 @@ fn EditForm(mode: Mode) -> impl IntoView {
         browsers.set(b.unwrap_or_default());
         match mode {
             Mode::Add => {
-                let mut m = Monitor { proxy_id: default_proxy, ..Default::default() };
-                m.notification_ids =
-                    s.notifications.with_untracked(|n| n.iter().filter(|n| n.is_default).map(|n| n.id).collect());
+                let mut m = Monitor {
+                    proxy_id: default_proxy,
+                    ..Default::default()
+                };
+                m.notification_ids = s
+                    .notifications
+                    .with_untracked(|n| n.iter().filter(|n| n.is_default).map(|n| n.id).collect());
                 let info = s.type_info(&m.kind);
-                on_type_change(&mut m, info.as_ref(), false);
+                on_type_change(&mut m, None, info.as_ref(), false);
                 original_intervals.set_value((-1, -1));
                 load(m);
             }
-            Mode::Edit(id) | Mode::Clone(id) => match api::get::<Monitor>(&format!("/api/monitors/{id}")).await {
-                Ok(mut m) => {
-                    if matches!(mode, Mode::Clone(_)) {
-                        m.id = 0;
-                        m.name = tf("cloneOf", &[&m.name]);
-                        m.push_token = None;
-                        m.created_at = None;
-                        for tag in &mut m.tags {
-                            tag.id = 0;
-                            tag.monitor_id = 0;
+            Mode::Edit(id) | Mode::Clone(id) => {
+                match api::get::<Monitor>(&format!("/api/monitors/{id}")).await {
+                    Ok(mut m) => {
+                        if matches!(mode, Mode::Clone(_)) {
+                            m.id = 0;
+                            m.name = tf("cloneOf", &[&m.name]);
+                            m.push_token = None;
+                            m.created_at = None;
+                            for tag in &mut m.tags {
+                                tag.id = 0;
+                                tag.monitor_id = 0;
+                            }
+                            let info = s.type_info(&m.kind);
+                            on_type_change(&mut m, None, info.as_ref(), false);
                         }
-                        let info = s.type_info(&m.kind);
-                        on_type_change(&mut m, info.as_ref(), false);
+                        load(m);
                     }
-                    load(m);
+                    Err(e) => toast_error(e),
                 }
-                Err(e) => toast_error(e),
-            },
+            }
         }
     });
 
-    let kind = Memo::new(move |_| form.with(|m| m.as_ref().map(|m| m.kind.clone()).unwrap_or_default()));
-    let info = Memo::new(move |_| s.monitor_types.with(|ts| ts.iter().find(|t| t.id == kind.get()).cloned()));
+    let kind =
+        Memo::new(move |_| form.with(|m| m.as_ref().map(|m| m.kind.clone()).unwrap_or_default()));
+    let info = Memo::new(move |_| {
+        s.monitor_types
+            .with(|ts| ts.iter().find(|t| t.id == kind.get()).cloned())
+    });
     // Types may arrive after the form (first load): fill in missing defaults once they do.
     Effect::new(move |_| {
         if let Some(i) = info.get()
@@ -223,17 +331,22 @@ fn EditForm(mode: Mode) -> impl IntoView {
             config.update(|c| apply_defaults(&i.fields, c));
         }
     });
-    let has = move |c: &str| info.with(|i| i.as_ref().is_some_and(|i| i.common.iter().any(|x| x == c)));
-    let fields = Signal::derive(move || info.with(|i| i.as_ref().map(|i| i.fields.clone()).unwrap_or_default()));
+    let has =
+        move |c: &str| info.with(|i| i.as_ref().is_some_and(|i| i.common.iter().any(|x| x == c)));
+    let fields = Signal::derive(move || {
+        info.with(|i| i.as_ref().map(|i| i.fields.clone()).unwrap_or_default())
+    });
 
     let set_kind = move |new_kind: String| {
         let new_info = s.type_info(&new_kind);
         form.update(|m| {
             if let Some(m) = m {
+                let old_info = s.type_info(&m.kind);
                 m.config = config.get_untracked();
                 m.kind = new_kind;
-                on_type_change(m, new_info.as_ref(), true);
+                on_type_change(m, old_info.as_ref(), new_info.as_ref(), true);
                 config.set(m.config.clone());
+                conditions.set(m.conditions.clone());
             }
         });
     };
@@ -241,7 +354,9 @@ fn EditForm(mode: Mode) -> impl IntoView {
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let navigate = navigate.clone();
-        let Some(mut m) = form.get_untracked() else { return };
+        let Some(mut m) = form.get_untracked() else {
+            return;
+        };
         m.config = config.get_untracked();
         m.tags = tags.get_untracked();
         m.conditions = conditions.get_untracked();
@@ -258,7 +373,8 @@ fn EditForm(mode: Mode) -> impl IntoView {
         }
         leptos::task::spawn_local(async move {
             let orig = original_intervals.get_value();
-            let low = (m.interval < 20 || m.retry_interval < 20) && (m.interval, m.retry_interval) != orig;
+            let low = (m.interval < 20 || m.retry_interval < 20)
+                && (m.interval, m.retry_interval) != orig;
             if low
                 && !confirm_with(crate::components::confirm::ConfirmOpts {
                     message: t("lowIntervalWarning"),
@@ -294,7 +410,12 @@ fn EditForm(mode: Mode) -> impl IntoView {
     };
 
     // ----- small binding helpers -----
-    let text = move |id: &'static str, label: &'static str, get: fn(&Monitor) -> String, set: fn(&mut Monitor, String), ty: &'static str, required: bool| {
+    let text = move |id: &'static str,
+                     label: &'static str,
+                     get: fn(&Monitor) -> String,
+                     set: fn(&mut Monitor, String),
+                     ty: &'static str,
+                     required: bool| {
         view! {
             <div class="mb-3">
                 <label class="form-label" for=id>{t(label)}</label>
@@ -304,7 +425,12 @@ fn EditForm(mode: Mode) -> impl IntoView {
             </div>
         }
     };
-    let number = move |id: &'static str, label: String, get: fn(&Monitor) -> f64, set: fn(&mut Monitor, f64), min: f64, step: &'static str| {
+    let number = move |id: &'static str,
+                       label: String,
+                       get: fn(&Monitor) -> f64,
+                       set: fn(&mut Monitor, f64),
+                       min: f64,
+                       step: &'static str| {
         view! {
             <div class="mb-3">
                 <label class="form-label" for=id>{label}</label>
@@ -318,7 +444,11 @@ fn EditForm(mode: Mode) -> impl IntoView {
             </div>
         }
     };
-    let check = move |id: &'static str, label: &'static str, get: fn(&Monitor) -> bool, set: fn(&mut Monitor, bool), help: Option<&'static str>| {
+    let check = move |id: &'static str,
+                      label: &'static str,
+                      get: fn(&Monitor) -> bool,
+                      set: fn(&mut Monitor, bool),
+                      help: Option<&'static str>| {
         view! {
             <div class="mb-3 form-check">
                 <input id=id type="checkbox" class="form-check-input"
@@ -329,7 +459,12 @@ fn EditForm(mode: Mode) -> impl IntoView {
             </div>
         }
     };
-    let id_select = move |id: &'static str, label: &'static str, options: Signal<Vec<(i64, String)>>, get: fn(&Monitor) -> Option<i64>, set: fn(&mut Monitor, Option<i64>), none_label: &'static str| {
+    let id_select = move |id: &'static str,
+                          label: &'static str,
+                          options: Signal<Vec<(i64, String)>>,
+                          get: fn(&Monitor) -> Option<i64>,
+                          set: fn(&mut Monitor, Option<i64>),
+                          none_label: &'static str| {
         view! {
             <div class="mb-3">
                 <label class="form-label" for=id>{t(label)}</label>
@@ -365,7 +500,9 @@ fn EditForm(mode: Mode) -> impl IntoView {
                 false
             };
             ms.values()
-                .filter(|m| m.kind == "group" && (self_id == 0 || (m.id != self_id && !is_descendant(m.id))))
+                .filter(|m| {
+                    m.kind == "group" && (self_id == 0 || (m.id != self_id && !is_descendant(m.id)))
+                })
                 .map(|m| (m.id, m.name.clone()))
                 .collect::<Vec<_>>()
         })
@@ -394,7 +531,7 @@ fn EditForm(mode: Mode) -> impl IntoView {
                                 <label class="form-label" for="type">{move || t("Monitor Type")}</label>
                                 <select id="type" class="form-select" prop:value=move || kind.get()
                                     on:change=move |e| set_kind(event_target_value(&e))>
-                                    {move || group_types(&s.monitor_types.get()).into_iter().map(|(label, types)| view! {
+                                    {move || group_types(&s.monitor_types.get(), s.server_info.with(|i| i.as_ref().is_some_and(|i| i.is_container))).into_iter().map(|(label, types)| view! {
                                         <optgroup label=t(label)>
                                             {types.into_iter().map(|ti| {
                                                 let id = ti.id.clone();
@@ -438,12 +575,12 @@ fn EditForm(mode: Mode) -> impl IntoView {
                                     </button>
                                 </div>
                             </Show>
-                            <Show when=move || kind.get() == "docker">
+                            <Show when=move || has("docker_host")>
                                 {id_select("docker-host", "Docker Host",
                                     Signal::derive(move || docker_hosts.get().into_iter().map(|d| (d.id, d.name)).collect()),
                                     |m| m.docker_host_id, |m, v| m.docker_host_id = v, "None")}
                             </Show>
-                            <Show when=move || kind.get() == "real-browser">
+                            <Show when=move || has("remote_browser")>
                                 {id_select("remote-browser", "Remote Browser",
                                     Signal::derive(move || browsers.get().into_iter().map(|b| (b.id, b.name)).collect()),
                                     |m| m.remote_browser_id, |m, v| m.remote_browser_id = v, "None")}
@@ -561,24 +698,82 @@ mod tests {
 
     #[test]
     fn grouping_keeps_unknown_types() {
-        let g = group_types(&[info("postgres"), info("http"), info("brand-new")]);
+        let g = group_types(
+            &[
+                info("postgres"),
+                info("http"),
+                info("brand-new"),
+                info("tailscale-ping"),
+            ],
+            true,
+        );
         let labels: Vec<&str> = g.iter().map(|(l, _)| *l).collect();
-        assert_eq!(labels, vec!["General Monitor Type", "monitorTypeDatabase", "Other"]);
+        assert_eq!(
+            labels,
+            vec!["General Monitor Type", "monitorTypeDatabase", "Other"]
+        );
         assert_eq!(g[2].1[0].id, "brand-new");
     }
 
     #[test]
     fn type_defaults() {
-        let mut m = Monitor { kind: "dns".into(), ..Default::default() };
-        on_type_change(&mut m, None, true);
+        let mut m = Monitor {
+            kind: "dns".into(),
+            ..Default::default()
+        };
+        on_type_change(&mut m, None, None, true);
         assert_eq!(m.port, Some(53));
         m.kind = "ping".into();
-        on_type_change(&mut m, None, true);
+        on_type_change(&mut m, None, None, true);
         assert_eq!((m.port, m.timeout), (None, 10.0));
         m.port = Some(8080);
         m.kind = "dns".into();
-        on_type_change(&mut m, None, false);
+        on_type_change(&mut m, None, None, false);
         assert_eq!(m.port, Some(8080));
+
+        // http <-> websocket-upgrade swaps untouched defaults only.
+        let mut m = Monitor {
+            kind: "websocket-upgrade".into(),
+            url: Some("https://".into()),
+            ..Default::default()
+        };
+        on_type_change(&mut m, None, None, true);
+        assert_eq!(
+            (m.url.as_deref(), m.accepted_statuscodes.clone()),
+            (Some("wss://"), vec!["1000".to_string()])
+        );
+        m.kind = "http".into();
+        on_type_change(&mut m, None, None, true);
+        assert_eq!(
+            (m.url.as_deref(), m.accepted_statuscodes.clone()),
+            (Some("https://"), vec!["200-299".to_string()])
+        );
+        m.url = Some("https://x".into());
+        m.kind = "websocket-upgrade".into();
+        on_type_change(&mut m, None, None, true);
+        assert_eq!(m.url.as_deref(), Some("https://x"));
+
+        // A config value equal to the old type's default is replaced by the new type's default.
+        let mut a = info("mysql");
+        a.fields =
+            vec![kuma_core::Field::text("databaseConnectionString", "c").default_value("mysql://")];
+        let mut b = info("postgres");
+        b.fields = vec![
+            kuma_core::Field::text("databaseConnectionString", "c").default_value("postgres://"),
+        ];
+        let mut m = Monitor {
+            kind: "postgres".into(),
+            ..Default::default()
+        };
+        m.config
+            .insert("databaseConnectionString".into(), "mysql://".into());
+        m.conditions = serde_json::json!([{"type": "expression"}]);
+        on_type_change(&mut m, Some(&a), Some(&b), true);
+        assert_eq!(
+            m.config.get("databaseConnectionString"),
+            Some(&Value::from("postgres://"))
+        );
+        assert_eq!(m.conditions, Value::Array(vec![]));
     }
 
     #[test]

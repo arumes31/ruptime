@@ -16,7 +16,7 @@ gloo-timers = { version = "0.4", features = ["futures"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4.80"
 futures = { workspace = true }
-web-sys = { version = "0.3.107", features = ["Window", "Storage", "Location", "Document", "HtmlElement", "MediaQueryList", "Navigator", "Clipboard", "HtmlInputElement", "HtmlSelectElement", "File", "FileList", "FileReader", "Blob", "Url", "Crypto", "Element"] }
+web-sys = { version = "0.3.107", features = ["Window", "Storage", "Location", "Document", "HtmlElement", "MediaQueryList", "Navigator", "Clipboard", "HtmlInputElement", "HtmlSelectElement", "File", "FileList", "FileReader", "Blob", "Url", "Crypto", "Element", "HtmlDialogElement"] }
 console_error_panic_hook = "0.1"
 qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
 js-sys = "0.3.107"

@@ -3,7 +3,7 @@ use kuma_plugin::async_trait::async_trait;
 use kuma_plugin::kuma_core::{Field, JsonMap};
 use kuma_plugin::notify_util::{self as nu, cfg_bool, cfg_opt, cfg_str};
 use kuma_plugin::{Notifier, NotifyContext};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub struct Amootsms;
 
@@ -76,7 +76,11 @@ fn status_title(code: i64) -> &'static str {
 /// JavaScript `Number(s)` serialized as JSON (NaN becomes null).
 fn js_number(s: &str) -> Value {
     let t = s.trim();
-    let n = if t.is_empty() { Some(0.0) } else { t.parse::<f64>().ok() };
+    let n = if t.is_empty() {
+        Some(0.0)
+    } else {
+        t.parse::<f64>().ok()
+    };
     match n {
         Some(f) if f.fract() == 0.0 && f.abs() < 9e15 => json!(f as i64),
         Some(f) => json!(f),
@@ -91,7 +95,11 @@ fn check_status(result: Value) -> anyhow::Result<Value> {
     }
     match result.get("Status") {
         Some(Value::String(s)) if !s.is_empty() && s != "Success" => {
-            let err = match result.get("ErrorMessage").and_then(Value::as_str).filter(|e| !e.is_empty()) {
+            let err = match result
+                .get("ErrorMessage")
+                .and_then(Value::as_str)
+                .filter(|e| !e.is_empty())
+            {
                 Some(e) => format!(": {e}"),
                 None => String::new(),
             };
@@ -102,9 +110,14 @@ fn check_status(result: Value) -> anyhow::Result<Value> {
 }
 
 async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
-    let mobiles: Vec<String> =
-        cfg_str(config, "amootMobiles").split(',').map(str::trim).filter(|m| !m.is_empty()).map(String::from).collect();
-    let token = cfg_opt(config, "amootApiToken").ok_or_else(|| anyhow::anyhow!("Amoot SMS API token is required."))?;
+    let mobiles: Vec<String> = cfg_str(config, "amootMobiles")
+        .split(',')
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(String::from)
+        .collect();
+    let token = cfg_opt(config, "amootApiToken")
+        .ok_or_else(|| anyhow::anyhow!("Amoot SMS API token is required."))?;
     if mobiles.is_empty() {
         anyhow::bail!("At least one Amoot SMS recipient number is required.");
     }
@@ -126,10 +139,21 @@ async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::R
                     "Token": token, "LineNumber": line, "Mobile": mobile,
                     "PatternCodeID": js_number(&pattern), "PatternValues": ctx.msg,
                 });
-                ctx.http.post(format!("{base}/rest/SendWithPatternOWN")).header("Authorization", format!("Bearer {token}")).json(&body)
+                ctx.http
+                    .post(format!("{base}/rest/SendWithPatternOWN"))
+                    .header("Authorization", format!("Bearer {token}"))
+                    .json(&body)
             } else {
-                let form = [("Token", token.as_str()), ("Mobile", mobile), ("PatternCodeID", &pattern), ("PatternValues", &ctx.msg)];
-                ctx.http.post(format!("{base}/rest/SendWithPattern")).header("Authorization", &token).form(&form)
+                let form = [
+                    ("Token", token.as_str()),
+                    ("Mobile", mobile),
+                    ("PatternCodeID", &pattern),
+                    ("PatternValues", &ctx.msg),
+                ];
+                ctx.http
+                    .post(format!("{base}/rest/SendWithPattern"))
+                    .header("Authorization", &token)
+                    .form(&form)
             };
             check_status(nu::json_body(nu::send(req).await?).await?)?;
         }
@@ -137,13 +161,30 @@ async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::R
     }
 
     // shortcut: Asia/Tehran as fixed UTC+03:30 (Iran dropped DST in 2022); use chrono-tz if that changes
-    let tehran = chrono::FixedOffset::east_opt(3 * 3600 + 1800).ok_or_else(|| anyhow::anyhow!("invalid offset"))?;
-    let send_time = chrono::Utc::now().with_timezone(&tehran).format("%Y-%m-%d %H:%M:%S").to_string();
+    let tehran = chrono::FixedOffset::east_opt(3 * 3600 + 1800)
+        .ok_or_else(|| anyhow::anyhow!("invalid offset"))?;
+    let send_time = chrono::Utc::now()
+        .with_timezone(&tehran)
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
     let joined = mobiles.join(",");
-    let form = [("SendDateTime", send_time.as_str()), ("SMSMessageText", &ctx.msg), ("LineNumber", &line), ("Mobiles", &joined)];
-    let req = ctx.http.post(format!("{base}/rest/SendSimple")).header("Authorization", &token).form(&form);
+    let form = [
+        ("SendDateTime", send_time.as_str()),
+        ("SMSMessageText", &ctx.msg),
+        ("LineNumber", &line),
+        ("Mobiles", &joined),
+    ];
+    let req = ctx
+        .http
+        .post(format!("{base}/rest/SendSimple"))
+        .header("Authorization", &token)
+        .form(&form);
     let result = check_status(nu::json_body(nu::send(req).await?).await?)?;
-    let data = result.get("Data").and_then(Value::as_array).filter(|d| !d.is_empty()).ok_or_else(|| anyhow::anyhow!(UNEXPECTED))?;
+    let data = result
+        .get("Data")
+        .and_then(Value::as_array)
+        .filter(|d| !d.is_empty())
+        .ok_or_else(|| anyhow::anyhow!(UNEXPECTED))?;
     let failed = data.iter().find(|item| {
         let s = item.get("Status").unwrap_or(&Value::Null);
         !(s == &json!(1) || s == "1" || s == "Success")
@@ -159,8 +200,20 @@ async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::R
             _ => None,
         };
         match num {
-            Some(n) => anyhow::bail!("Amoot SMS API error: {} ({n})", if n.fract() == 0.0 { status_title(n as i64) } else { "UnknownError" }),
-            None => anyhow::bail!("Amoot SMS API error: {}", raw.as_str().map(String::from).unwrap_or_else(|| raw.to_string())),
+            Some(n) => anyhow::bail!(
+                "Amoot SMS API error: {} ({n})",
+                if n.fract() == 0.0 {
+                    status_title(n as i64)
+                } else {
+                    "UnknownError"
+                }
+            ),
+            None => anyhow::bail!(
+                "Amoot SMS API error: {}",
+                raw.as_str()
+                    .map(String::from)
+                    .unwrap_or_else(|| raw.to_string())
+            ),
         }
     }
     Ok(nu::SENT.into())
@@ -202,35 +255,71 @@ mod tests {
     #[tokio::test]
     async fn send_simple() {
         let m = mock(200, r#"{"Status":"Success","Data":[{"Status":1}]}"#).await;
-        let c = cfg(json!({"amootApiToken": "tok", "amootMobiles": "0912, 0913", "amootLineNumber": "public"}));
+        let c = cfg(
+            json!({"amootApiToken": "tok", "amootMobiles": "0912, 0913", "amootLineNumber": "public"}),
+        );
         for ctx in [test_ctx(), down_ctx()] {
-            assert_eq!(send_to(&m.url, &c, &ctx).await.ok().as_deref(), Some("Sent Successfully."));
+            assert_eq!(
+                send_to(&m.url, &c, &ctx).await.ok().as_deref(),
+                Some("Sent Successfully.")
+            );
         }
         let r = m.requests();
-        assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/rest/SendSimple"));
+        assert_eq!(
+            (r[0].method.as_str(), r[0].path()),
+            ("POST", "/rest/SendSimple")
+        );
         assert_eq!(r[0].header("authorization"), "tok");
-        assert_eq!(r[0].header("content-type"), "application/x-www-form-urlencoded");
+        assert_eq!(
+            r[0].header("content-type"),
+            "application/x-www-form-urlencoded"
+        );
         let f = r[1].form();
         assert_eq!(f[0].0, "SendDateTime");
-        assert_eq!(&f[1..], &[("SMSMessageText".to_string(), "[My Site] [🔴 Down] beat msg".to_string()),
-            ("LineNumber".into(), "public".into()), ("Mobiles".into(), "0912,0913".into())]);
+        assert_eq!(
+            &f[1..],
+            &[
+                (
+                    "SMSMessageText".to_string(),
+                    "[My Site] [🔴 Down] beat msg".to_string()
+                ),
+                ("LineNumber".into(), "public".into()),
+                ("Mobiles".into(), "0912,0913".into())
+            ]
+        );
     }
 
     #[tokio::test]
     async fn failed_item_and_status() {
         let m = mock(200, r#"{"Status":"Success","Data":[{"Status":"4"}]}"#).await;
-        let c = cfg(json!({"amootApiToken": "tok", "amootMobiles": "0912", "amootLineNumber": "public"}));
-        let e = send_to(&m.url, &c, &test_ctx()).await.err().map(|e| e.to_string());
-        assert_eq!(e.as_deref(), Some("Amoot SMS API error: CreditNotEnough (4)"));
+        let c = cfg(
+            json!({"amootApiToken": "tok", "amootMobiles": "0912", "amootLineNumber": "public"}),
+        );
+        let e = send_to(&m.url, &c, &test_ctx())
+            .await
+            .err()
+            .map(|e| e.to_string());
+        assert_eq!(
+            e.as_deref(),
+            Some("Amoot SMS API error: CreditNotEnough (4)")
+        );
         let m = mock(200, r#"{"Status":"Token_Invalid","ErrorMessage":"bad"}"#).await;
-        let e = send_to(&m.url, &c, &test_ctx()).await.err().map(|e| e.to_string());
-        assert_eq!(e.as_deref(), Some("Amoot SMS API error: Token_Invalid: bad"));
+        let e = send_to(&m.url, &c, &test_ctx())
+            .await
+            .err()
+            .map(|e| e.to_string());
+        assert_eq!(
+            e.as_deref(),
+            Some("Amoot SMS API error: Token_Invalid: bad")
+        );
     }
 
     #[tokio::test]
     async fn patterns() {
         let m = mock(200, r#"{"Status":"Success"}"#).await;
-        let c = cfg(json!({"amootApiToken": "tok", "amootMobiles": "0912", "amootUsePattern": true, "amootPatternCodeId": 77}));
+        let c = cfg(
+            json!({"amootApiToken": "tok", "amootMobiles": "0912", "amootUsePattern": true, "amootPatternCodeId": 77}),
+        );
         send_to(&m.url, &c, &up_ctx()).await.ok();
         let mut own = c.clone();
         own.insert("amootUseOwnLine".into(), true.into());
@@ -239,13 +328,26 @@ mod tests {
         let r = m.requests();
         assert_eq!(r[0].path(), "/rest/SendWithPattern");
         assert_eq!(r[0].form()[2], ("PatternCodeID".into(), "77".into()));
-        assert_eq!((r[1].path(), r[1].header("authorization")), ("/rest/SendWithPatternOWN", "Bearer tok".into()));
-        assert_eq!(r[1].json(), json!({"Token": "tok", "LineNumber": "5000", "Mobile": "0912", "PatternCodeID": 77, "PatternValues": "[My Site] [✅ Up] beat msg"}));
+        assert_eq!(
+            (r[1].path(), r[1].header("authorization")),
+            ("/rest/SendWithPatternOWN", "Bearer tok".into())
+        );
+        assert_eq!(
+            r[1].json(),
+            json!({"Token": "tok", "LineNumber": "5000", "Mobile": "0912", "PatternCodeID": 77, "PatternValues": "[My Site] [✅ Up] beat msg"})
+        );
     }
 
     #[tokio::test]
     async fn validation() {
-        let e = send_to("http://127.0.0.1:1", &cfg(json!({"amootMobiles": "1"})), &test_ctx()).await.err().map(|e| e.to_string());
+        let e = send_to(
+            "http://127.0.0.1:1",
+            &cfg(json!({"amootMobiles": "1"})),
+            &test_ctx(),
+        )
+        .await
+        .err()
+        .map(|e| e.to_string());
         assert_eq!(e.as_deref(), Some("Amoot SMS API token is required."));
     }
 }

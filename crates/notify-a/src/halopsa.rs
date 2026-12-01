@@ -4,7 +4,7 @@ use kuma_plugin::async_trait::async_trait;
 use kuma_plugin::kuma_core::{Field, JsonMap, Status};
 use kuma_plugin::notify_util::{self as nu, cfg_opt, cfg_str};
 use kuma_plugin::{Notifier, NotifyContext};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub struct HaloPSA;
 
@@ -43,8 +43,14 @@ impl Notifier for HaloPSA {
             "timestamp": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             "uptime_kuma_version": env!("CARGO_PKG_VERSION"),
         });
-        let mut req = ctx.http.post(cfg_str(config, "halowebhookurl")).json(&payload);
-        if let (Some(u), Some(p)) = (cfg_opt(config, "haloUsername"), cfg_opt(config, "haloPassword")) {
+        let mut req = ctx
+            .http
+            .post(cfg_str(config, "halowebhookurl"))
+            .json(&payload);
+        if let (Some(u), Some(p)) = (
+            cfg_opt(config, "haloUsername"),
+            cfg_opt(config, "haloPassword"),
+        ) {
             let b64 = base64::engine::general_purpose::STANDARD.encode(format!("{u}:{p}"));
             req = req.header("Authorization", format!("Basic {b64}"));
         }
@@ -65,17 +71,38 @@ mod tests {
     #[tokio::test]
     async fn test_and_down() {
         let m = mock(200, "{}").await;
-        let c = cfg(json!({"halowebhookurl": format!("{}/api/v1/webhook", m.url), "haloUsername": "u", "haloPassword": "p"}));
+        let c = cfg(
+            json!({"halowebhookurl": format!("{}/api/v1/webhook", m.url), "haloUsername": "u", "haloPassword": "p"}),
+        );
         for ctx in [test_ctx(), down_ctx(), up_ctx()] {
-            assert_eq!(HaloPSA.send(&c, &ctx).await.ok().as_deref(), Some("Sent successfully."));
+            assert_eq!(
+                HaloPSA.send(&c, &ctx).await.ok().as_deref(),
+                Some("Sent successfully.")
+            );
         }
         let r = m.requests();
-        assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/api/v1/webhook"));
+        assert_eq!(
+            (r[0].method.as_str(), r[0].path()),
+            ("POST", "/api/v1/webhook")
+        );
         assert_eq!(r[0].header("authorization"), "Basic dTpw");
         let b = r[0].json();
-        assert_eq!((b["status"].as_str(), b["monitor"].as_str(), &b["monitor_id"]), (Some("UNKNOWN"), Some("No Monitor"), &Value::Null));
+        assert_eq!(
+            (
+                b["status"].as_str(),
+                b["monitor"].as_str(),
+                &b["monitor_id"]
+            ),
+            (Some("UNKNOWN"), Some("No Monitor"), &Value::Null)
+        );
         assert_eq!(b["message"], "Test message");
-        assert_eq!((r[1].json()["status"].as_str(), r[1].json()["monitor_id"].as_i64()), (Some("DOWN"), Some(1)));
+        assert_eq!(
+            (
+                r[1].json()["status"].as_str(),
+                r[1].json()["monitor_id"].as_i64()
+            ),
+            (Some("DOWN"), Some(1))
+        );
         assert_eq!(r[2].json()["status"], "UP");
     }
 
@@ -83,8 +110,15 @@ mod tests {
     async fn unexpected_status() {
         let m = mock(202, "").await;
         let c = cfg(json!({"halowebhookurl": m.url}));
-        let e = HaloPSA.send(&c, &test_ctx()).await.err().map(|e| e.to_string());
-        assert_eq!(e.as_deref(), Some("Received unexpected status code 202 from notification provider HaloPSA"));
+        let e = HaloPSA
+            .send(&c, &test_ctx())
+            .await
+            .err()
+            .map(|e| e.to_string());
+        assert_eq!(
+            e.as_deref(),
+            Some("Received unexpected status code 202 from notification provider HaloPSA")
+        );
         assert_eq!(m.one().header("authorization"), "");
     }
 }

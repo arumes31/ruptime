@@ -27,7 +27,10 @@ const TTL_SECS: &str = "2419200";
 pub fn generate_vapid_keys() -> (String, String) {
     let kp = ES256KeyPair::generate();
     let public = kp.public_key().public_key().to_bytes_uncompressed();
-    (URL_SAFE_NO_PAD.encode(public), URL_SAFE_NO_PAD.encode(kp.to_bytes()))
+    (
+        URL_SAFE_NO_PAD.encode(public),
+        URL_SAFE_NO_PAD.encode(kp.to_bytes()),
+    )
 }
 
 /// base64url with or without padding (browsers and npm web-push differ).
@@ -37,14 +40,26 @@ fn b64(s: &str) -> anyhow::Result<Vec<u8>> {
 
 fn builder(subscription: &Value) -> anyhow::Result<WebPushBuilder> {
     let field = |path: &str| {
-        subscription.pointer(path).and_then(Value::as_str).ok_or_else(|| anyhow::anyhow!("Invalid subscription: missing {path}"))
+        subscription
+            .pointer(path)
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow::anyhow!("Invalid subscription: missing {path}"))
     };
-    let endpoint = field("/endpoint")?.parse().map_err(|e| anyhow::anyhow!("Invalid subscription endpoint: {e}"))?;
+    let endpoint = field("/endpoint")?
+        .parse()
+        .map_err(|e| anyhow::anyhow!("Invalid subscription endpoint: {e}"))?;
     let p256dh = p256::PublicKey::from_sec1_bytes(&b64(field("/keys/p256dh")?)?)
         .map_err(|_| anyhow::anyhow!("Invalid subscription: bad p256dh key"))?;
     let auth = b64(field("/keys/auth")?)?;
-    anyhow::ensure!(auth.len() == 16, "Invalid subscription: auth secret must be 16 bytes");
-    Ok(WebPushBuilder::new(endpoint, p256dh, Auth::clone_from_slice(&auth)))
+    anyhow::ensure!(
+        auth.len() == 16,
+        "Invalid subscription: auth secret must be 16 bytes"
+    );
+    Ok(WebPushBuilder::new(
+        endpoint,
+        p256dh,
+        Auth::clone_from_slice(&auth),
+    ))
 }
 
 #[async_trait]
@@ -65,14 +80,18 @@ impl Notifier for Webpush {
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
         let private = cfg_opt(config, "webpushPrivateVapidKey")
             .ok_or_else(|| anyhow::anyhow!("No VAPID keys set. Open the Webpush notification settings and allow notifications first."))?;
-        let kp = ES256KeyPair::from_bytes(&b64(&private)?).map_err(|e| anyhow::anyhow!("Invalid VAPID private key: {e}"))?;
+        let kp = ES256KeyPair::from_bytes(&b64(&private)?)
+            .map_err(|e| anyhow::anyhow!("Invalid VAPID private key: {e}"))?;
         let subscription = match config.get("subscription") {
             Some(Value::String(s)) => serde_json::from_str(s)?,
             Some(v) => v.clone(),
             None => Value::Null,
         };
         let data = json!({"title": "Uptime Kuma", "body": ctx.msg}).to_string();
-        let req = builder(&subscription)?.with_vapid(&kp, SUBJECT).build(data).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let req = builder(&subscription)?
+            .with_vapid(&kp, SUBJECT)
+            .build(data)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
 
         let (parts, body) = req.into_parts();
         let mut headers = parts.headers;
@@ -116,28 +135,58 @@ mod tests {
             }
         });
         let (public, private) = generate_vapid_keys();
-        let c = cfg(json!({"subscription": sub, "webpushPublicVapidKey": public, "webpushPrivateVapidKey": private}));
-        assert_eq!(Webpush.send(&c, &ctx_down()).await.map_err(|e| e.to_string()).as_deref(), Ok(SENT));
+        let c = cfg(
+            json!({"subscription": sub, "webpushPublicVapidKey": public, "webpushPrivateVapidKey": private}),
+        );
+        assert_eq!(
+            Webpush
+                .send(&c, &ctx_down())
+                .await
+                .map_err(|e| e.to_string())
+                .as_deref(),
+            Ok(SENT)
+        );
 
         let r = m.one();
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/push/abc"));
         assert_eq!(r.header("content-encoding"), "aes128gcm");
         assert_eq!(r.header("ttl"), TTL_SECS);
-        assert!(r.header("authorization").starts_with("vapid t="), "{}", r.header("authorization"));
+        assert!(
+            r.header("authorization").starts_with("vapid t="),
+            "{}",
+            r.header("authorization")
+        );
         assert!(r.header("authorization").contains(&format!("k={public}")));
-        let plain = web_push_native::decrypt(r.body.to_vec(), &ua_secret, &Auth::clone_from_slice(&auth)).expect("decrypt");
+        let plain =
+            web_push_native::decrypt(r.body.to_vec(), &ua_secret, &Auth::clone_from_slice(&auth))
+                .expect("decrypt");
         let body: Value = serde_json::from_slice(&plain).expect("json");
-        assert_eq!(body, json!({"title": "Uptime Kuma", "body": "[My Site] [🔴 Down] connection refused"}));
+        assert_eq!(
+            body,
+            json!({"title": "Uptime Kuma", "body": "[My Site] [🔴 Down] connection refused"})
+        );
     }
 
     #[tokio::test]
     async fn errors() {
         let c = cfg(json!({"subscription": {}}));
-        let e = Webpush.send(&c, &ctx_test()).await.err().map(|e| e.to_string()).unwrap_or_default();
+        let e = Webpush
+            .send(&c, &ctx_test())
+            .await
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
         assert!(e.starts_with("No VAPID keys set"), "{e}");
         let (_, private) = generate_vapid_keys();
-        let c = cfg(json!({"subscription": {"endpoint": "http://127.0.0.1:9/"}, "webpushPrivateVapidKey": private}));
-        let e = Webpush.send(&c, &ctx_test()).await.err().map(|e| e.to_string()).unwrap_or_default();
+        let c = cfg(
+            json!({"subscription": {"endpoint": "http://127.0.0.1:9/"}, "webpushPrivateVapidKey": private}),
+        );
+        let e = Webpush
+            .send(&c, &ctx_test())
+            .await
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
         assert_eq!(e, "Invalid subscription: missing /keys/p256dh");
     }
 
@@ -150,7 +199,12 @@ mod tests {
             "auth": URL_SAFE_NO_PAD.encode([1u8; 16])}});
         let (_, private) = generate_vapid_keys();
         let c = cfg(json!({"subscription": sub, "webpushPrivateVapidKey": private}));
-        let e = Webpush.send(&c, &ctx_test()).await.err().map(|e| e.to_string()).unwrap_or_default();
+        let e = Webpush
+            .send(&c, &ctx_test())
+            .await
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
         assert_eq!(e, "Received unexpected response code (HTTP 410) gone");
     }
 }

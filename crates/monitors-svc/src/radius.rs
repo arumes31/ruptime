@@ -32,7 +32,10 @@ fn hide_password(password: &[u8], secret: &[u8], authenticator: &[u8; 16]) -> Ve
     let mut out = Vec::with_capacity(padded.len());
     let mut prev: Vec<u8> = authenticator.to_vec();
     for chunk in padded.chunks(16) {
-        let b = Md5::new().chain_update(secret).chain_update(&prev).finalize();
+        let b = Md5::new()
+            .chain_update(secret)
+            .chain_update(&prev)
+            .finalize();
         let c: Vec<u8> = chunk.iter().zip(b.iter()).map(|(p, k)| p ^ k).collect();
         out.extend_from_slice(&c);
         prev = c;
@@ -42,7 +45,11 @@ fn hide_password(password: &[u8], secret: &[u8], authenticator: &[u8; 16]) -> Ve
 
 fn encode(id: u8, authenticator: &[u8; 16], req: &Request<'_>) -> anyhow::Result<Vec<u8>> {
     let mut attrs = Vec::new();
-    let password = hide_password(req.password.as_bytes(), req.secret.as_bytes(), authenticator);
+    let password = hide_password(
+        req.password.as_bytes(),
+        req.secret.as_bytes(),
+        authenticator,
+    );
     for (t, v) in [
         (USER_NAME, req.username.as_bytes()),
         (USER_PASSWORD, password.as_slice()),
@@ -53,13 +60,15 @@ fn encode(id: u8, authenticator: &[u8; 16], req: &Request<'_>) -> anyhow::Result
         if v.is_empty() {
             continue;
         }
-        let len = u8::try_from(v.len() + 2)
-            .map_err(|_| anyhow::anyhow!("RADIUS packet encoding failed: attribute {t} is too long"))?;
+        let len = u8::try_from(v.len() + 2).map_err(|_| {
+            anyhow::anyhow!("RADIUS packet encoding failed: attribute {t} is too long")
+        })?;
         attrs.push(t);
         attrs.push(len);
         attrs.extend_from_slice(v);
     }
-    let total = u16::try_from(20 + attrs.len()).map_err(|_| anyhow::anyhow!("RADIUS packet encoding failed: too long"))?;
+    let total = u16::try_from(20 + attrs.len())
+        .map_err(|_| anyhow::anyhow!("RADIUS packet encoding failed: too long"))?;
     let mut pkt = vec![1, id];
     pkt.extend_from_slice(&total.to_be_bytes());
     pkt.extend_from_slice(authenticator);
@@ -82,26 +91,63 @@ fn code_name(code: u8) -> String {
 }
 
 /// Send the Access-Request (one retry) and return the response code name (upstream `radius()`).
-pub(crate) async fn access_request(host: &str, port: u16, req: &Request<'_>, timeout: Duration) -> anyhow::Result<String> {
+pub(crate) async fn access_request(
+    host: &str,
+    port: u16,
+    req: &Request<'_>,
+    timeout: Duration,
+) -> anyhow::Result<String> {
     let fail = |e: String| anyhow::anyhow!("RADIUS authentication failed for {host}:{port}: {e}");
     let id: u8 = rand_byte();
     let mut authenticator = [0u8; 16];
     authenticator.iter_mut().for_each(|b| *b = rand_byte());
     let pkt = encode(id, &authenticator, req).map_err(|e| fail(e.to_string()))?;
 
-    let sock = UdpSocket::bind("0.0.0.0:0").await.map_err(|e| fail(format!("RADIUS socket error: {e}")))?;
-    sock.connect((host, port)).await.map_err(|e| fail(format!("Failed to send RADIUS request: {e}")))?;
+    let addr = tokio::net::lookup_host((host, port))
+        .await
+        .ok()
+        .and_then(|mut a| a.next())
+        .ok_or_else(|| {
+            fail(format!(
+                "Failed to send RADIUS request: cannot resolve {host}"
+            ))
+        })?;
+    let local = if addr.is_ipv6() {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    };
+    let sock = UdpSocket::bind(local)
+        .await
+        .map_err(|e| fail(format!("RADIUS socket error: {e}")))?;
+    sock.connect(addr)
+        .await
+        .map_err(|e| fail(format!("Failed to send RADIUS request: {e}")))?;
     let mut buf = [0u8; 4096];
     let mut attempts = 0;
     let code = loop {
         attempts += 1;
-        sock.send(&pkt).await.map_err(|e| fail(format!("Failed to send RADIUS request: {e}")))?;
+        sock.send(&pkt)
+            .await
+            .map_err(|e| fail(format!("Failed to send RADIUS request: {e}")))?;
         match tokio::time::timeout(timeout, sock.recv(&mut buf)).await {
-            Ok(Ok(n)) if n >= 20 && buf[1] == id => break buf[0],
-            Ok(Ok(_)) => return Err(fail("RADIUS response decoding failed: invalid packet".into())),
+            Ok(Ok(n)) if n >= 20 && buf[1] == id => {
+                verify_response(&buf[..n], &authenticator, req.secret.as_bytes())
+                    .map_err(|e| fail(e.to_string()))?;
+                break buf[0];
+            }
+            Ok(Ok(_)) => {
+                return Err(fail(
+                    "RADIUS response decoding failed: invalid packet".into(),
+                ));
+            }
             Ok(Err(e)) => return Err(fail(format!("RADIUS socket error: {e}"))),
             Err(_) if attempts < 2 => continue,
-            Err(_) => return Err(fail(format!("RADIUS request timeout after {attempts} attempts"))),
+            Err(_) => {
+                return Err(fail(format!(
+                    "RADIUS request timeout after {attempts} attempts"
+                )));
+            }
         }
     };
     let name = code_name(code);
@@ -109,6 +155,27 @@ pub(crate) async fn access_request(host: &str, port: u16, req: &Request<'_>, tim
         anyhow::bail!("RADIUS {name} from {host}:{port}");
     }
     Ok(name)
+}
+
+/// RFC 2865 §3 Response Authenticator check, so a spoofed reply cannot report UP.
+/// (Upstream does not verify; this is a deliberate hardening.)
+fn verify_response(pkt: &[u8], request_auth: &[u8; 16], secret: &[u8]) -> anyhow::Result<()> {
+    let len = usize::from(u16::from_be_bytes([pkt[2], pkt[3]]));
+    if len < 20 || len > pkt.len() {
+        anyhow::bail!("RADIUS response decoding failed: invalid length");
+    }
+    let expected = Md5::new()
+        .chain_update(&pkt[..4])
+        .chain_update(request_auth)
+        .chain_update(&pkt[20..len])
+        .chain_update(secret)
+        .finalize();
+    if expected.as_slice() != &pkt[4..20] {
+        anyhow::bail!(
+            "RADIUS response decoding failed: invalid response authenticator (wrong secret?)"
+        );
+    }
+    Ok(())
 }
 
 fn rand_byte() -> u8 {
@@ -130,17 +197,33 @@ impl MonitorType for Radius {
         vec![
             Field::text("radiusUsername", "Radius Username").required(),
             Field::password("radiusPassword", "Radius Password").required(),
-            Field::password("radiusSecret", "Radius Secret").required().help("Shared Secret between client and server"),
-            Field::text("radiusCalledStationId", "Called Station Id").required().help("Identifier of the called device"),
-            Field::text("radiusCallingStationId", "Calling Station Id").required().help("Identifier of the calling device"),
+            Field::password("radiusSecret", "Radius Secret")
+                .required()
+                .help("Shared Secret between client and server"),
+            Field::text("radiusCalledStationId", "Called Station Id")
+                .required()
+                .help("Identifier of the called device"),
+            Field::text("radiusCallingStationId", "Calling Station Id")
+                .required()
+                .help("Identifier of the calling device"),
         ]
     }
     async fn check(&self, ctx: &CheckContext) -> anyhow::Result<CheckResult> {
         let m = &ctx.monitor;
         let host = m.hostname.clone().unwrap_or_default();
-        let port = m.port.map_or(Ok(1812), u16::try_from).map_err(|_| anyhow::anyhow!("Invalid port"))?;
-        let (username, password, secret) = (cfg_str(m, "radiusUsername"), cfg_str(m, "radiusPassword"), cfg_str(m, "radiusSecret"));
-        let (called, calling) = (cfg_str(m, "radiusCalledStationId"), cfg_str(m, "radiusCallingStationId"));
+        let port = m
+            .port
+            .map_or(Ok(1812), u16::try_from)
+            .map_err(|_| anyhow::anyhow!("Invalid port"))?;
+        let (username, password, secret) = (
+            cfg_str(m, "radiusUsername"),
+            cfg_str(m, "radiusPassword"),
+            cfg_str(m, "radiusSecret"),
+        );
+        let (called, calling) = (
+            cfg_str(m, "radiusCalledStationId"),
+            cfg_str(m, "radiusCallingStationId"),
+        );
         let req = Request {
             username: &username,
             password: &password,
@@ -166,7 +249,10 @@ mod tests {
         let auth = [7u8; 16];
         let hidden = hide_password(b"testpw", SECRET.as_bytes(), &auth);
         assert_eq!(hidden.len(), 16);
-        let b = Md5::new().chain_update(SECRET).chain_update(auth).finalize();
+        let b = Md5::new()
+            .chain_update(SECRET)
+            .chain_update(auth)
+            .finalize();
         let plain: Vec<u8> = hidden.iter().zip(b.iter()).map(|(c, k)| c ^ k).collect();
         assert_eq!(&plain[..6], b"testpw");
         assert!(plain[6..].iter().all(|&x| x == 0));
@@ -176,29 +262,58 @@ mod tests {
     #[test]
     fn rfc2865_example_packet() {
         let auth: [u8; 16] = [
-            0x0f, 0x40, 0x3f, 0x94, 0x73, 0x97, 0x80, 0x57, 0xbd, 0x83, 0xd5, 0xcb, 0x98, 0xf4, 0x22, 0x7a,
+            0x0f, 0x40, 0x3f, 0x94, 0x73, 0x97, 0x80, 0x57, 0xbd, 0x83, 0xd5, 0xcb, 0x98, 0xf4,
+            0x22, 0x7a,
         ];
-        let req = Request { username: "nemo", password: "arctangent", called_station_id: "", calling_station_id: "", secret: "xyzzy5461" };
+        let req = Request {
+            username: "nemo",
+            password: "arctangent",
+            called_station_id: "",
+            calling_station_id: "",
+            secret: "xyzzy5461",
+        };
         let pkt = encode(0, &auth, &req).unwrap();
         let expected_attrs: [u8; 24] = [
-            0x01, 0x06, 0x6e, 0x65, 0x6d, 0x6f, 0x02, 0x12, 0x0d, 0xbe, 0x70, 0x8d, 0x93, 0xd4, 0x13, 0xce, 0x31, 0x96,
-            0xe4, 0x3f, 0x78, 0x2a, 0x0a, 0xee,
+            0x01, 0x06, 0x6e, 0x65, 0x6d, 0x6f, 0x02, 0x12, 0x0d, 0xbe, 0x70, 0x8d, 0x93, 0xd4,
+            0x13, 0xce, 0x31, 0x96, 0xe4, 0x3f, 0x78, 0x2a, 0x0a, 0xee,
         ];
         assert_eq!(&pkt[..4], &[0x01, 0x00, 0x00, 0x2c]);
         assert_eq!(&pkt[4..20], &auth);
         assert_eq!(&pkt[20..], &expected_attrs);
+
+        // The RFC's Access-Accept reply to that request verifies; a wrong secret does not.
+        let accept: [u8; 38] = [
+            0x02, 0x00, 0x00, 0x26, 0x86, 0xfe, 0x22, 0x0e, 0x76, 0x24, 0xba, 0x2a, 0x10, 0x05,
+            0xf6, 0xbf, 0x9b, 0x55, 0xe0, 0xb2, 0x06, 0x06, 0x00, 0x00, 0x00, 0x01, 0x0f, 0x06,
+            0x00, 0x00, 0x00, 0x00, 0x0e, 0x06, 0xc0, 0xa8, 0x01, 0x03,
+        ];
+        assert!(verify_response(&accept, &auth, b"xyzzy5461").is_ok());
+        assert!(
+            verify_response(&accept, &auth, b"wrong")
+                .unwrap_err()
+                .to_string()
+                .contains("invalid response authenticator")
+        );
     }
 
     /// UDP server answering every request with `code`, using a proper response authenticator.
     async fn server(code: u8) -> u16 {
-        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        server_at("127.0.0.1:0", code).await
+    }
+
+    async fn server_at(bind: &str, code: u8) -> u16 {
+        let sock = UdpSocket::bind(bind).await.unwrap();
         let port = sock.local_addr().unwrap().port();
         tokio::spawn(async move {
             let mut buf = [0u8; 4096];
             while let Ok((n, peer)) = sock.recv_from(&mut buf).await {
                 let req = &buf[..n];
                 let mut resp = vec![code, req[1], 0, 20];
-                let auth = Md5::new().chain_update(&resp).chain_update(&req[4..20]).chain_update(SECRET).finalize();
+                let auth = Md5::new()
+                    .chain_update(&resp)
+                    .chain_update(&req[4..20])
+                    .chain_update(SECRET)
+                    .finalize();
                 resp.extend_from_slice(&auth);
                 let _ = sock.send_to(&resp, peer).await;
             }
@@ -207,18 +322,38 @@ mod tests {
     }
 
     fn req() -> Request<'static> {
-        Request { username: "bob", password: "testpw", called_station_id: "called", calling_station_id: "calling", secret: SECRET }
+        Request {
+            username: "bob",
+            password: "testpw",
+            called_station_id: "called",
+            calling_station_id: "calling",
+            secret: SECRET,
+        }
     }
 
     #[tokio::test]
     async fn challenge_accept_reject() {
         let t = Duration::from_secs(2);
         let p = server(11).await;
-        assert_eq!(access_request("127.0.0.1", p, &req(), t).await.unwrap(), "Access-Challenge");
+        assert_eq!(
+            access_request("127.0.0.1", p, &req(), t).await.unwrap(),
+            "Access-Challenge"
+        );
         let p = server(2).await;
-        assert_eq!(access_request("127.0.0.1", p, &req(), t).await.unwrap(), "Access-Accept");
+        assert_eq!(
+            access_request("127.0.0.1", p, &req(), t).await.unwrap(),
+            "Access-Accept"
+        );
+        let p = server_at("[::1]:0", 2).await;
+        assert_eq!(
+            access_request("::1", p, &req(), t).await.unwrap(),
+            "Access-Accept"
+        );
         let p = server(3).await;
-        let e = access_request("127.0.0.1", p, &req(), t).await.unwrap_err().to_string();
+        let e = access_request("127.0.0.1", p, &req(), t)
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(e.starts_with("RADIUS Access-Reject from 127.0.0.1:"), "{e}");
     }
 
@@ -226,7 +361,15 @@ mod tests {
     async fn timeout_after_two_attempts() {
         let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let p = silent.local_addr().unwrap().port();
-        let e = access_request("127.0.0.1", p, &req(), Duration::from_millis(100)).await.unwrap_err().to_string();
-        assert_eq!(e, format!("RADIUS authentication failed for 127.0.0.1:{p}: RADIUS request timeout after 2 attempts"));
+        let e = access_request("127.0.0.1", p, &req(), Duration::from_millis(100))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            e,
+            format!(
+                "RADIUS authentication failed for 127.0.0.1:{p}: RADIUS request timeout after 2 attempts"
+            )
+        );
     }
 }

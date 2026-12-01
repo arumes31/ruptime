@@ -53,7 +53,11 @@ impl Notifier for Threema {
             "phone" => "phone",
             "email" => "email",
             other => {
-                let other = if config.get("threemaRecipientType").is_none() { "undefined" } else { other };
+                let other = if config.get("threemaRecipientType").is_none() {
+                    "undefined"
+                } else {
+                    other
+                };
                 anyhow::bail!("Unsupported recipient type: {other}");
             }
         };
@@ -67,7 +71,10 @@ impl Notifier for Threema {
             .http
             .post(api("https://msgapi.threema.ch/send_simple"))
             .header("accept", "*/*")
-            .header("content-type", "application/x-www-form-urlencoded; charset=utf-8")
+            .header(
+                "content-type",
+                "application/x-www-form-urlencoded; charset=utf-8",
+            )
             .body(body)
             .send()
             .await
@@ -86,32 +93,54 @@ mod tests {
     use serde_json::json;
 
     fn conf(kind: &str) -> JsonMap {
-        cfg(json!({"threemaRecipientType": kind, "threemaRecipient": "ABCDEFGH", "threemaSenderIdentity": "*KUMA123",
-            "threemaSecret": "s"}))
+        cfg(
+            json!({"threemaRecipientType": kind, "threemaRecipient": "ABCDEFGH", "threemaSenderIdentity": "*KUMA123",
+            "threemaSecret": "s"}),
+        )
     }
 
     #[tokio::test]
     async fn sends_form() {
         let m = mock(200, "msgid").await;
         let ok = Threema.send(&conf("identity"), &ctx_down()).await.ok();
-        assert_eq!(ok.as_deref(), Some("Threema notification sent successfully."));
+        assert_eq!(
+            ok.as_deref(),
+            Some("Threema notification sent successfully.")
+        );
         let r = m.one();
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/send_simple"));
-        assert_eq!(r.header("content-type"), "application/x-www-form-urlencoded; charset=utf-8");
+        assert_eq!(
+            r.header("content-type"),
+            "application/x-www-form-urlencoded; charset=utf-8"
+        );
         assert_eq!(r.header("accept"), "*/*");
         let f = r.form();
         assert_eq!(f[0], ("from".into(), "*KUMA123".into()));
-        assert_eq!(f[2], ("text".into(), "[My Site] [🔴 Down] connection refused".into()));
+        assert_eq!(
+            f[2],
+            (
+                "text".into(),
+                "[My Site] [🔴 Down] connection refused".into()
+            )
+        );
         assert_eq!(f[3], ("to".into(), "ABCDEFGH".into()));
     }
 
     #[tokio::test]
     async fn phone_and_errors() {
         let m = mock(402, "").await;
-        let e = Threema.send(&conf("phone"), &ctx_test()).await.err().map(|e| e.to_string());
+        let e = Threema
+            .send(&conf("phone"), &ctx_test())
+            .await
+            .err()
+            .map(|e| e.to_string());
         assert_eq!(e.as_deref(), Some("No credits remaining (402)."));
         assert_eq!(m.one().form()[3].0, "phone");
-        let e = Threema.send(&cfg(json!({})), &ctx_test()).await.err().map(|e| e.to_string());
+        let e = Threema
+            .send(&cfg(json!({})), &ctx_test())
+            .await
+            .err()
+            .map(|e| e.to_string());
         assert_eq!(e.as_deref(), Some("Unsupported recipient type: undefined"));
     }
 }

@@ -18,11 +18,16 @@ impl Notifier for Matrix {
     }
     fn fields(&self) -> Vec<Field> {
         vec![
-            Field::text("homeserverUrl", "Homeserver URL (with http(s):// and optionally port)").required(),
+            Field::text(
+                "homeserverUrl",
+                "Homeserver URL (with http(s):// and optionally port)",
+            )
+            .required(),
             Field::text("internalRoomId", "Internal Room ID").required(),
             Field::password("accessToken", "Access Token").required(),
             Field::bool("matrixUseTemplate", "Use custom message template"),
-            Field::textarea("matrixTemplate", "Message Template").help("Liquid template; used when the custom template is enabled"),
+            Field::textarea("matrixTemplate", "Message Template")
+                .help("Liquid template; used when the custom template is enabled"),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
@@ -37,11 +42,17 @@ impl Notifier for Matrix {
         } else {
             ctx.msg.clone()
         };
-        let url = format!("{}/_matrix/client/r0/rooms/{room_id}/send/m.room.message/{txn_id}", cfg_str(config, "homeserverUrl"));
+        let url = format!(
+            "{}/_matrix/client/r0/rooms/{room_id}/send/m.room.message/{txn_id}",
+            cfg_str(config, "homeserverUrl")
+        );
         let req = ctx
             .http
             .put(url)
-            .header("Authorization", format!("Bearer {}", cfg_str(config, "accessToken")))
+            .header(
+                "Authorization",
+                format!("Bearer {}", cfg_str(config, "accessToken")),
+            )
             .json(&json!({"msgtype": "m.text", "body": body}));
         nu::send(req).await?;
         Ok(nu::SENT.into())
@@ -56,18 +67,29 @@ mod tests {
     #[tokio::test]
     async fn test_and_template() {
         let m = mock(200, r#"{"event_id":"$1"}"#).await;
-        let mut c = cfg(json!({"homeserverUrl": m.url, "internalRoomId": "!room:example.org", "accessToken": "tok"}));
-        assert_eq!(Matrix.send(&c, &test_ctx()).await.ok().as_deref(), Some("Sent Successfully."));
+        let mut c = cfg(
+            json!({"homeserverUrl": m.url, "internalRoomId": "!room:example.org", "accessToken": "tok"}),
+        );
+        assert_eq!(
+            Matrix.send(&c, &test_ctx()).await.ok().as_deref(),
+            Some("Sent Successfully.")
+        );
         c.insert("matrixUseTemplate".into(), true.into());
         c.insert("matrixTemplate".into(), "{{ name }} is {{ status }}".into());
-        assert_eq!(Matrix.send(&c, &down_ctx()).await.ok().as_deref(), Some("Sent Successfully."));
+        assert_eq!(
+            Matrix.send(&c, &down_ctx()).await.ok().as_deref(),
+            Some("Sent Successfully.")
+        );
         let r = m.requests();
         assert_eq!(r[0].method, "PUT");
         let prefix = "/_matrix/client/r0/rooms/!room%3Aexample.org/send/m.room.message/";
         assert!(r[0].path().starts_with(prefix), "{}", r[0].path());
         assert!(r[0].path().len() > prefix.len());
         assert_eq!(r[0].header("authorization"), "Bearer tok");
-        assert_eq!(r[0].json(), json!({"msgtype": "m.text", "body": "Test message"}));
+        assert_eq!(
+            r[0].json(),
+            json!({"msgtype": "m.text", "body": "Test message"})
+        );
         assert_eq!(r[1].json()["body"], "My Site is 🔴 Down");
     }
 }

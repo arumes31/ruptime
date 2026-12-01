@@ -11,7 +11,12 @@ pub struct Trigv;
 
 /// Event payload (upstream body construction).
 fn payload(config: &JsonMap, ctx: &NotifyContext) -> Value {
-    let mut title = ctx.monitor.as_ref().map(|m| m.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| "Uptime Kuma".into());
+    let mut title = ctx
+        .monitor
+        .as_ref()
+        .map(|m| m.name.clone())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "Uptime Kuma".into());
     let mut description = ctx.msg.clone();
     let mut level = "info";
     if let Some(hb) = &ctx.heartbeat {
@@ -59,14 +64,19 @@ impl Notifier for Trigv {
             Field::password("trigvApiKey", "API Key").required(),
             Field::text("trigvChannel", "Channel")
                 .placeholder("general")
-                .help("Enter your channel slug (up to 120 characters). Leave empty to use general."),
+                .help(
+                    "Enter your channel slug (up to 120 characters). Leave empty to use general.",
+                ),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
         let resp = ctx
             .http
             .post(api("https://api.trigv.com/v1/events"))
-            .header("Authorization", format!("Bearer {}", cfg_str(config, "trigvApiKey")))
+            .header(
+                "Authorization",
+                format!("Bearer {}", cfg_str(config, "trigvApiKey")),
+            )
             .header("Accept", "application/json")
             .json(&payload(config, ctx))
             .send()
@@ -89,13 +99,19 @@ mod tests {
     use kuma_plugin::kuma_core::Monitor;
 
     fn conf() -> JsonMap {
-        cfg(json!({"trigvApiKey": format!("trgv_Ab123456_{}", "a".repeat(32)), "trigvChannel": "monitoring"}))
+        cfg(
+            json!({"trigvApiKey": format!("trgv_Ab123456_{}", "a".repeat(32)), "trigvChannel": "monitoring"}),
+        )
     }
 
     fn with_monitor(name: &str, url: Option<&str>, msg: &str) -> NotifyContext {
         let mut c = ctx_test();
         c.msg = msg.into();
-        c.monitor = Some(Monitor { name: name.into(), url: url.map(Into::into), ..Default::default() });
+        c.monitor = Some(Monitor {
+            name: name.into(),
+            url: url.map(Into::into),
+            ..Default::default()
+        });
         c
     }
 
@@ -109,7 +125,10 @@ mod tests {
         assert_eq!(Trigv.send(&conf(), &c).await.ok().as_deref(), Some(SENT));
         let r = m.one();
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/v1/events"));
-        assert_eq!(r.header("authorization"), format!("Bearer trgv_Ab123456_{}", "a".repeat(32)));
+        assert_eq!(
+            r.header("authorization"),
+            format!("Bearer trgv_Ab123456_{}", "a".repeat(32))
+        );
         assert_eq!(r.header("content-type"), "application/json");
         assert_eq!(r.header("accept"), "application/json");
         assert_eq!(
@@ -126,7 +145,10 @@ mod tests {
         Trigv.send(&conf(), &ctx_up()).await.ok();
         let j = m.one().json();
         assert_eq!(j["title"], "My Site is up");
-        assert_eq!(j["description"], "200 - OK\nTime (UTC): 2026-01-02 03:04:05");
+        assert_eq!(
+            j["description"],
+            "200 - OK\nTime (UTC): 2026-01-02 03:04:05"
+        );
         assert_eq!(j["level"], "success");
     }
 
@@ -145,7 +167,17 @@ mod tests {
     #[tokio::test]
     async fn info_alert_for_expiry_messages() {
         let m = mock(202, "").await;
-        Trigv.send(&conf(), &with_monitor("Website", Some("https://example.com/status"), "Certificate expires soon")).await.ok();
+        Trigv
+            .send(
+                &conf(),
+                &with_monitor(
+                    "Website",
+                    Some("https://example.com/status"),
+                    "Certificate expires soon",
+                ),
+            )
+            .await
+            .ok();
         assert_eq!(
             m.one().json(),
             json!({"channel": "monitoring", "title": "Website", "description": "Certificate expires soon",
@@ -156,8 +188,17 @@ mod tests {
     #[tokio::test]
     async fn default_channel() {
         let m = mock(202, "").await;
-        Trigv.send(&cfg(json!({"trigvApiKey": "k"})), &ctx_test()).await.ok();
-        Trigv.send(&cfg(json!({"trigvApiKey": "k", "trigvChannel": ""})), &ctx_test()).await.ok();
+        Trigv
+            .send(&cfg(json!({"trigvApiKey": "k"})), &ctx_test())
+            .await
+            .ok();
+        Trigv
+            .send(
+                &cfg(json!({"trigvApiKey": "k", "trigvChannel": ""})),
+                &ctx_test(),
+            )
+            .await
+            .ok();
         assert!(m.reqs().iter().all(|r| r.json()["channel"] == "general"));
     }
 
@@ -165,7 +206,10 @@ mod tests {
     async fn truncates() {
         let m = mock(202, "").await;
         let (name, message) = ("n".repeat(256), "m".repeat(1001));
-        Trigv.send(&conf(), &with_monitor(&name, None, &message)).await.ok();
+        Trigv
+            .send(&conf(), &with_monitor(&name, None, &message))
+            .await
+            .ok();
         let mut c = with_monitor(&name, None, &message);
         c.heartbeat = Some(heartbeat(Status::Pending));
         if let Some(h) = c.heartbeat.as_mut() {
@@ -195,7 +239,10 @@ mod tests {
             Some(long.as_str()),
         ];
         for u in urls {
-            Trigv.send(&conf(), &with_monitor("Monitor", u, "Test")).await.ok();
+            Trigv
+                .send(&conf(), &with_monitor("Monitor", u, "Test"))
+                .await
+                .ok();
         }
         for (i, r) in m.reqs().iter().enumerate() {
             let j = r.json();
@@ -210,8 +257,16 @@ mod tests {
     #[tokio::test]
     async fn api_errors_and_non_202() {
         let _m = mock(401, r#"{"message":"Invalid API key"}"#).await;
-        let e = Trigv.send(&conf(), &ctx_test()).await.err().map(|e| e.to_string()).unwrap_or_default();
-        assert!(e.contains("HTTP 401") && e.contains("Invalid API key"), "{e}");
+        let e = Trigv
+            .send(&conf(), &ctx_test())
+            .await
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(
+            e.contains("HTTP 401") && e.contains("Invalid API key"),
+            "{e}"
+        );
         let _m = mock(200, "{}").await;
         assert!(Trigv.send(&conf(), &ctx_test()).await.is_err());
     }

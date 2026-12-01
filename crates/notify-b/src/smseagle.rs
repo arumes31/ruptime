@@ -47,14 +47,19 @@ fn js_number(s: &str) -> Value {
 async fn send_v1(config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
     let recipient_type = cfg_str(config, "smseagleRecipientType");
     let msg_type = cfg_str(config, "smseagleMsgType");
-    let (mut send_method, mut kind, mut duration, mut voice_id) = ("undefined", "undefined", None, None);
+    let (mut send_method, mut kind, mut duration, mut voice_id) =
+        ("undefined", "undefined", None, None);
     match recipient_type.as_str() {
         "smseagle-contact" => (kind, send_method) = ("contactname", "/send_tocontact"),
         "smseagle-group" => (kind, send_method) = ("groupname", "/send_togroup"),
         "smseagle-to" => {
             (kind, send_method) = ("to", "/send_sms");
             if msg_type != "smseagle-sms" {
-                duration = Some(js_string(Some(&or_default(config, "smseagleDuration", json!(10)))));
+                duration = Some(js_string(Some(&or_default(
+                    config,
+                    "smseagleDuration",
+                    json!(10),
+                ))));
                 match msg_type.as_str() {
                     "smseagle-ring" => send_method = "/ring_call",
                     "smseagle-tts" => send_method = "/tts_call",
@@ -72,14 +77,28 @@ async fn send_v1(config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String
         }
         _ => {}
     }
-    let mut url = url::Url::parse(&format!("{}/http_api{send_method}", cfg_str(config, "smseagleUrl")))?;
+    let mut url = url::Url::parse(&format!(
+        "{}/http_api{send_method}",
+        cfg_str(config, "smseagleUrl")
+    ))?;
     {
         let mut q = url.query_pairs_mut();
         q.append_pair("access_token", &js_string(config.get("smseagleToken")));
         q.append_pair(kind, &js_string(config.get("smseagleRecipient")));
-        if recipient_type.is_empty() || recipient_type == "smseagle-sms" {
-            q.append_pair("unicode", if cfg_bool(config, "smseagleEncoding") { "1" } else { "0" });
-            q.append_pair("highpriority", &js_string(Some(&or_default(config, "smseaglePriority", json!("0")))));
+        // upstream tests recipient_type here (never "smseagle-sms"), so encoding/priority never applied; msg_type is what was meant
+        if msg_type.is_empty() || msg_type == "smseagle-sms" {
+            q.append_pair(
+                "unicode",
+                if cfg_bool(config, "smseagleEncoding") {
+                    "1"
+                } else {
+                    "0"
+                },
+            );
+            q.append_pair(
+                "highpriority",
+                &js_string(Some(&or_default(config, "smseaglePriority", json!("0")))),
+            );
         } else {
             q.append_pair("duration", duration.as_deref().unwrap_or("undefined"));
         }
@@ -90,7 +109,9 @@ async fn send_v1(config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String
         }
     }
     let resp = send(
-        ctx.http.get(url.as_str()).header("content-type", "application/x-www-form-urlencoded"),
+        ctx.http
+            .get(url.as_str())
+            .header("content-type", "application/x-www-form-urlencoded"),
     )
     .await?;
     let text = resp.text().await.unwrap_or_default();
@@ -103,38 +124,63 @@ async fn send_v1(config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String
 async fn send_v2(config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
     let mut data = JsonMap::new();
     data.insert("text".into(), json!(ctx.msg));
-    let encoding = if cfg_bool(config, "smseagleEncoding") { "unicode" } else { "standard" };
+    let encoding = if cfg_bool(config, "smseagleEncoding") {
+        "unicode"
+    } else {
+        "standard"
+    };
     data.insert("encoding".into(), json!(encoding));
-    data.insert("priority".into(), or_default(config, "smseaglePriority", json!(0)));
+    data.insert(
+        "priority".into(),
+        or_default(config, "smseaglePriority", json!(0)),
+    );
     if cfg_bool(config, "smseagleRecipientContact") {
-        let ids = cfg_str(config, "smseagleRecipientContact").split(',').map(js_number).collect();
+        let ids = cfg_str(config, "smseagleRecipientContact")
+            .split(',')
+            .map(js_number)
+            .collect();
         data.insert("contacts".into(), Value::Array(ids));
     }
     if cfg_bool(config, "smseagleRecipientGroup") {
-        let ids = cfg_str(config, "smseagleRecipientGroup").split(',').map(js_number).collect();
+        let ids = cfg_str(config, "smseagleRecipientGroup")
+            .split(',')
+            .map(js_number)
+            .collect();
         data.insert("groups".into(), Value::Array(ids));
     }
     if cfg_bool(config, "smseagleRecipientTo") {
-        let to = cfg_str(config, "smseagleRecipientTo").split(',').map(|s| json!(s)).collect();
+        let to = cfg_str(config, "smseagleRecipientTo")
+            .split(',')
+            .map(|s| json!(s))
+            .collect();
         data.insert("to".into(), Value::Array(to));
     }
     let mut endpoint = "/messages/sms";
     let msg_type = cfg_str(config, "smseagleMsgType");
     if msg_type != "smseagle-sms" {
-        data.insert("duration".into(), or_default(config, "smseagleDuration", json!(10)));
+        data.insert(
+            "duration".into(),
+            or_default(config, "smseagleDuration", json!(10)),
+        );
         match msg_type.as_str() {
             "smseagle-ring" => endpoint = "/calls/ring",
             "smseagle-tts" => endpoint = "/calls/tts",
             "smseagle-tts-advanced" => {
                 endpoint = "/calls/tts_advanced";
-                data.insert("voice_id".into(), or_default(config, "smseagleTtsModel", json!(1)));
+                data.insert(
+                    "voice_id".into(),
+                    or_default(config, "smseagleTtsModel", json!(1)),
+                );
             }
             _ => {}
         }
     }
     let url = format!("{}/api/v2{endpoint}", cfg_str(config, "smseagleUrl"));
     let resp = send(
-        ctx.http.post(&url).header("access-token", cfg_str(config, "smseagleToken")).json(&Value::Object(data)),
+        ctx.http
+            .post(&url)
+            .header("access-token", cfg_str(config, "smseagleToken"))
+            .json(&Value::Object(data)),
     )
     .await?;
     let status = resp.status().as_u16();
@@ -150,7 +196,10 @@ async fn send_v2(config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String
         anyhow::bail!("SMSEagle API returned error: {body}");
     }
     if queued < items.len() {
-        return Ok(format!("Sent {queued}/{} Messages Successfully.", items.len()));
+        return Ok(format!(
+            "Sent {queued}/{} Messages Successfully.",
+            items.len()
+        ));
     }
     Ok(SENT.into())
 }
@@ -165,13 +214,18 @@ impl Notifier for Smseagle {
     }
     fn fields(&self) -> Vec<Field> {
         vec![
-            Field::text("smseagleUrl", "Your SMSEagle device URL").required().placeholder("http://127.0.0.1"),
+            Field::text("smseagleUrl", "Your SMSEagle device URL")
+                .required()
+                .placeholder("http://127.0.0.1"),
             Field::password("smseagleToken", "API Access token").required(),
             Field::select(
                 "smseagleApiType",
                 "API version",
                 &[
-                    ("smseagle-apiv1", "APIv1 (for existing projects and backward compatibility)"),
+                    (
+                        "smseagle-apiv1",
+                        "APIv1 (for existing projects and backward compatibility)",
+                    ),
                     ("smseagle-apiv2", "APIv2 (recommended for new integrations)"),
                 ],
             )
@@ -188,16 +242,25 @@ impl Notifier for Smseagle {
             )
             .default_value("smseagle-to")
             .help("APIv1 only"),
-            Field::text("smseagleRecipient", "Recipient(s) (multiple must be separated with comma)").help("APIv1 only"),
+            Field::text(
+                "smseagleRecipient",
+                "Recipient(s) (multiple must be separated with comma)",
+            )
+            .help("APIv1 only"),
             Field::text("smseagleRecipientTo", "Phone number(s)")
                 .help("APIv2 only. Multiple must be separated with comma"),
             Field::text("smseagleRecipientGroup", "Phonebook group ID(s)")
                 .help("APIv2 only. Multiple must be separated with comma"),
             Field::text("smseagleRecipientContact", "Phonebook contact ID(s)")
                 .help("APIv2 only. Multiple must be separated with comma"),
-            Field::number("smseaglePriority", "Message priority (0-9, highest priority = 9)").placeholder("0"),
+            Field::number(
+                "smseaglePriority",
+                "Message priority (0-9, highest priority = 9)",
+            )
+            .placeholder("0"),
             Field::bool("smseagleEncoding", "Send as Unicode (default=GSM-7)"),
-            Field::select("smseagleMsgType", "Message type", MSG_TYPES).default_value("smseagle-sms"),
+            Field::select("smseagleMsgType", "Message type", MSG_TYPES)
+                .default_value("smseagle-sms"),
             Field::number("smseagleDuration", "Duration (in seconds)").placeholder("10"),
             Field::number("smseagleTtsModel", "Text-to-speech model ID").placeholder("1"),
         ]
@@ -220,25 +283,46 @@ mod tests {
     #[tokio::test]
     async fn v1_sms() {
         let m = mock(200, "OK;ID=[1]").await;
-        let c = cfg(json!({"smseagleApiType": "smseagle-apiv1", "smseagleUrl": m.url, "smseagleToken": "tok",
-            "smseagleRecipientType": "smseagle-to", "smseagleRecipient": "123", "smseagleMsgType": "smseagle-sms"}));
-        assert_eq!(Smseagle.send(&c, &ctx_down()).await.ok().as_deref(), Some(SENT));
+        let c = cfg(
+            json!({"smseagleApiType": "smseagle-apiv1", "smseagleUrl": m.url, "smseagleToken": "tok",
+            "smseagleRecipientType": "smseagle-to", "smseagleRecipient": "123", "smseagleMsgType": "smseagle-sms", "smseagleEncoding": true}),
+        );
+        assert_eq!(
+            Smseagle.send(&c, &ctx_down()).await.ok().as_deref(),
+            Some(SENT)
+        );
         let r = m.one();
         assert_eq!((r.method.as_str(), r.path()), ("GET", "/http_api/send_sms"));
         let q = r.query();
         assert_eq!(q[0], ("access_token".into(), "tok".into()));
         assert_eq!(q[1], ("to".into(), "123".into()));
-        assert_eq!(q[2], ("duration".into(), "undefined".into()));
-        assert_eq!(q[3], ("message".into(), "[My Site] [🔴 Down] connection refused".into()));
+        assert_eq!(q[2], ("unicode".into(), "1".into()));
+        assert_eq!(q[3], ("highpriority".into(), "0".into()));
+        assert_eq!(
+            q[4],
+            (
+                "message".into(),
+                "[My Site] [🔴 Down] connection refused".into()
+            )
+        );
     }
 
     #[tokio::test]
     async fn v1_tts_advanced_and_error() {
         let m = mock(200, "Invalid token").await;
-        let c = cfg(json!({"smseagleApiType": "smseagle-apiv1", "smseagleUrl": m.url, "smseagleToken": "tok",
-            "smseagleRecipientType": "smseagle-to", "smseagleRecipient": "123", "smseagleMsgType": "smseagle-tts-advanced"}));
-        let e = Smseagle.send(&c, &ctx_test()).await.err().map(|e| e.to_string());
-        assert_eq!(e.as_deref(), Some("SMSEagle API returned error: Invalid token"));
+        let c = cfg(
+            json!({"smseagleApiType": "smseagle-apiv1", "smseagleUrl": m.url, "smseagleToken": "tok",
+            "smseagleRecipientType": "smseagle-to", "smseagleRecipient": "123", "smseagleMsgType": "smseagle-tts-advanced"}),
+        );
+        let e = Smseagle
+            .send(&c, &ctx_test())
+            .await
+            .err()
+            .map(|e| e.to_string());
+        assert_eq!(
+            e.as_deref(),
+            Some("SMSEagle API returned error: Invalid token")
+        );
         let r = m.one();
         assert_eq!(r.path(), "/http_api/tts_adv_call");
         assert!(r.query().contains(&("duration".into(), "10".into())));
@@ -248,13 +332,18 @@ mod tests {
     #[tokio::test]
     async fn v2_sms() {
         let m = mock(200, r#"[{"status":"queued"},{"status":"error"}]"#).await;
-        let c = cfg(json!({"smseagleApiType": "smseagle-apiv2", "smseagleUrl": m.url, "smseagleToken": "tok",
+        let c = cfg(
+            json!({"smseagleApiType": "smseagle-apiv2", "smseagleUrl": m.url, "smseagleToken": "tok",
             "smseagleRecipientTo": "1,2", "smseagleRecipientContact": "3, 4", "smseagleMsgType": "smseagle-sms",
-            "smseagleEncoding": true}));
+            "smseagleEncoding": true}),
+        );
         let ok = Smseagle.send(&c, &ctx_test()).await.ok();
         assert_eq!(ok.as_deref(), Some("Sent 1/2 Messages Successfully."));
         let r = m.one();
-        assert_eq!((r.method.as_str(), r.path()), ("POST", "/api/v2/messages/sms"));
+        assert_eq!(
+            (r.method.as_str(), r.path()),
+            ("POST", "/api/v2/messages/sms")
+        );
         assert_eq!(r.header("access-token"), "tok");
         assert_eq!(
             r.json(),
@@ -265,10 +354,19 @@ mod tests {
     #[tokio::test]
     async fn v2_ring_empty() {
         let m = mock(200, "[]").await;
-        let c = cfg(json!({"smseagleApiType": "smseagle-apiv2", "smseagleUrl": m.url, "smseagleToken": "tok",
-            "smseagleMsgType": "smseagle-ring", "smseagleDuration": 5}));
-        let e = Smseagle.send(&c, &ctx_up()).await.err().map(|e| e.to_string());
-        assert_eq!(e.as_deref(), Some("SMSEagle API returned an empty response"));
+        let c = cfg(
+            json!({"smseagleApiType": "smseagle-apiv2", "smseagleUrl": m.url, "smseagleToken": "tok",
+            "smseagleMsgType": "smseagle-ring", "smseagleDuration": 5}),
+        );
+        let e = Smseagle
+            .send(&c, &ctx_up())
+            .await
+            .err()
+            .map(|e| e.to_string());
+        assert_eq!(
+            e.as_deref(),
+            Some("SMSEagle API returned an empty response")
+        );
         let r = m.one();
         assert_eq!(r.path(), "/api/v2/calls/ring");
         assert_eq!(r.json()["duration"], 5);

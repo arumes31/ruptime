@@ -72,8 +72,16 @@ mod tests {
         Signl4.send(&c, &ctx_for(7, Status::Down)).await.ok();
         Signl4.send(&c, &ctx_for(8, Status::Down)).await.ok();
         Signl4.send(&c, &ctx_for(7, Status::Up)).await.ok();
-        let got: Vec<(Value, Value)> =
-            m.reqs().iter().map(|r| (r.json()["X-S4-ExternalID"].clone(), r.json()["X-S4-Status"].clone())).collect();
+        let got: Vec<(Value, Value)> = m
+            .reqs()
+            .iter()
+            .map(|r| {
+                (
+                    r.json()["X-S4-ExternalID"].clone(),
+                    r.json()["X-S4-Status"].clone(),
+                )
+            })
+            .collect();
         assert_eq!(
             got,
             vec![
@@ -88,7 +96,10 @@ mod tests {
     async fn test_message() {
         let m = mock(200, "").await;
         let c = cfg(json!({"webhookURL": format!("{}/webhook/x", m.url)}));
-        assert_eq!(Signl4.send(&c, &ctx_test()).await.ok().as_deref(), Some(SENT));
+        assert_eq!(
+            Signl4.send(&c, &ctx_test()).await.ok().as_deref(),
+            Some(SENT)
+        );
         let r = m.one();
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/webhook/x"));
         assert_eq!(

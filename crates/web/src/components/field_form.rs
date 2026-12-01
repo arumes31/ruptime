@@ -29,7 +29,10 @@ pub fn apply_defaults(fields: &[Field], map: &mut JsonMap) {
 
 /// Check required fields. Returns the translated label of the first missing one.
 pub fn validate(fields: &[Field], map: &JsonMap) -> Result<(), String> {
-    for f in fields.iter().filter(|f| f.required && !matches!(f.kind, FieldKind::Bool)) {
+    for f in fields
+        .iter()
+        .filter(|f| f.required && !matches!(f.kind, FieldKind::Bool))
+    {
         let missing = match map.get(&f.key) {
             None | Some(Value::Null) => true,
             Some(Value::String(s)) => s.trim().is_empty(),
@@ -60,16 +63,31 @@ pub fn parse_input(kind: &FieldKind, text: &str) -> Result<Option<Value>, String
     match kind {
         FieldKind::Number => {
             let n: f64 = text.trim().parse().map_err(|_| t("Invalid number"))?;
-            Ok(Some(if n.fract() == 0.0 && n.abs() < 9e15 { Value::from(n as i64) } else { Value::from(n) }))
+            Ok(Some(if n.fract() == 0.0 && n.abs() < 9e15 {
+                Value::from(n as i64)
+            } else {
+                Value::from(n)
+            }))
         }
-        FieldKind::Json => serde_json::from_str(text).map(Some).map_err(|e| e.to_string()),
+        FieldKind::Json => serde_json::from_str(text)
+            .map(Some)
+            .map_err(|e| e.to_string()),
         _ => Ok(Some(Value::String(text.to_string()))),
     }
 }
 
 #[component]
-pub fn FieldForm(#[prop(into)] fields: Signal<Vec<Field>>, value: RwSignal<JsonMap>) -> impl IntoView {
-    move || fields.get().into_iter().map(|f| field_row(f, value)).collect::<Vec<_>>()
+pub fn FieldForm(
+    #[prop(into)] fields: Signal<Vec<Field>>,
+    value: RwSignal<JsonMap>,
+) -> impl IntoView {
+    move || {
+        fields
+            .get()
+            .into_iter()
+            .map(|f| field_row(f, value))
+            .collect::<Vec<_>>()
+    }
 }
 
 fn field_row(f: Field, value: RwSignal<JsonMap>) -> AnyView {
@@ -216,11 +234,20 @@ mod tests {
 
     #[test]
     fn parse_typed_values() {
-        assert_eq!(parse_input(&FieldKind::Number, "5"), Ok(Some(Value::from(5))));
-        assert_eq!(parse_input(&FieldKind::Number, "1.5"), Ok(Some(Value::from(1.5))));
+        assert_eq!(
+            parse_input(&FieldKind::Number, "5"),
+            Ok(Some(Value::from(5)))
+        );
+        assert_eq!(
+            parse_input(&FieldKind::Number, "1.5"),
+            Ok(Some(Value::from(1.5)))
+        );
         assert!(parse_input(&FieldKind::Number, "x").is_err());
         assert_eq!(parse_input(&FieldKind::Text, ""), Ok(None));
-        assert_eq!(parse_input(&FieldKind::Json, "{\"a\":1}"), Ok(Some(serde_json::json!({"a":1}))));
+        assert_eq!(
+            parse_input(&FieldKind::Json, "{\"a\":1}"),
+            Ok(Some(serde_json::json!({"a":1})))
+        );
         assert!(parse_input(&FieldKind::Json, "{").is_err());
     }
 

@@ -86,10 +86,15 @@ impl Notifier for Pushover {
             copy_keys(&mut data, config, &[("ttl", "pushoverttl")]);
         }
         if let Some((tz, local)) = local_time(ctx) {
-            if is_up(ctx) && let Some(up) = cfg_opt(config, "pushoversounds_up") {
+            if is_up(ctx)
+                && let Some(up) = cfg_opt(config, "pushoversounds_up")
+            {
                 data.insert("sound".into(), json!(up));
             }
-            data.insert("message".into(), json!(format!("{}\n<b>Time ({tz})</b>: {local}", ctx.msg)));
+            data.insert(
+                "message".into(),
+                json!(format!("{}\n<b>Time ({tz})</b>: {local}", ctx.msg)),
+            );
         }
         post_json(&ctx.http, &url, &Value::Object(data)).await?;
         Ok(SENT.into())
@@ -102,14 +107,19 @@ mod tests {
     use crate::testutil::*;
 
     fn conf() -> JsonMap {
-        cfg(json!({"pushoveruserkey": "u", "pushoverapptoken": "t", "pushoversounds": "siren",
-            "pushoversounds_up": "magic", "pushoverpriority": "1", "pushoverdevice": "phone"}))
+        cfg(
+            json!({"pushoveruserkey": "u", "pushoverapptoken": "t", "pushoversounds": "siren",
+            "pushoversounds_up": "magic", "pushoverpriority": "1", "pushoverdevice": "phone"}),
+        )
     }
 
     #[tokio::test]
     async fn test_message() {
         let m = mock(200, r#"{"status":1}"#).await;
-        assert_eq!(Pushover.send(&conf(), &ctx_test()).await.ok().as_deref(), Some(SENT));
+        assert_eq!(
+            Pushover.send(&conf(), &ctx_test()).await.ok().as_deref(),
+            Some(SENT)
+        );
         let r = m.one();
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/1/messages.json"));
         assert_eq!(r.header("content-type"), "application/json");
@@ -128,7 +138,10 @@ mod tests {
         let r = m.reqs();
         let (d, u) = (r[0].json(), r[1].json());
         assert_eq!(d["sound"], "siren");
-        assert_eq!(d["message"], "[My Site] [🔴 Down] connection refused\n<b>Time (UTC)</b>: 2026-01-02 03:04:05");
+        assert_eq!(
+            d["message"],
+            "[My Site] [🔴 Down] connection refused\n<b>Time (UTC)</b>: 2026-01-02 03:04:05"
+        );
         assert_eq!(d["url"], "https://kuma.example/dashboard/7");
         assert_eq!(d["url_title"], "Link to Monitor");
         assert_eq!(u["sound"], "magic");
@@ -137,7 +150,12 @@ mod tests {
     #[tokio::test]
     async fn error_is_axios_style() {
         let _m = mock(400, r#"{"errors":["bad"]}"#).await;
-        let e = Pushover.send(&conf(), &ctx_test()).await.err().map(|e| e.to_string()).unwrap_or_default();
+        let e = Pushover
+            .send(&conf(), &ctx_test())
+            .await
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
         assert!(e.starts_with("Request failed with status code 400"), "{e}");
     }
 }

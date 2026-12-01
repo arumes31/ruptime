@@ -5,11 +5,11 @@ use kuma_plugin::async_trait::async_trait;
 use kuma_plugin::kuma_core::{Field, JsonMap, Status};
 use kuma_plugin::notify_util::{self as nu, cfg_bool, cfg_str};
 use kuma_plugin::{Notifier, NotifyContext};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub struct AliyunSms;
 
-const BASE: &str = "http://dysmsapi.aliyuncs.com";
+const BASE: &str = "https://dysmsapi.aliyuncs.com";
 
 /// RFC 3986 encoding: everything except `A-Za-z0-9-_.~` (what upstream's escaped encodeURIComponent and qs produce).
 fn enc(s: &str) -> String {
@@ -28,7 +28,10 @@ fn enc(s: &str) -> String {
 fn sign(params: &[(&str, String)], secret: &str) -> anyhow::Result<String> {
     let mut sorted: Vec<_> = params.iter().collect();
     sorted.sort_by(|a, b| a.0.cmp(b.0));
-    let query: Vec<String> = sorted.iter().map(|(k, v)| format!("{}={}", enc(k), enc(v))).collect();
+    let query: Vec<String> = sorted
+        .iter()
+        .map(|(k, v)| format!("{}={}", enc(k), enc(v)))
+        .collect();
     let to_sign = format!("POST&{}&{}", enc("/"), enc(&query.join("&")));
     let mut mac = Hmac::<sha1::Sha1>::new_from_slice(format!("{secret}&").as_bytes())?;
     mac.update(to_sign.as_bytes());
@@ -60,8 +63,13 @@ fn boundary_start(c: &[char], i: usize) -> bool {
 
 /// `(?:https?|ftp|ws|wss):\/\/[^\s]+` (case-insensitive)
 fn match_url(c: &[char], i: usize) -> Option<usize> {
-    let rest: String = c[i..c.len().min(i + 8)].iter().collect::<String>().to_ascii_lowercase();
-    let scheme = ["https://", "http://", "ftp://", "wss://", "ws://"].iter().find(|s| rest.starts_with(**s))?;
+    let rest: String = c[i..c.len().min(i + 8)]
+        .iter()
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let scheme = ["https://", "http://", "ftp://", "wss://", "ws://"]
+        .iter()
+        .find(|s| rest.starts_with(**s))?;
     let j = i + scheme.len();
     let n = run(c, j, |x| !x.is_whitespace());
     (n > 0).then_some(j + n)
@@ -200,14 +208,26 @@ async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::R
         ("SignatureMethod", "HMAC-SHA1".into()),
         ("SignatureVersion", "1.0".into()),
         ("SignatureNonce", rand::random::<f64>().to_string()),
-        ("Timestamp", chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()),
+        (
+            "Timestamp",
+            chrono::Utc::now()
+                .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+                .to_string(),
+        ),
         ("Action", "SendSms".into()),
         ("Version", "2017-05-25".into()),
     ];
     let signature = sign(&params, &cfg_str(config, "secretAccessKey"))?;
     params.push(("Signature", signature));
-    let form: Vec<String> = params.iter().map(|(k, v)| format!("{}={}", enc(k), enc(v))).collect();
-    let req = ctx.http.post(format!("{base}/")).header("Content-Type", "application/x-www-form-urlencoded").body(form.join("&"));
+    let form: Vec<String> = params
+        .iter()
+        .map(|(k, v)| format!("{}={}", enc(k), enc(v)))
+        .collect();
+    let req = ctx
+        .http
+        .post(format!("{base}/"))
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(form.join("&"));
     let data = nu::json_body(nu::send(req).await?).await?;
     match data.get("Message") {
         Some(Value::String(s)) if s == "OK" => Ok(nu::SENT.into()),
@@ -249,45 +269,89 @@ mod tests {
     use crate::test_util::*;
 
     fn config() -> JsonMap {
-        cfg(json!({"accessKeyId": "id", "secretAccessKey": "sec", "phonenumber": "138", "templateCode": "SMS_1",
-            "signName": "Kuma", "optionalParameters": true}))
+        cfg(
+            json!({"accessKeyId": "id", "secretAccessKey": "sec", "phonenumber": "138", "templateCode": "SMS_1",
+            "signName": "Kuma", "optionalParameters": true}),
+        )
     }
 
     #[tokio::test]
     async fn signed_request() {
         let m = mock(200, r#"{"Message":"OK","Code":"OK"}"#).await;
         for ctx in [test_ctx(), down_ctx()] {
-            assert_eq!(send_to(&m.url, &config(), &ctx).await.ok().as_deref(), Some("Sent Successfully."));
+            assert_eq!(
+                send_to(&m.url, &config(), &ctx).await.ok().as_deref(),
+                Some("Sent Successfully.")
+            );
         }
         let r = m.requests();
         assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/"));
-        assert_eq!(r[0].header("content-type"), "application/x-www-form-urlencoded");
+        assert_eq!(
+            r[0].header("content-type"),
+            "application/x-www-form-urlencoded"
+        );
         let form = r[1].form();
-        let get = |k: &str| form.iter().find(|(a, _)| a == k).map(|(_, v)| v.clone()).unwrap_or_default();
+        let get = |k: &str| {
+            form.iter()
+                .find(|(a, _)| a == k)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default()
+        };
         let tp: Value = serde_json::from_str(&get("TemplateParam")).unwrap_or_default();
-        assert_eq!(tp, json!({"name": "My Site", "time": "2023-11-14 22:13:20", "status": "DOWN", "msg": "beat msg"}));
+        assert_eq!(
+            tp,
+            json!({"name": "My Site", "time": "2023-11-14 22:13:20", "status": "DOWN", "msg": "beat msg"})
+        );
         assert_eq!(get("Action"), "SendSms");
-        let params: Vec<(&str, String)> = form.iter().filter(|(k, _)| k != "Signature").map(|(k, v)| (k.as_str(), v.clone())).collect();
+        let params: Vec<(&str, String)> = form
+            .iter()
+            .filter(|(k, _)| k != "Signature")
+            .map(|(k, v)| (k.as_str(), v.clone()))
+            .collect();
         assert_eq!(get("Signature"), sign(&params, "sec").unwrap_or_default());
         let tp0: Value = serde_json::from_str(&r[0].form()[3].1).unwrap_or_default();
-        assert_eq!(tp0, json!({"name": "", "time": "", "status": "", "msg": "Test message"}));
+        assert_eq!(
+            tp0,
+            json!({"name": "", "time": "", "status": "", "msg": "Test message"})
+        );
     }
 
     #[tokio::test]
     async fn api_error_message() {
         let m = mock(200, r#"{"Message":"invalid sign"}"#).await;
-        let e = send_to(&m.url, &config(), &test_ctx()).await.err().map(|e| e.to_string());
+        let e = send_to(&m.url, &config(), &test_ctx())
+            .await
+            .err()
+            .map(|e| e.to_string());
         assert_eq!(e.as_deref(), Some("invalid sign"));
     }
 
     #[test]
     fn strips_addresses() {
-        assert_eq!(remove_ip_and_domain("GET https://a.com/x failed"), "GET [URL] failed");
-        assert_eq!(remove_ip_and_domain("connect 10.0.0.1:443 refused"), "connect [IP] refused");
-        assert_eq!(remove_ip_and_domain("1.2.3.4/24 and 1234.1.1.1"), "[IP]/24 and 1234.1.1.1");
-        assert_eq!(remove_ip_and_domain("host sub.example.com:8080 down."), "host [Domain] down.");
-        assert_eq!(remove_ip_and_domain("ip 2001:db8:0:0:0:0:0:1 x"), "ip [IP] x");
-        assert_eq!(remove_ip_and_domain("v1.2.3 a.com1 example.com.a1"), "v1.2.3 a.com1 [Domain].a1");
+        assert_eq!(
+            remove_ip_and_domain("GET https://a.com/x failed"),
+            "GET [URL] failed"
+        );
+        assert_eq!(
+            remove_ip_and_domain("connect 10.0.0.1:443 refused"),
+            "connect [IP] refused"
+        );
+        assert_eq!(
+            remove_ip_and_domain("1.2.3.4/24 and 1234.1.1.1"),
+            "[IP]/24 and 1234.1.1.1"
+        );
+        assert_eq!(
+            remove_ip_and_domain("host sub.example.com:8080 down."),
+            "host [Domain] down."
+        );
+        assert_eq!(
+            remove_ip_and_domain("ip 2001:db8:0:0:0:0:0:1 x"),
+            "ip [IP] x"
+        );
+        assert_eq!(
+            remove_ip_and_domain("v1.2.3 a.com1 example.com.a1"),
+            "v1.2.3 a.com1 [Domain].a1"
+        );
         assert_eq!(enc("a b!*'()~"), "a%20b%21%2A%27%28%29~");
     }
 }

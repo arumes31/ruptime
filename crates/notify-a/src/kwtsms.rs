@@ -3,7 +3,7 @@ use kuma_plugin::async_trait::async_trait;
 use kuma_plugin::kuma_core::{Field, JsonMap};
 use kuma_plugin::notify_util::{self as nu, cfg_opt, cfg_str};
 use kuma_plugin::{Notifier, NotifyContext};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const BASE: &str = "https://www.kwtsms.com";
 // The kwtSMS send API accepts at most this many numbers per request.
@@ -97,7 +97,13 @@ async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::R
         if nu::cfg_bool(config, "kwtsmsTestMode") {
             data["test"] = "1".into();
         }
-        let resp = nu::send(ctx.http.post(&url).header("Accept", "application/json").json(&data)).await?;
+        let resp = nu::send(
+            ctx.http
+                .post(&url)
+                .header("Accept", "application/json")
+                .json(&data),
+        )
+        .await?;
         let r = nu::json_body(resp).await?;
         // The API returns HTTP 200 for errors too; the outcome is in "result".
         if r["result"] != "OK" {
@@ -107,7 +113,11 @@ async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::R
                 Value::String(_) => d.into(),
                 v => v.to_string(),
             };
-            anyhow::bail!("kwtSMS rejected the message: {} {}", text(&r["code"], "unknown"), text(&r["description"], "no description"));
+            anyhow::bail!(
+                "kwtSMS rejected the message: {} {}",
+                text(&r["code"], "unknown"),
+                text(&r["description"], "no description")
+            );
         }
     }
     Ok(nu::SENT.into())
@@ -126,7 +136,9 @@ impl Notifier for Kwtsms {
             Field::text("kwtsmsUsername", "API Username").required(),
             Field::password("kwtsmsPassword", "Password").required(),
             Field::text("kwtsmsSenderId", "Sender ID").placeholder("KWT-SMS"),
-            Field::text("kwtsmsToNumber", "Recipient Number").required().placeholder("965XXXXXXXX"),
+            Field::text("kwtsmsToNumber", "Recipient Number")
+                .required()
+                .placeholder("965XXXXXXXX"),
             Field::bool("kwtsmsTestMode", "Test mode"),
         ]
     }
@@ -141,14 +153,20 @@ mod tests {
     use super::*;
     use crate::test_util::*;
 
-    const OK: &str = r#"{"result":"OK","msg-id":"abc","numbers":1,"points-charged":1,"balance-after":10}"#;
+    const OK: &str =
+        r#"{"result":"OK","msg-id":"abc","numbers":1,"points-charged":1,"balance-after":10}"#;
 
     fn config() -> JsonMap {
-        cfg(json!({"kwtsmsUsername": "user", "kwtsmsPassword": "pass", "kwtsmsSenderId": "MY-SENDER",
-            "kwtsmsToNumber": "+965 5000 0000, 0096550000001"}))
+        cfg(
+            json!({"kwtsmsUsername": "user", "kwtsmsPassword": "pass", "kwtsmsSenderId": "MY-SENDER",
+            "kwtsmsToNumber": "+965 5000 0000, 0096550000001"}),
+        )
     }
     fn msg(m: &str) -> NotifyContext {
-        NotifyContext { msg: m.into(), ..test_ctx() }
+        NotifyContext {
+            msg: m.into(),
+            ..test_ctx()
+        }
     }
 
     #[tokio::test]
@@ -177,9 +195,19 @@ mod tests {
 
     #[tokio::test]
     async fn api_refusal_reports_code() {
-        let m = mock(200, r#"{"result":"ERROR","code":"ERR003","description":"Authentication error"}"#).await;
-        let e = send_to(&m.url, &config(), &msg("Test")).await.err().map(|e| e.to_string());
-        assert!(e.unwrap_or_default().contains("ERR003 Authentication error"));
+        let m = mock(
+            200,
+            r#"{"result":"ERROR","code":"ERR003","description":"Authentication error"}"#,
+        )
+        .await;
+        let e = send_to(&m.url, &config(), &msg("Test"))
+            .await
+            .err()
+            .map(|e| e.to_string());
+        assert!(
+            e.unwrap_or_default()
+                .contains("ERR003 Authentication error")
+        );
     }
 
     #[tokio::test]
@@ -191,20 +219,33 @@ mod tests {
         send_to(&m.url, &c, &msg("Test")).await.ok();
         let r = m.requests();
         assert_eq!(r.len(), 2);
-        assert_eq!(r[0].json()["mobile"].as_str().unwrap_or_default().split(',').count(), 200);
+        assert_eq!(
+            r[0].json()["mobile"]
+                .as_str()
+                .unwrap_or_default()
+                .split(',')
+                .count(),
+            200
+        );
         assert_eq!(r[1].json()["mobile"], "96550000200");
     }
 
     #[test]
     fn parse_numbers_converts_digits_and_dedupes() {
-        assert_eq!(parse_numbers("٩٦٥٥٠٠٠٠٠٠٠ ۹۶۵۵۰۰۰۰۰۰۰;96550000000\n12"), vec!["96550000000"]);
+        assert_eq!(
+            parse_numbers("٩٦٥٥٠٠٠٠٠٠٠ ۹۶۵۵۰۰۰۰۰۰۰;96550000000\n12"),
+            vec!["96550000000"]
+        );
     }
 
     #[tokio::test]
     async fn no_valid_number() {
         let mut c = config();
         c.insert("kwtsmsToNumber".into(), "abc".into());
-        let e = send_to("http://127.0.0.1:1", &c, &msg("Test")).await.err().map(|e| e.to_string());
+        let e = send_to("http://127.0.0.1:1", &c, &msg("Test"))
+            .await
+            .err()
+            .map(|e| e.to_string());
         assert!(e.unwrap_or_default().contains("No valid recipient"));
     }
 

@@ -50,10 +50,16 @@ fn payload(
     }
     if !monitor_url.is_empty() && monitor_url != "https://" {
         facts.push(json!({"title": "URL", "value": format!("[{monitor_url}]({monitor_url})")}));
-        actions.push(json!({"type": "Action.OpenUrl", "title": "Visit Monitor URL", "url": monitor_url}));
+        actions.push(
+            json!({"type": "Action.OpenUrl", "title": "Visit Monitor URL", "url": monitor_url}),
+        );
     }
     if let Some((tz, local)) = time.filter(|(_, l)| !l.is_empty()) {
-        let tz = if tz.is_empty() { String::new() } else { format!(" ({tz})") };
+        let tz = if tz.is_empty() {
+            String::new()
+        } else {
+            format!(" ({tz})")
+        };
         facts.push(json!({"title": "Time", "value": format!("{local}{tz}")}));
     }
     let mut body = vec![
@@ -106,7 +112,11 @@ fn payload(
             .tags
             .iter()
             .map(|t| {
-                let text = if t.value.is_empty() { t.name.clone() } else { format!("{}: {}", t.name, t.value) };
+                let text = if t.value.is_empty() {
+                    t.name.clone()
+                } else {
+                    format!("{}: {}", t.name, t.value)
+                };
                 json!({"type": "Badge", "text": text, "size": "Medium", "style": "Accent"})
             })
             .collect();
@@ -182,14 +192,20 @@ mod tests {
     async fn test_message() {
         let m = mock(200, "1").await;
         let c = cfg(json!({"webhookUrl": format!("{}/hook", m.url)}));
-        assert_eq!(Teams.send(&c, &ctx_test()).await.ok().as_deref(), Some(SENT));
+        assert_eq!(
+            Teams.send(&c, &ctx_test()).await.ok().as_deref(),
+            Some(SENT)
+        );
         let r = m.one();
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/hook"));
         let j = r.json();
         assert_eq!(j["summary"], "Notification");
         let body = &j["attachments"][0]["content"]["body"];
         assert_eq!(body[0]["items"][0]["style"], "emphasis");
-        assert_eq!(body[1]["facts"], json!([{"title": "Description", "value": "Uptime Kuma Testing"}]));
+        assert_eq!(
+            body[1]["facts"],
+            json!([{"title": "Description", "value": "Uptime Kuma Testing"}])
+        );
         assert_eq!(body[2], json!({"type": "ActionSet", "actions": []}));
     }
 
@@ -200,8 +216,15 @@ mod tests {
         let mut ctx = ctx_down();
         if let Some(mon) = ctx.monitor.as_mut() {
             mon.tags = vec![
-                MonitorTag { name: "env".into(), value: "prod".into(), ..Default::default() },
-                MonitorTag { name: "web".into(), ..Default::default() },
+                MonitorTag {
+                    name: "env".into(),
+                    value: "prod".into(),
+                    ..Default::default()
+                },
+                MonitorTag {
+                    name: "web".into(),
+                    ..Default::default()
+                },
             ];
         }
         Teams.send(&c, &ctx).await.ok();
@@ -209,7 +232,10 @@ mod tests {
         assert_eq!(j["summary"], "🔴 [My Site] went down");
         let body = &j["attachments"][0]["content"]["body"];
         assert_eq!(body[0]["items"][0]["style"], "attention");
-        assert_eq!(body[0]["items"][0]["columns"][1]["items"][0]["text"], "**[My Site] went down**");
+        assert_eq!(
+            body[0]["items"][0]["columns"][1]["items"][0]["text"],
+            "**[My Site] went down**"
+        );
         assert_eq!(
             body[1]["facts"],
             json!([
@@ -221,7 +247,10 @@ mod tests {
         );
         assert_eq!(body[2]["items"][0]["text"], "env: prod");
         assert_eq!(body[2]["items"][1]["text"], "web");
-        assert_eq!(body[3]["actions"][0]["url"], "https://kuma.example/dashboard/7");
+        assert_eq!(
+            body[3]["actions"][0]["url"],
+            "https://kuma.example/dashboard/7"
+        );
         assert_eq!(body[3]["actions"][1]["url"], "https://example.com");
     }
 
@@ -232,6 +261,9 @@ mod tests {
         Teams.send(&c, &ctx_up()).await.ok();
         let j = m.one().json();
         assert_eq!(j["summary"], "✅ [My Site] is back online");
-        assert_eq!(j["attachments"][0]["content"]["body"][0]["items"][0]["style"], "good");
+        assert_eq!(
+            j["attachments"][0]["content"]["body"][0]["items"][0]["style"],
+            "good"
+        );
     }
 }

@@ -52,7 +52,13 @@ fn area_field(
     }
 }
 
-fn switch(page: RwSignal<StatusPage>, id: &'static str, label: &'static str, get: fn(&StatusPage) -> bool, set: fn(&mut StatusPage, bool)) -> impl IntoView {
+fn switch(
+    page: RwSignal<StatusPage>,
+    id: &'static str,
+    label: &'static str,
+    get: fn(&StatusPage) -> bool,
+    set: fn(&mut StatusPage, bool),
+) -> impl IntoView {
     view! {
         <div class="my-3 form-check form-switch">
             <input id=id class="form-check-input" type="checkbox" prop:checked=move || page.with(get)
@@ -123,15 +129,32 @@ fn Editor() -> impl IntoView {
             if !confirm(t("deleteStatusPageMsg")).await {
                 return;
             }
-            if toast_result(api::delete(&format!("/api/status-pages/{old}")).await, &t("Deleted.")).is_ok() {
+            if toast_result(
+                api::delete(&format!("/api/status-pages/{old}")).await,
+                &t("Deleted."),
+            )
+            .is_ok()
+            {
                 go("/manage-status-page");
             }
         });
     };
-    let add_group = move |_| page.update(|p| {
-        let name = if p.groups.is_empty() { t("Services") } else { t("Untitled Group") };
-        p.groups.insert(0, StatusPageGroup { name, ..Default::default() });
-    });
+    let add_group = move |_| {
+        page.update(|p| {
+            let name = if p.groups.is_empty() {
+                t("Services")
+            } else {
+                t("Untitled Group")
+            };
+            p.groups.insert(
+                0,
+                StatusPageGroup {
+                    name,
+                    ..Default::default()
+                },
+            );
+        })
+    };
 
     view! {
         <Show when=move || loaded.get() fallback=|| view! { <p>"…"</p> }>
@@ -216,20 +239,36 @@ fn Editor() -> impl IntoView {
 }
 
 fn group_editor(page: RwSignal<StatusPage>, gi: usize) -> impl IntoView {
-    let used = move || page.with(|p| p.groups.iter().flat_map(|g| g.monitors.iter().map(|m| m.monitor_id)).collect::<Vec<_>>());
+    let used = move || {
+        page.with(|p| {
+            p.groups
+                .iter()
+                .flat_map(|g| g.monitors.iter().map(|m| m.monitor_id))
+                .collect::<Vec<_>>()
+        })
+    };
     let options = move || {
         let used = used();
         let mut list: Vec<(i64, String)> = app().monitors.with(|m| {
-            m.values().filter(|m| !used.contains(&m.id)).map(|m| (m.id, m.name.clone())).collect()
+            m.values()
+                .filter(|m| !used.contains(&m.id))
+                .map(|m| (m.id, m.name.clone()))
+                .collect()
         });
         list.sort_by_key(|(_, n)| n.to_lowercase());
         list
     };
-    let add_monitor = move |id: i64| page.update(|p| {
-        if let Some(g) = p.groups.get_mut(gi) {
-            g.monitors.push(StatusPageMonitor { monitor_id: id, name: app().monitor_name(id), ..Default::default() });
-        }
-    });
+    let add_monitor = move |id: i64| {
+        page.update(|p| {
+            if let Some(g) = p.groups.get_mut(gi) {
+                g.monitors.push(StatusPageMonitor {
+                    monitor_id: id,
+                    name: app().monitor_name(id),
+                    ..Default::default()
+                });
+            }
+        })
+    };
     let swap = move |to: usize| page.update(|p| p.groups.swap(gi, to));
     view! {
         <div class="mb-5 group-list shadow-box p-3">
@@ -272,18 +311,28 @@ fn group_editor(page: RwSignal<StatusPage>, gi: usize) -> impl IntoView {
 const STYLES: [&str; 6] = ["info", "warning", "danger", "primary", "light", "dark"];
 
 #[component]
-fn IncidentEditor(slug: String, incidents: RwSignal<Vec<Incident>>, load: impl Fn() + Copy + Send + Sync + 'static) -> impl IntoView {
+fn IncidentEditor(
+    slug: String,
+    incidents: RwSignal<Vec<Incident>>,
+    load: impl Fn() + Copy + Send + Sync + 'static,
+) -> impl IntoView {
     let slug = StoredValue::new(slug);
     let edit = RwSignal::new(None::<Incident>);
     let post = move |_| {
-        let Some(i) = edit.get_untracked() else { return };
+        let Some(i) = edit.get_untracked() else {
+            return;
+        };
         if i.title.trim().is_empty() || i.content.trim().is_empty() {
             toast_error(t("Please input title and content"));
             return;
         }
         spawn_local(async move {
             let res = if i.id == 0 {
-                api::post::<_, Incident>(&format!("/api/status-pages/{}/incidents", slug.get_value()), &i).await
+                api::post::<_, Incident>(
+                    &format!("/api/status-pages/{}/incidents", slug.get_value()),
+                    &i,
+                )
+                .await
             } else {
                 api::put::<_, Incident>(&format!("/api/incidents/{}", i.id), &i).await
             };
@@ -293,21 +342,31 @@ fn IncidentEditor(slug: String, incidents: RwSignal<Vec<Incident>>, load: impl F
             }
         });
     };
-    let act = move |id: i64, what: &'static str| spawn_local(async move {
-        let res = match what {
-            "delete" => {
-                if !confirm(t("deleteIncidentMsg")).await {
-                    return;
+    let act = move |id: i64, what: &'static str| {
+        spawn_local(async move {
+            let res = match what {
+                "delete" => {
+                    if !confirm(t("deleteIncidentMsg")).await {
+                        return;
+                    }
+                    api::delete(&format!("/api/incidents/{id}")).await
                 }
-                api::delete(&format!("/api/incidents/{id}")).await
+                _ => api::post::<_, ()>(&format!("/api/incidents/{id}/{what}"), &()).await,
+            };
+            if toast_result(res, &t("Saved.")).is_ok() {
+                load();
             }
-            _ => api::post::<_, ()>(&format!("/api/incidents/{id}/{what}"), &()).await,
-        };
-        if toast_result(res, &t("Saved.")).is_ok() {
-            load();
+        })
+    };
+    let field = move |f: fn(&mut Incident, String)| {
+        move |ev: leptos::ev::Event| {
+            edit.update(|i| {
+                if let Some(i) = i {
+                    f(i, event_target_value(&ev))
+                }
+            })
         }
-    });
-    let field = move |f: fn(&mut Incident, String)| move |ev: leptos::ev::Event| edit.update(|i| if let Some(i) = i { f(i, event_target_value(&ev)) });
+    };
     view! {
         <div class="mb-4">
             <Show when=move || edit.with(Option::is_none)>

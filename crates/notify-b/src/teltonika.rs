@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 pub struct Teltonika;
 
 fn show(v: &Value) -> String {
-    v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())
+    v.as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| v.to_string())
 }
 
 #[async_trait]
@@ -54,12 +56,18 @@ impl Notifier for Teltonika {
 
         // shortcut: self-signed devices need a dedicated client, which does not inherit ctx.http's proxy settings
         let http = if cfg_bool(config, "teltonikaUnsafeTls") {
-            reqwest::Client::builder().danger_accept_invalid_certs(true).build().map_err(|e| axios_error(&e))?
+            reqwest::Client::builder()
+                .danger_accept_invalid_certs(true)
+                .build()
+                .map_err(|e| axios_error(&e))?
         } else {
             ctx.http.clone()
         };
         let post = |url: String, body: Value| {
-            http.post(url).header("cache-control", "no-cache").header("accept", "application/json").json(&body)
+            http.post(url)
+                .header("cache-control", "no-cache")
+                .header("accept", "application/json")
+                .json(&body)
         };
 
         // access tokens expire after 5 minutes, so log in for every message
@@ -74,7 +82,8 @@ impl Notifier for Teltonika {
             "message": message,
         }});
         let token = show(&login["data"]["token"]);
-        let req = post(format!("{base}/api/messages/actions/send"), sms).header("authorization", format!("Bearer {token}"));
+        let req = post(format!("{base}/api/messages/actions/send"), sms)
+            .header("authorization", format!("Bearer {token}"));
         let resp = json_body(send(req).await?).await?;
         if resp["success"] != true {
             // upstream passes the error detail as a second `Error()` argument, which JS ignores
@@ -91,16 +100,27 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_url() {
-        let e = Teltonika.send(&cfg(json!({"teltonikaUrl": "192.168.100.1"})), &ctx_test()).await.err();
-        assert_eq!(e.map(|e| e.to_string()).as_deref(), Some("Invalid URL: 192.168.100.1"));
+        let e = Teltonika
+            .send(&cfg(json!({"teltonikaUrl": "192.168.100.1"})), &ctx_test())
+            .await
+            .err();
+        assert_eq!(
+            e.map(|e| e.to_string()).as_deref(),
+            Some("Invalid URL: 192.168.100.1")
+        );
     }
 
     #[tokio::test]
     async fn login_then_send() {
         let m = mock(200, r#"{"success":true,"data":{"token":"tok"}}"#).await;
-        let c = cfg(json!({"teltonikaUrl": format!("{}/ignored/path", m.url), "teltonikaUsername": "u",
-            "teltonikaPassword": "p", "teltonikaModem": "1-1", "teltonikaPhoneNumber": "+33600"}));
-        assert_eq!(Teltonika.send(&c, &ctx_down()).await.ok().as_deref(), Some(SENT));
+        let c = cfg(
+            json!({"teltonikaUrl": format!("{}/ignored/path", m.url), "teltonikaUsername": "u",
+            "teltonikaPassword": "p", "teltonikaModem": "1-1", "teltonikaPhoneNumber": "+33600"}),
+        );
+        assert_eq!(
+            Teltonika.send(&c, &ctx_down()).await.ok().as_deref(),
+            Some(SENT)
+        );
         let r = m.reqs();
         assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/api/login"));
         assert_eq!(r[0].json(), json!({"username": "u", "password": "p"}));
@@ -117,7 +137,11 @@ mod tests {
     async fn login_failure() {
         let m = mock(200, r#"{"success":false,"errors":{"error":"bad creds"}}"#).await;
         let c = cfg(json!({"teltonikaUrl": m.url}));
-        let e = Teltonika.send(&c, &ctx_test()).await.err().map(|e| e.to_string());
+        let e = Teltonika
+            .send(&c, &ctx_test())
+            .await
+            .err()
+            .map(|e| e.to_string());
         assert_eq!(e.as_deref(), Some("Login failed: bad creds"));
     }
 }

@@ -20,7 +20,12 @@ fn js_number(v: Option<&Value>) -> Value {
         Some(Value::String(s)) if s.trim().is_empty() => json!(0),
         Some(Value::String(s)) => match s.trim().parse::<i64>() {
             Ok(i) => json!(i),
-            Err(_) => s.trim().parse::<f64>().ok().and_then(serde_json::Number::from_f64).map_or(Value::Null, Value::Number),
+            Err(_) => s
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .and_then(serde_json::Number::from_f64)
+                .map_or(Value::Null, Value::Number),
         },
         Some(_) => Value::Null,
     }
@@ -42,13 +47,29 @@ impl Notifier for Promosms {
                 "promosmsSMSType",
                 "SMS Type",
                 &[
-                    ("0", "SMS FLASH - Message will automatically show on recipient device. Limited only to Polish recipients."),
-                    ("1", "SMS ECO - cheap but slow and often overloaded. Limited only to Polish recipients."),
-                    ("3", "SMS FULL - Premium tier of SMS, You can use your Sender Name (You need to register name first). Reliable for alerts."),
-                    ("4", "SMS SPEED - Highest priority in system. Very quick and reliable but costly (about twice of SMS FULL price)."),
+                    (
+                        "0",
+                        "SMS FLASH - Message will automatically show on recipient device. Limited only to Polish recipients.",
+                    ),
+                    (
+                        "1",
+                        "SMS ECO - cheap but slow and often overloaded. Limited only to Polish recipients.",
+                    ),
+                    (
+                        "3",
+                        "SMS FULL - Premium tier of SMS, You can use your Sender Name (You need to register name first). Reliable for alerts.",
+                    ),
+                    (
+                        "4",
+                        "SMS SPEED - Highest priority in system. Very quick and reliable but costly (about twice of SMS FULL price).",
+                    ),
                 ],
             ),
-            Field::text("promosmsPhoneNumber", "Phone number (for Polish recipient You can skip area codes)").required(),
+            Field::text(
+                "promosmsPhoneNumber",
+                "Phone number (for Polish recipient You can skip area codes)",
+            )
+            .required(),
             Field::text(
                 "promosmsSenderName",
                 "SMS Sender Name : Pre-registred name or one of defaults: InfoSMS, SMS Info, MaxSMS, INFO, SMS",
@@ -57,13 +78,29 @@ impl Notifier for Promosms {
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
-        let long = config.get("promosmsAllowLongSMS").cloned().unwrap_or(json!(false));
+        let long = config
+            .get("promosmsAllowLongSMS")
+            .cloned()
+            .unwrap_or(json!(false));
         let clean: String = ctx.msg.chars().filter(char::is_ascii).collect();
-        let text: String = clean.chars().take(if cfg_bool(config, "promosmsAllowLongSMS") { 639 } else { 159 }).collect();
-        let auth = base64::engine::general_purpose::STANDARD
-            .encode(format!("{}:{}", cfg_str(config, "promosmsLogin"), cfg_str(config, "promosmsPassword")));
+        let text: String = clean
+            .chars()
+            .take(if cfg_bool(config, "promosmsAllowLongSMS") {
+                639
+            } else {
+                159
+            })
+            .collect();
+        let auth = base64::engine::general_purpose::STANDARD.encode(format!(
+            "{}:{}",
+            cfg_str(config, "promosmsLogin"),
+            cfg_str(config, "promosmsPassword")
+        ));
         let mut data = JsonMap::new();
-        data.insert("recipients".into(), json!([config.get("promosmsPhoneNumber")]));
+        data.insert(
+            "recipients".into(),
+            json!([config.get("promosmsPhoneNumber")]),
+        );
         data.insert("text".into(), json!(text));
         data.insert("long-sms".into(), long);
         data.insert("type".into(), js_number(config.get("promosmsSMSType")));
@@ -95,16 +132,24 @@ mod tests {
     use crate::testutil::*;
 
     fn conf() -> JsonMap {
-        cfg(json!({"promosmsLogin": "l", "promosmsPassword": "p", "promosmsPhoneNumber": "48123", "promosmsSMSType": "3",
-            "promosmsSenderName": "INFO"}))
+        cfg(
+            json!({"promosmsLogin": "l", "promosmsPassword": "p", "promosmsPhoneNumber": "48123", "promosmsSMSType": "3",
+            "promosmsSenderName": "INFO"}),
+        )
     }
 
     #[tokio::test]
     async fn down() {
         let m = mock(200, r#"{"response":{"status":0}}"#).await;
-        assert_eq!(Promosms.send(&conf(), &ctx_down()).await.ok().as_deref(), Some(SENT));
+        assert_eq!(
+            Promosms.send(&conf(), &ctx_down()).await.ok().as_deref(),
+            Some(SENT)
+        );
         let r = m.one();
-        assert_eq!((r.method.as_str(), r.path()), ("POST", "/api/rest/v3_2/sms"));
+        assert_eq!(
+            (r.method.as_str(), r.path()),
+            ("POST", "/api/rest/v3_2/sms")
+        );
         assert_eq!(r.header("authorization"), "Basic bDpw");
         assert_eq!(r.header("accept"), "text/json");
         assert_eq!(
@@ -119,8 +164,15 @@ mod tests {
         let m = mock(200, r#"{"response":{"status":1001}}"#).await;
         let mut ctx = ctx_test();
         ctx.msg = "x".repeat(200);
-        let e = Promosms.send(&conf(), &ctx).await.err().map(|e| e.to_string());
-        assert_eq!(e.as_deref(), Some("Something gone wrong. Api returned 1001."));
+        let e = Promosms
+            .send(&conf(), &ctx)
+            .await
+            .err()
+            .map(|e| e.to_string());
+        assert_eq!(
+            e.as_deref(),
+            Some("Something gone wrong. Api returned 1001.")
+        );
         assert_eq!(m.one().json()["text"].as_str().map(str::len), Some(159));
     }
 

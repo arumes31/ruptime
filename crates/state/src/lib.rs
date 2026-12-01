@@ -40,7 +40,8 @@ impl Config {
     pub fn from_env() -> anyhow::Result<Self> {
         let var = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_string());
         Ok(Config {
-            database_url: std::env::var("DATABASE_URL").map_err(|_| anyhow::anyhow!("DATABASE_URL is required"))?,
+            database_url: std::env::var("DATABASE_URL")
+                .map_err(|_| anyhow::anyhow!("DATABASE_URL is required"))?,
             host: var("KUMA_HOST", "0.0.0.0"),
             port: var("KUMA_PORT", "3001").parse()?,
             web_dir: var("KUMA_WEB_DIR", "./web"),
@@ -65,7 +66,10 @@ pub struct AppState {
 
 /// Connect and run all migrations in /migrations.
 pub async fn connect(database_url: &str) -> anyhow::Result<PgPool> {
-    let pool = sqlx::postgres::PgPoolOptions::new().max_connections(20).connect(database_url).await?;
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(20)
+        .connect(database_url)
+        .await?;
     sqlx::migrate!("../../migrations").run(&pool).await?;
     Ok(pool)
 }

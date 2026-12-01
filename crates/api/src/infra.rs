@@ -2,13 +2,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{Path, State};
+use crate::Path;
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use kuma_core::{DockerHost, Proxy, RemoteBrowser};
 use kuma_state::{AppState, EngineCmd};
-use sqlx::{PgConnection, PgPool};
+use sqlx::PgConnection;
 
 use crate::{Auth, Body, Msg, Result, bad, engine, not_found};
 
@@ -100,10 +101,10 @@ type ProxyRow = (
     bool,
 );
 
-pub(crate) async fn list_proxies(db: &PgPool) -> Result<Vec<Proxy>> {
+pub(crate) async fn list_proxies(conn: &mut PgConnection) -> Result<Vec<Proxy>> {
     let rows: Vec<ProxyRow> =
         sqlx::query_as("SELECT id, protocol, host, port, auth, username, password, is_default FROM proxies ORDER BY id")
-            .fetch_all(db)
+            .fetch_all(conn)
             .await?;
     Ok(rows
         .into_iter()
@@ -200,7 +201,7 @@ async fn save_proxy_h(s: &AppState, p: Proxy, id: Option<i64>) -> Result<Json<Pr
 }
 
 async fn list_proxies_h<A: Auth>(_: A, State(s): State<AppState>) -> Result<Json<Vec<Proxy>>> {
-    Ok(Json(list_proxies(&s.db).await?))
+    Ok(Json(list_proxies(&mut *s.db.acquire().await?).await?))
 }
 
 async fn create_proxy_h<A: Auth>(
@@ -230,10 +231,10 @@ async fn delete_proxy_h<A: Auth>(
 
 // ---------- docker hosts ----------
 
-pub(crate) async fn list_docker(db: &PgPool) -> Result<Vec<DockerHost>> {
+pub(crate) async fn list_docker(conn: &mut PgConnection) -> Result<Vec<DockerHost>> {
     let rows: Vec<(i64, String, String, String)> =
         sqlx::query_as("SELECT id, name, docker_type, docker_daemon FROM docker_hosts ORDER BY id")
-            .fetch_all(db)
+            .fetch_all(conn)
             .await?;
     Ok(rows
         .into_iter()
@@ -284,12 +285,13 @@ pub(crate) async fn save_docker(
 async fn save_docker_h(s: &AppState, d: DockerHost, id: Option<i64>) -> Result<Json<DockerHost>> {
     let mut conn = s.db.acquire().await?;
     let saved = save_docker(&mut conn, &d, id).await?;
+    drop(conn); // release the slot before restart_users takes another
     restart_users(s, "docker_host_id", saved.id).await?;
     Ok(Json(saved))
 }
 
 async fn list_docker_h<A: Auth>(_: A, State(s): State<AppState>) -> Result<Json<Vec<DockerHost>>> {
-    Ok(Json(list_docker(&s.db).await?))
+    Ok(Json(list_docker(&mut *s.db.acquire().await?).await?))
 }
 
 async fn create_docker_h<A: Auth>(
@@ -324,114 +326,25 @@ async fn delete_docker_h<A: Auth>(
     .await
 }
 
-const DOCKER_TIMEOUT: Duration = Duration::from_secs(6);
-const DOCKER_INVALID: &str = "Invalid Docker response, is it Docker really a daemon?";
-
-/// Upstream DockerHost.testDockerHost: count containers via GET /containers/json?all=true.
-pub(crate) async fn test_docker(s: &AppState, d: &DockerHost) -> Result<Msg> {
+/// Upstream DockerHost.testDockerHost (socket, named pipe or tcp), shared with the docker monitor type.
+pub(crate) async fn test_docker(d: &DockerHost) -> Result<Msg> {
     validate_docker(d)?;
-    let body = tokio::time::timeout(
-        DOCKER_TIMEOUT,
-        docker_get(s, d, "/containers/json?all=true"),
-    )
-    .await
-    .map_err(|_| bad("Connection to Docker daemon timed out."))??;
-    let msg = match container_count(&body)? {
+    let msg = match kuma_monitors_svc::docker::test_docker_host(d)
+        .await
+        .map_err(|e| bad(format!("{e:#}")))?
+    {
         0 => "Connected Successfully, but there are no containers?".to_string(),
         n => format!("Connected Successfully. Amount of containers: {n}"),
     };
     Ok(Msg { msg })
 }
 
-/// A container list from a real Docker daemon: a JSON array whose entries carry `ImageID`.
-pub(crate) fn container_count(body: &[u8]) -> Result<usize> {
-    let list: Vec<serde_json::Value> =
-        serde_json::from_slice(body).map_err(|_| bad(DOCKER_INVALID))?;
-    if list.first().is_some_and(|c| c.get("ImageID").is_none()) {
-        return Err(bad(DOCKER_INVALID));
-    }
-    Ok(list.len())
-}
-
-async fn docker_get(s: &AppState, d: &DockerHost, path: &str) -> Result<Vec<u8>> {
-    if d.docker_type == "tcp" {
-        // Upstream patchDockerURL: tcp:// -> http://
-        let base = d
-            .docker_daemon
-            .trim()
-            .trim_end_matches('/')
-            .replacen("tcp://", "http://", 1);
-        let res = s
-            .http
-            .get(format!("{base}{path}"))
-            .send()
-            .await
-            .map_err(|e| bad(e.to_string()))?;
-        if !res.status().is_success() {
-            return Err(bad(format!("Docker daemon returned HTTP {}", res.status())));
-        }
-        return Ok(res.bytes().await.map_err(|e| bad(e.to_string()))?.to_vec());
-    }
-    socket_get(d.docker_daemon.trim(), path).await
-}
-
-#[cfg(unix)]
-async fn socket_get(socket: &str, path: &str) -> Result<Vec<u8>> {
-    let stream = tokio::net::UnixStream::connect(socket)
-        .await
-        .map_err(|e| bad(format!("{socket}: {e}")))?;
-    raw_http_get(stream, path).await
-}
-
-#[cfg(windows)]
-async fn socket_get(socket: &str, path: &str) -> Result<Vec<u8>> {
-    // Docker Desktop on Windows listens on a named pipe, e.g. \\.\pipe\docker_engine.
-    let pipe = tokio::net::windows::named_pipe::ClientOptions::new()
-        .open(socket.replace('/', "\\"))
-        .map_err(|e| bad(format!("{socket}: {e}")))?;
-    raw_http_get(pipe, path).await
-}
-
-/// Minimal HTTP/1.0 GET (no chunked encoding) over a local socket.
-pub(crate) async fn raw_http_get<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
-    mut stream: S,
-    path: &str,
-) -> Result<Vec<u8>> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let req = format!("GET {path} HTTP/1.0\r\nHost: docker\r\nAccept: */*\r\n\r\n");
-    stream
-        .write_all(req.as_bytes())
-        .await
-        .map_err(|e| bad(e.to_string()))?;
-    let mut buf = Vec::new();
-    stream
-        .read_to_end(&mut buf)
-        .await
-        .map_err(|e| bad(e.to_string()))?;
-    let split = buf
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| bad(DOCKER_INVALID))?;
-    let head = String::from_utf8_lossy(&buf[..split]);
-    let ok = head
-        .split_whitespace()
-        .nth(1)
-        .is_some_and(|code| code.starts_with('2'));
-    if !ok {
-        return Err(bad(format!(
-            "Docker daemon returned: {}",
-            head.lines().next().unwrap_or_default()
-        )));
-    }
-    Ok(buf[split + 4..].to_vec())
-}
-
 // ---------- remote browsers ----------
 
-pub(crate) async fn list_browsers(db: &PgPool) -> Result<Vec<RemoteBrowser>> {
+pub(crate) async fn list_browsers(conn: &mut PgConnection) -> Result<Vec<RemoteBrowser>> {
     let rows: Vec<(i64, String, String)> =
         sqlx::query_as("SELECT id, name, url FROM remote_browsers ORDER BY id")
-            .fetch_all(db)
+            .fetch_all(conn)
             .await?;
     Ok(rows
         .into_iter()
@@ -492,6 +405,7 @@ async fn save_browser_h(
 ) -> Result<Json<RemoteBrowser>> {
     let mut conn = s.db.acquire().await?;
     let saved = save_browser(&mut conn, &b, id).await?;
+    drop(conn); // release the slot before restart_users takes another
     restart_users(s, "remote_browser_id", saved.id).await?;
     Ok(Json(saved))
 }
@@ -529,7 +443,7 @@ async fn list_browsers_h<A: Auth>(
     _: A,
     State(s): State<AppState>,
 ) -> Result<Json<Vec<RemoteBrowser>>> {
-    Ok(Json(list_browsers(&s.db).await?))
+    Ok(Json(list_browsers(&mut *s.db.acquire().await?).await?))
 }
 
 async fn create_browser_h<A: Auth>(
@@ -564,12 +478,8 @@ async fn delete_browser_h<A: Auth>(
     .await
 }
 
-async fn test_docker_h<A: Auth>(
-    _: A,
-    State(s): State<AppState>,
-    Body(d): Body<DockerHost>,
-) -> Result<Json<Msg>> {
-    Ok(Json(test_docker(&s, &d).await?))
+async fn test_docker_h<A: Auth>(_: A, Body(d): Body<DockerHost>) -> Result<Json<Msg>> {
+    Ok(Json(test_docker(&d).await?))
 }
 
 async fn test_browser_h<A: Auth>(_: A, Body(b): Body<RemoteBrowser>) -> Result<Json<Msg>> {

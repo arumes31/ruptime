@@ -12,9 +12,16 @@ pub const PER_PAGE: usize = 25;
 
 /// `show_name`: add Name (and Group Name when monitors are nested) columns linking to the monitor.
 #[component]
-pub fn EventsTable(#[prop(into)] beats: Signal<Vec<Heartbeat>>, #[prop(optional)] show_name: bool) -> impl IntoView {
+pub fn EventsTable(
+    #[prop(into)] beats: Signal<Vec<Heartbeat>>,
+    #[prop(optional)] show_name: bool,
+) -> impl IntoView {
     let s = state::app();
-    let show_group = move || show_name && s.monitors.with(|m| m.values().any(|m| m.parent_id.is_some()));
+    let show_group = move || {
+        show_name
+            && s.monitors
+                .with(|m| m.values().any(|m| m.parent_id.is_some()))
+    };
     let cols = move || 3 + usize::from(show_name) + usize::from(show_group());
     view! {
         <table class="table table-hover">
@@ -59,7 +66,11 @@ pub fn EventsTable(#[prop(into)] beats: Signal<Vec<Heartbeat>>, #[prop(optional)
 
 /// Page buttons. `page` is 1-based.
 #[component]
-pub fn Pager(page: RwSignal<usize>, #[prop(into)] total: Signal<usize>, #[prop(optional)] per_page: Option<usize>) -> impl IntoView {
+pub fn Pager(
+    page: RwSignal<usize>,
+    #[prop(into)] total: Signal<usize>,
+    #[prop(optional)] per_page: Option<usize>,
+) -> impl IntoView {
     let per = per_page.unwrap_or(PER_PAGE).max(1);
     let pages = move || total.get().div_ceil(per).max(1);
     view! {

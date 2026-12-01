@@ -19,6 +19,8 @@ tracing = { workspace = true }
 thiserror = { workspace = true }
 kuma-auth = { workspace = true }
 kuma-engine = { workspace = true }
+kuma-monitors-svc = { workspace = true }
+kuma-notify-b = { workspace = true }
 futures = { workspace = true }
 uuid = { workspace = true }
 reqwest = { workspace = true }

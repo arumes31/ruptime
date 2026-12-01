@@ -14,10 +14,19 @@ async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::R
         Value::Object(o) => o,
         _ => JsonMap::new(),
     };
-    if let (Some(base_url), Some(m)) = (ctx.base_url.as_deref().filter(|b| !b.is_empty()), &ctx.monitor) {
-        payload.insert("url".into(), format!("{base_url}/dashboard/{}", m.id).into());
+    if let (Some(base_url), Some(m)) = (
+        ctx.base_url.as_deref().filter(|b| !b.is_empty()),
+        &ctx.monitor,
+    ) {
+        payload.insert(
+            "url".into(),
+            format!("{base_url}/dashboard/{}", m.id).into(),
+        );
     }
-    let heii_url = format!("{base}/triggers/{}/", cfg_str(config, "heiiOnCallTriggerId"));
+    let heii_url = format!(
+        "{base}/triggers/{}/",
+        cfg_str(config, "heiiOnCallTriggerId")
+    );
     let action = match nu::status(ctx) {
         None => {
             // Testing or general notification like certificate expiry
@@ -33,7 +42,10 @@ async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::R
         .http
         .post(format!("{heii_url}{action}"))
         .header("Accept", "application/json")
-        .header("Authorization", format!("Bearer {}", cfg_str(config, "heiiOnCallApiKey")))
+        .header(
+            "Authorization",
+            format!("Bearer {}", cfg_str(config, "heiiOnCallApiKey")),
+        )
         .json(&payload);
     nu::send(req).await?;
     Ok(nu::SENT.into())
@@ -71,10 +83,16 @@ mod tests {
         let mut down = down_ctx();
         down.base_url = Some("https://kuma.test".into());
         for ctx in [test_ctx(), down, up_ctx()] {
-            assert_eq!(send_to(&m.url, &c, &ctx).await.ok().as_deref(), Some("Sent Successfully."));
+            assert_eq!(
+                send_to(&m.url, &c, &ctx).await.ok().as_deref(),
+                Some("Sent Successfully.")
+            );
         }
         let r = m.requests();
-        assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/triggers/trig/alert"));
+        assert_eq!(
+            (r[0].method.as_str(), r[0].path()),
+            ("POST", "/triggers/trig/alert")
+        );
         assert_eq!(r[0].header("authorization"), "Bearer key");
         assert_eq!(r[0].header("accept"), "application/json");
         assert_eq!(r[0].json(), json!({"msg": "Test message"}));

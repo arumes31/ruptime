@@ -23,13 +23,20 @@ impl Notifier for Pushdeer {
             Field::text("pushdeerServer", "PushDeer Server URL")
                 .placeholder("https://api2.pushdeer.com")
                 .help("Leave blank to use the official server"),
-            Field::password("pushdeerKey", "PushDeer Key").required().placeholder("PDUxxxx"),
+            Field::password("pushdeerKey", "PushDeer Key")
+                .required()
+                .placeholder("PDUxxxx"),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
-        let server = cfg_opt(config, "pushdeerServer").unwrap_or_else(|| api("https://api2.pushdeer.com"));
+        let server =
+            cfg_opt(config, "pushdeerServer").unwrap_or_else(|| api("https://api2.pushdeer.com"));
         let url = format!("{}/message/push", trim_trailing_slashes(server.trim()));
-        let name = ctx.monitor.as_ref().map(|m| m.name.as_str()).unwrap_or_default();
+        let name = ctx
+            .monitor
+            .as_ref()
+            .map(|m| m.name.as_str())
+            .unwrap_or_default();
         let valid = ctx.monitor.is_some();
         let title = match status(ctx) {
             Some(Status::Up) if valid => format!("## Uptime Kuma: {name} up"),
@@ -51,9 +58,18 @@ impl Notifier for Pushdeer {
             });
         }
         // shortcut: upstream throws a TypeError when `content.result` is missing; we report it as an invalid key
-        let result = res.pointer("/content/result").and_then(Value::as_array).cloned().unwrap_or_default();
-        let Some(first) = result.first() else { anyhow::bail!("Invalid PushDeer key") };
-        let parsed: Value = first.as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or(Value::Null);
+        let result = res
+            .pointer("/content/result")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let Some(first) = result.first() else {
+            anyhow::bail!("Invalid PushDeer key")
+        };
+        let parsed: Value = first
+            .as_str()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or(Value::Null);
         if parsed.get("success").and_then(Value::as_str) != Some("ok") {
             anyhow::bail!("Unknown error");
         }
@@ -66,13 +82,17 @@ mod tests {
     use super::*;
     use crate::testutil::*;
 
-    const OK: &str = r#"{"code":0,"content":{"result":["{\"counts\":1,\"logs\":[],\"success\":\"ok\"}"]}}"#;
+    const OK: &str =
+        r#"{"code":0,"content":{"result":["{\"counts\":1,\"logs\":[],\"success\":\"ok\"}"]}}"#;
 
     #[tokio::test]
     async fn down_custom_server() {
         let m = mock(200, OK).await;
         let c = cfg(json!({"pushdeerServer": format!(" {}/ ", m.url), "pushdeerKey": "PDU1"}));
-        assert_eq!(Pushdeer.send(&c, &ctx_down()).await.ok().as_deref(), Some(SENT));
+        assert_eq!(
+            Pushdeer.send(&c, &ctx_down()).await.ok().as_deref(),
+            Some(SENT)
+        );
         let r = m.one();
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/message/push"));
         assert_eq!(
@@ -94,13 +114,25 @@ mod tests {
     async fn errors() {
         let c = cfg(json!({"pushdeerKey": "PDU1"}));
         let _m = mock(200, r#"{"content":{"result":[]}}"#).await;
-        let e = Pushdeer.send(&c, &ctx_test()).await.err().map(|e| e.to_string());
+        let e = Pushdeer
+            .send(&c, &ctx_test())
+            .await
+            .err()
+            .map(|e| e.to_string());
         assert_eq!(e.as_deref(), Some("Invalid PushDeer key"));
         let _m = mock(200, r#"{"error":"bad key"}"#).await;
-        let e = Pushdeer.send(&c, &ctx_test()).await.err().map(|e| e.to_string());
+        let e = Pushdeer
+            .send(&c, &ctx_test())
+            .await
+            .err()
+            .map(|e| e.to_string());
         assert_eq!(e.as_deref(), Some("bad key"));
         let _m = mock(200, r#"{"content":{"result":["{\"success\":\"no\"}"]}}"#).await;
-        let e = Pushdeer.send(&c, &ctx_test()).await.err().map(|e| e.to_string());
+        let e = Pushdeer
+            .send(&c, &ctx_test())
+            .await
+            .err()
+            .map(|e| e.to_string());
         assert_eq!(e.as_deref(), Some("Unknown error"));
     }
 }

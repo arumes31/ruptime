@@ -1,8 +1,8 @@
 //! Settings > Monitor History (upstream components/settings/MonitorHistory.vue). OWNER: web-admin agent.
-use super::common::{settings_ctx};
-use crate::components::confirm::{confirm};
-use crate::components::toast::{toast_error, toast_result};
+use super::common::settings_ctx;
 use crate::api;
+use crate::components::confirm::confirm;
+use crate::components::toast::{toast_error, toast_result};
 use crate::i18n::t;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -17,19 +17,25 @@ pub fn human_size(bytes: f64) -> String {
         v /= 1000.0;
         i += 1;
     }
-    if i == 0 { format!("{v} B") } else { format!("{v:.1} {}", units[i]) }
+    if i == 0 {
+        format!("{v} B")
+    } else {
+        format!("{v:.1} {}", units[i])
+    }
 }
 
 #[component]
 pub fn MonitorHistorySettings() -> impl IntoView {
     let ctx = settings_ctx();
     let size = RwSignal::new(None::<f64>);
-    let load_size = move || spawn_local(async move {
-        match api::get::<Value>("/api/database/size").await {
-            Ok(v) => size.set(v.get("bytes").and_then(Value::as_f64)),
-            Err(e) => toast_error(e),
-        }
-    });
+    let load_size = move || {
+        spawn_local(async move {
+            match api::get::<Value>("/api/database/size").await {
+                Ok(v) => size.set(v.get("bytes").and_then(Value::as_f64)),
+                Err(e) => toast_error(e),
+            }
+        })
+    };
     load_size();
     let clear = move |_| {
         spawn_local(async move {
@@ -41,11 +47,13 @@ pub fn MonitorHistorySettings() -> impl IntoView {
             load_size();
         });
     };
-    let shrink = move |_| spawn_local(async move {
-        let res = api::post::<_, ()>("/api/database/shrink", &()).await;
-        let _ = toast_result(res, "Done.");
-        load_size();
-    });
+    let shrink = move |_| {
+        spawn_local(async move {
+            let res = api::post::<_, ()>("/api/database/shrink", &()).await;
+            let _ = toast_result(res, "Done.");
+            load_size();
+        })
+    };
     view! {
         <div class="my-4">
             <label for="keepDataPeriodDays" class="form-label">

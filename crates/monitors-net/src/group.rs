@@ -1,6 +1,5 @@
 //! Monitor type `group`. Upstream: `server/monitor-types/group.js`.
-//! `ctx.children` carries only statuses (no names, no paused flag), so the messages count
-//! children instead of naming them; the engine is expected to leave paused children out.
+//! Paused children are left out by the engine; a child without a beat arrives as PENDING.
 use kuma_plugin::async_trait::async_trait;
 use kuma_plugin::kuma_core::{Field, Status};
 use kuma_plugin::{CheckContext, CheckResult, MonitorType};
@@ -27,22 +26,35 @@ impl MonitorType for Group {
         if ctx.children.is_empty() {
             return Ok(pending("Group empty".into()));
         }
-        let down = ctx.children.iter().filter(|s| **s == Status::Down).count();
-        let pend = ctx
-            .children
-            .iter()
-            .filter(|s| **s == Status::Pending)
-            .count();
-        if down > 0 {
-            let mut msg = format!("Child monitors down: {down}");
-            if pend > 0 {
-                msg += &format!("; pending: {pend}");
+        let label = |i: usize| {
+            ctx.child_names
+                .get(i)
+                .filter(|n| !n.is_empty())
+                .cloned()
+                .unwrap_or_else(|| format!("#{}", i + 1))
+        };
+        let names = |want: Status| -> Vec<String> {
+            ctx.children
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| **s == want)
+                .map(|(i, _)| label(i))
+                .collect()
+        };
+        let (down, pend) = (names(Status::Down), names(Status::Pending));
+        if !down.is_empty() {
+            let mut msg = format!("Child monitors down: {}", down.join(", "));
+            if !pend.is_empty() {
+                msg += &format!("; pending: {}", pend.join(", "));
             }
             // DOWN goes through the error path for the generic retry handling, as upstream
             anyhow::bail!(msg);
         }
-        if pend > 0 {
-            return Ok(pending(format!("Pending child monitors: {pend}")));
+        if !pend.is_empty() {
+            return Ok(pending(format!(
+                "Pending child monitors: {}",
+                pend.join(", ")
+            )));
         }
         Ok(CheckResult::up("All children up and running", None))
     }
@@ -56,6 +68,7 @@ mod tests {
     async fn run(children: &[Status]) -> anyhow::Result<CheckResult> {
         let mut c = ctx("group", "", serde_json::json!({}));
         c.children = children.to_vec();
+        c.child_names = (1..=children.len()).map(|i| format!("c{i}")).collect();
         Group.check(&c).await
     }
 
@@ -71,11 +84,11 @@ mod tests {
         let r = run(&[Status::Up, Status::Pending]).await.unwrap();
         assert_eq!(
             (r.status, r.msg.as_str()),
-            (Status::Pending, "Pending child monitors: 1")
+            (Status::Pending, "Pending child monitors: c2")
         );
         let e = run(&[Status::Down, Status::Pending, Status::Down])
             .await
             .unwrap_err();
-        assert_eq!(e.to_string(), "Child monitors down: 2; pending: 1");
+        assert_eq!(e.to_string(), "Child monitors down: c1, c3; pending: c2");
     }
 }

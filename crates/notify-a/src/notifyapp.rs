@@ -19,7 +19,9 @@ impl Notifier for Notifyapp {
     }
     fn fields(&self) -> Vec<Field> {
         vec![
-            Field::text("notifyAppDeviceId", "Device ID or Group ID").required().placeholder("ABC12345"),
+            Field::text("notifyAppDeviceId", "Device ID or Group ID")
+                .required()
+                .placeholder("ABC12345"),
             Field::password("notifyAppToken", "Token").required(),
             Field::text("notifyAppIconUrl", "Icon URL"),
         ]
@@ -30,9 +32,18 @@ impl Notifier for Notifyapp {
 }
 
 async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
-    let mut title = ctx.monitor.as_ref().map(|m| m.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| "Uptime Kuma".into());
+    let mut title = ctx
+        .monitor
+        .as_ref()
+        .map(|m| m.name.clone())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "Uptime Kuma".into());
     if let Some(hb) = &ctx.heartbeat {
-        title += if hb.status == Status::Up { " is UP" } else { " is DOWN" };
+        title += if hb.status == Status::Up {
+            " is UP"
+        } else {
+            " is DOWN"
+        };
     }
     let mut body = json!({"text": ctx.msg, "title": title});
     if let Some(icon) = cfg_opt(config, "notifyAppIconUrl") {
@@ -60,13 +71,28 @@ mod tests {
     async fn test_down_up() {
         let m = mock(200, "{}").await;
         let c = cfg(json!({"notifyAppDeviceId": "ABC 1", "notifyAppToken": "t&k"}));
-        assert_eq!(send_to(&m.url, &c, &test_ctx()).await.ok().as_deref(), Some("Sent Successfully."));
+        assert_eq!(
+            send_to(&m.url, &c, &test_ctx()).await.ok().as_deref(),
+            Some("Sent Successfully.")
+        );
         send_to(&m.url, &c, &down_ctx()).await.ok();
         send_to(&m.url, &c, &up_ctx()).await.ok();
         let r = m.requests();
-        assert_eq!((r[0].method.as_str(), r[0].uri.as_str()), ("POST", "/notify-json/ABC%201?token=t%26k"));
-        assert_eq!(r[0].json(), json!({"text": "Test message", "title": "Uptime Kuma"}));
-        assert_eq!(r[1].json(), json!({"text": "[My Site] [🔴 Down] beat msg", "title": "My Site is DOWN", "timeSensitive": true}));
-        assert_eq!(r[2].json(), json!({"text": "[My Site] [✅ Up] beat msg", "title": "My Site is UP"}));
+        assert_eq!(
+            (r[0].method.as_str(), r[0].uri.as_str()),
+            ("POST", "/notify-json/ABC%201?token=t%26k")
+        );
+        assert_eq!(
+            r[0].json(),
+            json!({"text": "Test message", "title": "Uptime Kuma"})
+        );
+        assert_eq!(
+            r[1].json(),
+            json!({"text": "[My Site] [🔴 Down] beat msg", "title": "My Site is DOWN", "timeSensitive": true})
+        );
+        assert_eq!(
+            r[2].json(),
+            json!({"text": "[My Site] [✅ Up] beat msg", "title": "My Site is UP"})
+        );
     }
 }

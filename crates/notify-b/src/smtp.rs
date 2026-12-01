@@ -6,7 +6,8 @@ use kuma_plugin::kuma_core::{Field, JsonMap};
 use kuma_plugin::notify_util::{SENT, cfg_bool, cfg_opt, cfg_str, render_template};
 use kuma_plugin::{Notifier, NotifyContext};
 use lettre::message::dkim::{
-    DkimCanonicalization, DkimCanonicalizationType, DkimConfig, DkimSigningAlgorithm, DkimSigningKey,
+    DkimCanonicalization, DkimCanonicalizationType, DkimConfig, DkimSigningAlgorithm,
+    DkimSigningKey,
 };
 use lettre::message::header::{self, ContentType, HeaderName, HeaderValue};
 use lettre::message::{Mailbox, Mailboxes};
@@ -20,8 +21,7 @@ use crate::util::local_time;
 pub struct Smtp;
 
 /// Headers nodemailer signs by default (subset that lettre-built messages can carry).
-const DKIM_DEFAULT_HEADERS: &str =
-    "From:Sender:Reply-To:Subject:Date:Message-ID:To:Cc:MIME-Version:Content-Type:Content-Transfer-Encoding";
+const DKIM_DEFAULT_HEADERS: &str = "From:Sender:Reply-To:Subject:Date:Message-ID:To:Cc:MIME-Version:Content-Type:Content-Transfer-Encoding";
 
 /// `smtpSecure` is a boolean upstream; tolerate the string forms a form may store.
 fn secure(config: &JsonMap) -> bool {
@@ -35,7 +35,9 @@ fn mailboxes(raw: &str, what: &str) -> anyhow::Result<Option<Mailboxes>> {
     if raw.trim().is_empty() {
         return Ok(None);
     }
-    raw.parse::<Mailboxes>().map(Some).map_err(|e| anyhow::anyhow!("Invalid {what} address: {e}"))
+    raw.parse::<Mailboxes>()
+        .map(Some)
+        .map_err(|e| anyhow::anyhow!("Invalid {what} address: {e}"))
 }
 
 /// nodemailer accepts PKCS#8 (`BEGIN PRIVATE KEY`) and PKCS#1 (`BEGIN RSA PRIVATE KEY`); lettre only PKCS#1.
@@ -43,21 +45,32 @@ fn dkim_key(pem: &str) -> anyhow::Result<DkimSigningKey> {
     use rsa::pkcs1::EncodeRsaPrivateKey;
     use rsa::pkcs8::DecodePrivateKey;
     let pkcs1 = match rsa::RsaPrivateKey::from_pkcs8_pem(pem.trim()) {
-        Ok(k) => k.to_pkcs1_pem(rsa::pkcs8::LineEnding::LF).map_err(|e| anyhow::anyhow!("DKIM private key: {e}"))?.to_string(),
+        Ok(k) => k
+            .to_pkcs1_pem(rsa::pkcs8::LineEnding::LF)
+            .map_err(|e| anyhow::anyhow!("DKIM private key: {e}"))?
+            .to_string(),
         Err(_) => pem.trim().to_string(),
     };
-    DkimSigningKey::new(&pkcs1, DkimSigningAlgorithm::Rsa).map_err(|e| anyhow::anyhow!("DKIM private key: {e}"))
+    DkimSigningKey::new(&pkcs1, DkimSigningAlgorithm::Rsa)
+        .map_err(|e| anyhow::anyhow!("DKIM private key: {e}"))
 }
 
 fn dkim_config(config: &JsonMap, domain: String) -> anyhow::Result<DkimConfig> {
-    let names = cfg_opt(config, "smtpDkimheaderFieldNames").unwrap_or_else(|| DKIM_DEFAULT_HEADERS.into());
-    let skip: Vec<String> =
-        cfg_str(config, "smtpDkimskipFields").split(':').map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect();
+    let names =
+        cfg_opt(config, "smtpDkimheaderFieldNames").unwrap_or_else(|| DKIM_DEFAULT_HEADERS.into());
+    let skip: Vec<String> = cfg_str(config, "smtpDkimskipFields")
+        .split(':')
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
     let headers = names
         .split(':')
         .map(str::trim)
         .filter(|n| !n.is_empty() && !skip.contains(&n.to_lowercase()))
-        .map(|n| HeaderName::new_from_ascii(n.to_string()).map_err(|e| anyhow::anyhow!("DKIM header {n}: {e}")))
+        .map(|n| {
+            HeaderName::new_from_ascii(n.to_string())
+                .map_err(|e| anyhow::anyhow!("DKIM header {n}: {e}"))
+        })
         .collect::<anyhow::Result<Vec<_>>>()?;
     if let Some(algo) = cfg_opt(config, "smtpDkimHashAlgo")
         && !algo.eq_ignore_ascii_case("sha256")
@@ -69,7 +82,10 @@ fn dkim_config(config: &JsonMap, domain: String) -> anyhow::Result<DkimConfig> {
         domain,
         dkim_key(&cfg_str(config, "smtpDkimPrivateKey"))?,
         headers,
-        DkimCanonicalization { header: DkimCanonicalizationType::Relaxed, body: DkimCanonicalizationType::Relaxed },
+        DkimCanonicalization {
+            header: DkimCanonicalizationType::Relaxed,
+            body: DkimCanonicalizationType::Relaxed,
+        },
     ))
 }
 
@@ -145,8 +161,9 @@ impl Notifier for Smtp {
             }
         }
 
-        let from: Mailbox =
-            cfg_str(config, "smtpFrom").parse().map_err(|e| anyhow::anyhow!("Invalid From Email address: {e}"))?;
+        let from: Mailbox = cfg_str(config, "smtpFrom")
+            .parse()
+            .map_err(|e| anyhow::anyhow!("Invalid From Email address: {e}"))?;
         let mut builder = Message::builder().from(from).subject(subject);
         if let Some(m) = mailboxes(&cfg_str(config, "smtpTo"), "To Email")? {
             builder = builder.mailbox(header::To::from(m));
@@ -158,14 +175,23 @@ impl Notifier for Smtp {
             builder = builder.mailbox(header::Bcc::from(m));
         }
         for (k, v) in headers {
+            // lettre picks a valid transfer encoding itself and panics on a forced one the body can't use
+            if k.eq_ignore_ascii_case("content-transfer-encoding") {
+                continue;
+            }
             let v = match v {
                 Value::String(s) => s,
                 v => v.to_string(),
             };
-            let name = HeaderName::new_from_ascii(k.clone()).map_err(|e| anyhow::anyhow!("Invalid header {k}: {e}"))?;
+            let name = HeaderName::new_from_ascii(k.clone())
+                .map_err(|e| anyhow::anyhow!("Invalid header {k}: {e}"))?;
             builder = builder.raw_header(HeaderValue::new(name, v));
         }
-        let content_type = if html { ContentType::TEXT_HTML } else { ContentType::TEXT_PLAIN };
+        let content_type = if html {
+            ContentType::TEXT_HTML
+        } else {
+            ContentType::TEXT_PLAIN
+        };
         let mut message = builder.header(content_type).body(body)?;
 
         if let Some(domain) = cfg_opt(config, "smtpDkimDomain") {
@@ -185,7 +211,9 @@ impl Notifier for Smtp {
                 .build_rustls()
         };
         let tls = if !secure && cfg_bool(config, "smtpIgnoreSTARTTLS") {
-            tracing::warn!("SMTP notification using unencrypted connection (STARTTLS disabled) to {host}:{port}");
+            tracing::warn!(
+                "SMTP notification using unencrypted connection (STARTTLS disabled) to {host}:{port}"
+            );
             Tls::None
         } else if secure {
             Tls::Wrapper(tls_params()?)
@@ -193,8 +221,13 @@ impl Notifier for Smtp {
             Tls::Opportunistic(tls_params()?)
         };
 
-        let mut transport = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(host.as_str()).port(port).tls(tls);
-        let (user, pass) = (cfg_str(config, "smtpUsername"), cfg_str(config, "smtpPassword"));
+        let mut transport = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(host.as_str())
+            .port(port)
+            .tls(tls);
+        let (user, pass) = (
+            cfg_str(config, "smtpUsername"),
+            cfg_str(config, "smtpPassword"),
+        );
         if !user.is_empty() || !pass.is_empty() {
             transport = transport.credentials(Credentials::new(user, pass));
         }
@@ -215,7 +248,9 @@ mod tests {
     async fn smtp_server() -> (u16, Arc<Mutex<Vec<String>>>) {
         let received: Arc<Mutex<Vec<String>>> = Arc::default();
         let rec = received.clone();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
         let port = listener.local_addr().expect("addr").port();
         tokio::spawn(async move {
             while let Ok((sock, _)) = listener.accept().await {
@@ -269,14 +304,19 @@ mod tests {
     }
 
     fn ctx_msg(msg: &str) -> NotifyContext {
-        NotifyContext { msg: msg.into(), ..ctx_test() }
+        NotifyContext {
+            msg: msg.into(),
+            ..ctx_test()
+        }
     }
 
     // port of upstream test-smtp.js
     #[tokio::test]
     async fn delivers_message() {
         let (port, received) = smtp_server().await;
-        let res = Smtp.send(&notification(port, json!({})), &ctx_msg("Test Message")).await;
+        let res = Smtp
+            .send(&notification(port, json!({})), &ctx_msg("Test Message"))
+            .await;
         assert_eq!(res.map_err(|e| e.to_string()).as_deref(), Ok(SENT));
         let r = received.lock().map(|r| r.clone()).unwrap_or_default();
         assert_eq!(r.len(), 1);
@@ -288,8 +328,16 @@ mod tests {
 
     #[tokio::test]
     async fn rejects_invalid_additional_headers() {
-        let e = Smtp.send(&notification(1, json!({"smtpAdditionalHeaders": "{not json"})), &ctx_msg("Test Message")).await;
-        assert_eq!(e.err().map(|e| e.to_string()).as_deref(), Some("Additional Headers is not a valid JSON"));
+        let e = Smtp
+            .send(
+                &notification(1, json!({"smtpAdditionalHeaders": "{not json"})),
+                &ctx_msg("Test Message"),
+            )
+            .await;
+        assert_eq!(
+            e.err().map(|e| e.to_string()).as_deref(),
+            Some("Additional Headers is not a valid JSON")
+        );
     }
 
     #[tokio::test]
@@ -298,28 +346,54 @@ mod tests {
         let c = notification(
             port,
             json!({"smtpIgnoreSTARTTLS": false, "customSubject": "{{ status }} {{ name }} ", "customBody": "<b>{{ msg }}</b>",
-                "htmlBody": true, "smtpCC": "a@example.com, b@example.com", "smtpAdditionalHeaders": "{\"X-Kuma\": \"1\"}"}),
+                "htmlBody": true, "smtpCC": "a@example.com, b@example.com", "smtpAdditionalHeaders": "{\"X-Kuma\": \"1\", \"Content-Transfer-Encoding\": \"7bit\"}"}),
         );
-        Smtp.send(&c, &ctx_down()).await.map_err(|e| e.to_string()).ok();
+        Smtp.send(&c, &ctx_down())
+            .await
+            .map_err(|e| e.to_string())
+            .ok();
         let r = received.lock().map(|r| r.clone()).unwrap_or_default();
         assert_eq!(r.len(), 1);
-        assert!(r[0].contains("Subject: =?utf-8?") || r[0].contains("Subject: 🔴"), "{}", r[0]);
+        assert!(
+            r[0].contains("Subject: =?utf-8?") || r[0].contains("Subject: 🔴"),
+            "{}",
+            r[0]
+        );
         assert!(r[0].contains("Content-Type: text/html"), "{}", r[0]);
-        assert!(r[0].contains("Cc: a@example.com, b@example.com"), "{}", r[0]);
+        assert!(
+            r[0].contains("Cc: a@example.com, b@example.com"),
+            "{}",
+            r[0]
+        );
         assert!(r[0].contains("X-Kuma: 1"), "{}", r[0]);
-        assert!(r[0].contains("<b>[My Site] [=F0=9F=94=B4 Down] connection refused</b>") || r[0].contains("<b>[My Site]"), "{}", r[0]);
+        assert!(
+            r[0].contains("<b>[My Site] [=F0=9F=94=B4 Down] connection refused</b>")
+                || r[0].contains("<b>[My Site]"),
+            "{}",
+            r[0]
+        );
     }
 
     #[tokio::test]
     async fn default_body_has_time_and_no_template_without_testing_suffix() {
         let (port, received) = smtp_server().await;
         let c = notification(port, json!({"customSubject": "custom"}));
-        Smtp.send(&c, &ctx_up()).await.map_err(|e| e.to_string()).ok();
-        Smtp.send(&c, &ctx_msg("Certificate expires soon")).await.map_err(|e| e.to_string()).ok();
+        Smtp.send(&c, &ctx_up())
+            .await
+            .map_err(|e| e.to_string())
+            .ok();
+        Smtp.send(&c, &ctx_msg("Certificate expires soon"))
+            .await
+            .map_err(|e| e.to_string())
+            .ok();
         let r = received.lock().map(|r| r.clone()).unwrap_or_default();
         assert!(r[0].contains("Subject: custom"), "{}", r[0]);
         assert!(r[0].contains("Time (UTC): 2026-01-02 03:04:05"), "{}", r[0]);
-        assert!(r[1].contains("Subject: Certificate expires soon"), "{}", r[1]);
+        assert!(
+            r[1].contains("Subject: Certificate expires soon"),
+            "{}",
+            r[1]
+        );
     }
 
     /// Throwaway 1024-bit test key (PKCS#8), generated for this test only.
@@ -345,8 +419,11 @@ iKsHud4CVUxQea4HhIm19KAcKcHktDZSAMqSt4LzZi18o1kApTQbELraIojg542J
         use rsa::pkcs1::EncodeRsaPrivateKey;
         use rsa::pkcs8::DecodePrivateKey;
         assert!(dkim_key(TEST_KEY).is_ok());
-        let pkcs1 = rsa::RsaPrivateKey::from_pkcs8_pem(TEST_KEY)
-            .and_then(|k| Ok(k.to_pkcs1_pem(rsa::pkcs8::LineEnding::LF).map_err(|_| rsa::pkcs8::Error::KeyMalformed)?.to_string()));
+        let pkcs1 = rsa::RsaPrivateKey::from_pkcs8_pem(TEST_KEY).and_then(|k| {
+            Ok(k.to_pkcs1_pem(rsa::pkcs8::LineEnding::LF)
+                .map_err(|_| rsa::pkcs8::Error::KeyMalformed)?
+                .to_string())
+        });
         assert!(pkcs1.is_ok_and(|p| dkim_key(&p).is_ok()));
         assert!(dkim_key("garbage").is_err());
     }
@@ -354,9 +431,15 @@ iKsHud4CVUxQea4HhIm19KAcKcHktDZSAMqSt4LzZi18o1kApTQbELraIojg542J
     #[tokio::test]
     async fn dkim_signs_with_pkcs8_key() {
         let (port, received) = smtp_server().await;
-        let c = notification(port, json!({"smtpDkimDomain": "example.com", "smtpDkimKeySelector": "2017",
-            "smtpDkimPrivateKey": TEST_KEY, "smtpDkimskipFields": "message-id:date"}));
-        Smtp.send(&c, &ctx_msg("Test Message")).await.map_err(|e| e.to_string()).ok();
+        let c = notification(
+            port,
+            json!({"smtpDkimDomain": "example.com", "smtpDkimKeySelector": "2017",
+            "smtpDkimPrivateKey": TEST_KEY, "smtpDkimskipFields": "message-id:date"}),
+        );
+        Smtp.send(&c, &ctx_msg("Test Message"))
+            .await
+            .map_err(|e| e.to_string())
+            .ok();
         let r = received.lock().map(|r| r.clone()).unwrap_or_default();
         assert!(r[0].contains("DKIM-Signature:"), "{}", r[0]);
         assert!(r[0].contains("s=2017"), "{}", r[0]);

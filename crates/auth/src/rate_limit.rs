@@ -13,7 +13,9 @@ static LOGIN: LazyLock<Mutex<HashMap<String, (f64, Instant)>>> = LazyLock::new(D
 
 /// Takes one token for `key`; false when the bucket is empty.
 pub fn login_pass(key: &str) -> bool {
-    let Ok(mut map) = LOGIN.lock() else { return false };
+    let Ok(mut map) = LOGIN.lock() else {
+        return false;
+    };
     take(&mut map, key, Instant::now())
 }
 
@@ -48,7 +50,10 @@ mod tests {
         }
         assert!(!take(&mut map, "a", t0));
         assert!(take(&mut map, "b", t0), "buckets are per key");
-        assert!(take(&mut map, "a", t0 + Duration::from_secs(3)), "one token back after 3s");
+        assert!(
+            take(&mut map, "a", t0 + Duration::from_secs(3)),
+            "one token back after 3s"
+        );
         assert!(!take(&mut map, "a", t0 + Duration::from_secs(3)));
     }
 }

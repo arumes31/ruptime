@@ -13,7 +13,10 @@ const DEFAULT_URL: &str = "https://o-papi1-lb01.ooredoo.mv/bulk_sms/v2";
 const MAX_RECIPIENTS_PER_REQUEST: usize = 20;
 
 fn normalize_phone_number(n: &str) -> String {
-    let n: String = n.chars().filter(|c| !c.is_whitespace() && *c != '+').collect();
+    let n: String = n
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '+')
+        .collect();
     // A bare 7-digit local number gets the Maldives (960) country code.
     if n.len() == 7 && n.bytes().all(|b| b.is_ascii_digit()) {
         return format!("960{n}");
@@ -50,12 +53,16 @@ impl Notifier for Ooredoo {
         let url = cfg_opt(config, "ooredooServerUrl").unwrap_or_else(|| DEFAULT_URL.into());
         // Users may enter recipients separated by comma, semicolon, space or newline.
         let to = cfg_str(config, "ooredooToNumber");
-        let recipients: Vec<String> =
-            to.split(|c: char| c.is_whitespace() || c == ',' || c == ';').map(normalize_phone_number).filter(|n| !n.is_empty()).collect();
+        let recipients: Vec<String> = to
+            .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
+            .map(normalize_phone_number)
+            .filter(|n| !n.is_empty())
+            .collect();
         if recipients.is_empty() {
             anyhow::bail!("No valid recipient phone number was provided.");
         }
-        let access_key = base64::engine::general_purpose::STANDARD.encode(cfg_str(config, "ooredooAccessKey"));
+        let access_key =
+            base64::engine::general_purpose::STANDARD.encode(cfg_str(config, "ooredooAccessKey"));
         for batch in recipients.chunks(MAX_RECIPIENTS_PER_REQUEST) {
             let form = [
                 ("username", cfg_str(config, "ooredooUsername")),
@@ -66,7 +73,10 @@ impl Notifier for Ooredoo {
             let req = ctx
                 .http
                 .post(&url)
-                .header("Authorization", format!("Bearer {}", cfg_str(config, "ooredooBearerToken")))
+                .header(
+                    "Authorization",
+                    format!("Bearer {}", cfg_str(config, "ooredooBearerToken")),
+                )
                 .form(&form);
             let data = nu::json_body(nu::send(req).await?).await?;
             // HTTP 200 even on failure; "response_code" 0 means the batch was accepted.
@@ -78,7 +88,11 @@ impl Notifier for Ooredoo {
                 _ => false,
             };
             if !ok {
-                let reason = match data.get("response_message").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                let reason = match data
+                    .get("response_message")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
                     Some(m) => m.to_string(),
                     None => {
                         let code = match code {
@@ -113,29 +127,63 @@ mod tests {
     async fn batches_and_form_body() {
         let m = mock(200, r#"{"response_code":0}"#).await;
         let numbers: Vec<String> = (0..21).map(|i| format!("77{i:05}")).collect();
-        let c = cfg(json!({"ooredooServerUrl": format!("{}/bulk_sms/v2", m.url), "ooredooUsername": "u@x", "ooredooAccessKey": "key",
-            "ooredooBearerToken": "bt", "ooredooToNumber": numbers.join(", ")}));
-        assert_eq!(Ooredoo.send(&c, &down_ctx()).await.ok().as_deref(), Some("Sent Successfully."));
+        let c = cfg(
+            json!({"ooredooServerUrl": format!("{}/bulk_sms/v2", m.url), "ooredooUsername": "u@x", "ooredooAccessKey": "key",
+            "ooredooBearerToken": "bt", "ooredooToNumber": numbers.join(", ")}),
+        );
+        assert_eq!(
+            Ooredoo.send(&c, &down_ctx()).await.ok().as_deref(),
+            Some("Sent Successfully.")
+        );
         let r = m.requests();
         assert_eq!(r.len(), 2);
-        assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/bulk_sms/v2"));
+        assert_eq!(
+            (r[0].method.as_str(), r[0].path()),
+            ("POST", "/bulk_sms/v2")
+        );
         assert_eq!(r[0].header("authorization"), "Bearer bt");
-        assert_eq!(r[0].header("content-type"), "application/x-www-form-urlencoded");
+        assert_eq!(
+            r[0].header("content-type"),
+            "application/x-www-form-urlencoded"
+        );
         let f = r[0].form();
         assert_eq!(f[0], ("username".into(), "u@x".into()));
         assert_eq!(f[1], ("access_key".into(), "a2V5".into()));
-        assert_eq!(f[2], ("message".into(), "[My Site] [🔴 Down] beat msg".into()));
+        assert_eq!(
+            f[2],
+            ("message".into(), "[My Site] [🔴 Down] beat msg".into())
+        );
         assert_eq!(f[3].1.split(' ').count(), 20);
         assert_eq!(r[1].form()[3].1, "9607700020");
     }
 
     #[tokio::test]
     async fn rejected() {
-        let m = mock(200, r#"{"response_code":"3","response_message":"bad token"}"#).await;
-        let c = cfg(json!({"ooredooServerUrl": m.url, "ooredooToNumber": "7771234", "ooredooAccessKey": "k"}));
-        let e = Ooredoo.send(&c, &test_ctx()).await.err().map(|e| e.to_string());
-        assert_eq!(e.as_deref(), Some("Ooredoo rejected the message: bad token"));
-        let none = Ooredoo.send(&cfg(json!({"ooredooToNumber": " , "})), &test_ctx()).await.err().map(|e| e.to_string());
-        assert_eq!(none.as_deref(), Some("No valid recipient phone number was provided."));
+        let m = mock(
+            200,
+            r#"{"response_code":"3","response_message":"bad token"}"#,
+        )
+        .await;
+        let c = cfg(
+            json!({"ooredooServerUrl": m.url, "ooredooToNumber": "7771234", "ooredooAccessKey": "k"}),
+        );
+        let e = Ooredoo
+            .send(&c, &test_ctx())
+            .await
+            .err()
+            .map(|e| e.to_string());
+        assert_eq!(
+            e.as_deref(),
+            Some("Ooredoo rejected the message: bad token")
+        );
+        let none = Ooredoo
+            .send(&cfg(json!({"ooredooToNumber": " , "})), &test_ctx())
+            .await
+            .err()
+            .map(|e| e.to_string());
+        assert_eq!(
+            none.as_deref(),
+            Some("No valid recipient phone number was provided.")
+        );
     }
 }

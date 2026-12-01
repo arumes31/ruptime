@@ -20,41 +20,45 @@ pub fn Maintenance() -> impl IntoView {
 #[component]
 fn List() -> impl IntoView {
     let items = RwSignal::new(None::<Vec<Item>>);
-    let load = move || spawn_local(async move {
-        match api::get::<Vec<Item>>("/api/maintenance").await {
-            Ok(v) => items.set(Some(v)),
-            Err(e) => toast_error(e),
-        }
-    });
+    let load = move || {
+        spawn_local(async move {
+            match api::get::<Vec<Item>>("/api/maintenance").await {
+                Ok(v) => items.set(Some(v)),
+                Err(e) => toast_error(e),
+            }
+        })
+    };
     // Refetch on live MaintenanceChanged events.
     Effect::new(move |_| {
         app().maintenance_rev.track();
         load();
     });
-    let act = move |id: i64, what: &'static str| spawn_local(async move {
-        let res = match what {
-            "delete" => {
-                if !confirm(t("deleteMaintenanceMsg")).await {
-                    return;
+    let act = move |id: i64, what: &'static str| {
+        spawn_local(async move {
+            let res = match what {
+                "delete" => {
+                    if !confirm(t("deleteMaintenanceMsg")).await {
+                        return;
+                    }
+                    api::delete(&format!("/api/maintenance/{id}")).await
                 }
-                api::delete(&format!("/api/maintenance/{id}")).await
-            }
-            "pause" => {
-                if !confirm(t("pauseMaintenanceMsg")).await {
-                    return;
+                "pause" => {
+                    if !confirm(t("pauseMaintenanceMsg")).await {
+                        return;
+                    }
+                    api::post::<_, ()>(&format!("/api/maintenance/{id}/pause"), &()).await
                 }
-                api::post::<_, ()>(&format!("/api/maintenance/{id}/pause"), &()).await
-            }
-            _ => api::post::<_, ()>(&format!("/api/maintenance/{id}/resume"), &()).await,
-        };
-        let msg = match what {
-            "delete" => t("successDeleted"),
-            "pause" => t("successPaused"),
-            _ => t("successResumed"),
-        };
-        let _ = toast_result(res, &msg);
-        load();
-    });
+                _ => api::post::<_, ()>(&format!("/api/maintenance/{id}/resume"), &()).await,
+            };
+            let msg = match what {
+                "delete" => t("successDeleted"),
+                "pause" => t("successPaused"),
+                _ => t("successResumed"),
+            };
+            let _ = toast_result(res, &msg);
+            load();
+        })
+    };
     view! {
         <div>
             <h1 class="mb-3">{move || t("Maintenance")}</h1>

@@ -1,13 +1,13 @@
 //! List + add/edit dialog over one REST collection (docker hosts, remote browsers, proxies). OWNER: web-admin agent.
-use crate::components::confirm::{confirm};
-use crate::components::toast::{toast_error, toast_success, toast_result};
-use crate::components::modal::{Modal};
 use crate::api;
+use crate::components::confirm::confirm;
+use crate::components::modal::Modal;
+use crate::components::toast::{toast_error, toast_result, toast_success};
 use crate::i18n::t;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use serde::de::DeserializeOwned;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 pub trait CrudItem: Clone + Default + Serialize + DeserializeOwned + Send + Sync + 'static {
@@ -34,12 +34,14 @@ pub fn CrudList<T: CrudItem>(
     form: fn(RwSignal<T>) -> AnyView,
 ) -> impl IntoView {
     let list = RwSignal::new(Vec::<T>::new());
-    let load = move || spawn_local(async move {
-        match api::get::<Vec<T>>(endpoint).await {
-            Ok(l) => list.set(l),
-            Err(e) => toast_error(e),
-        }
-    });
+    let load = move || {
+        spawn_local(async move {
+            match api::get::<Vec<T>>(endpoint).await {
+                Ok(l) => list.set(l),
+                Err(e) => toast_error(e),
+            }
+        })
+    };
     load();
     let open = RwSignal::new(false);
     let edit = RwSignal::new(T::default());

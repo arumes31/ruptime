@@ -40,7 +40,10 @@ impl Notifier for Waha {
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
-        let url = format!("{}/api/sendText", trim_slashes(&cfg_str(config, "wahaApiUrl")));
+        let url = format!(
+            "{}/api/sendText",
+            trim_slashes(&cfg_str(config, "wahaApiUrl"))
+        );
         let data = json!({
             "session": config.get("wahaSession"),
             "chatId": config.get("wahaChatId"),
@@ -71,12 +74,17 @@ mod tests {
     #[tokio::test]
     async fn sends_text() {
         let m = mock(201, "{}").await;
-        let c = cfg(json!({"wahaApiUrl": format!("{}/", m.url), "wahaApiKey": "k", "wahaSession": "default", "wahaChatId": "1@c.us"}));
+        let c = cfg(
+            json!({"wahaApiUrl": format!("{}/", m.url), "wahaApiKey": "k", "wahaSession": "default", "wahaChatId": "1@c.us"}),
+        );
         assert_eq!(Waha.send(&c, &ctx_up()).await.ok().as_deref(), Some(SENT));
         let r = m.one();
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/api/sendText"));
         assert_eq!(r.header("x-api-key"), "k");
         assert_eq!(r.header("accept"), "application/json");
-        assert_eq!(r.json(), json!({"session": "default", "chatId": "1@c.us", "text": "[My Site] [✅ Up] 200 - OK"}));
+        assert_eq!(
+            r.json(),
+            json!({"session": "default", "chatId": "1@c.us", "text": "[My Site] [✅ Up] 200 - OK"})
+        );
     }
 }

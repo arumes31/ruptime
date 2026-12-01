@@ -105,6 +105,28 @@ impl From<axum::extract::rejection::JsonRejection> for Error {
     }
 }
 
+/// Path parameters; a malformed value is a 400 `ApiError`.
+#[derive(axum::extract::FromRequestParts)]
+#[from_request(via(axum::extract::Path), rejection(Error))]
+pub(crate) struct Path<T>(pub T);
+
+impl From<axum::extract::rejection::PathRejection> for Error {
+    fn from(r: axum::extract::rejection::PathRejection) -> Self {
+        bad(r.body_text())
+    }
+}
+
+/// Query string; a malformed value is a 400 `ApiError`.
+#[derive(axum::extract::FromRequestParts)]
+#[from_request(via(axum::extract::Query), rejection(Error))]
+pub(crate) struct Query<T>(pub T);
+
+impl From<axum::extract::rejection::QueryRejection> for Error {
+    fn from(r: axum::extract::rejection::QueryRejection) -> Self {
+        bad(r.body_text())
+    }
+}
+
 /// `{msg}` response body (notification / docker / remote browser tests).
 #[derive(serde::Serialize)]
 pub(crate) struct Msg {

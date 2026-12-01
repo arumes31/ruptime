@@ -74,13 +74,20 @@ struct Ctx {
 impl Ctx {
     fn get(&self, path: &[usize], i: usize, field: &str) -> String {
         self.value.with_untracked(|v| {
-            node_at(v, path, i).and_then(|n| n.get(field)).and_then(Value::as_str).unwrap_or_default().to_string()
+            node_at(v, path, i)
+                .and_then(|n| n.get(field))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
         })
     }
 
     fn set(&self, path: Vec<usize>, i: usize, field: &'static str, val: String) {
         self.value.update(|v| {
-            if let Some(n) = list_at(v, &path).and_then(|l| l.get_mut(i)).and_then(Value::as_object_mut) {
+            if let Some(n) = list_at(v, &path)
+                .and_then(|l| l.get_mut(i))
+                .and_then(Value::as_object_mut)
+            {
                 n.insert(field.into(), Value::String(val));
             }
         });
@@ -116,7 +123,11 @@ fn render_list(ctx: Ctx, path: Vec<usize>) -> AnyView {
             }
         }
         cur.as_array()
-            .map(|a| a.iter().map(|n| n.get("type").and_then(Value::as_str) == Some("group")).collect())
+            .map(|a| {
+                a.iter()
+                    .map(|n| n.get("type").and_then(Value::as_str) == Some("group"))
+                    .collect()
+            })
             .unwrap_or_default()
     });
     let len = nodes.len();
@@ -197,7 +208,10 @@ fn render_list(ctx: Ctx, path: Vec<usize>) -> AnyView {
 }
 
 #[component]
-pub fn ConditionsEditor(value: RwSignal<Value>, #[prop(into)] variables: Signal<Vec<ConditionVariable>>) -> impl IntoView {
+pub fn ConditionsEditor(
+    value: RwSignal<Value>,
+    #[prop(into)] variables: Signal<Vec<ConditionVariable>>,
+) -> impl IntoView {
     let vars = StoredValue::new(variables.get_untracked());
     Effect::new(move |_| vars.set_value(variables.get()));
     let ctx = Ctx { value, vars };
@@ -227,11 +241,17 @@ mod tests {
 
     #[test]
     fn shape_and_paths() {
-        let mut v = json!([{"type":"expression"}, {"type":"group","children":[{"type":"expression"}]}]);
+        let mut v =
+            json!([{"type":"expression"}, {"type":"group","children":[{"type":"expression"}]}]);
         assert_eq!(shape(&v), "[e,g[e]]");
-        list_at(&mut v, &[1]).map(|l| l.push(json!({"type":"expression","value":"x"})));
+        if let Some(l) = list_at(&mut v, &[1]) {
+            l.push(json!({"type":"expression","value":"x"}));
+        }
         assert_eq!(shape(&v), "[e,g[e,e]]");
-        assert_eq!(node_at(&v, &[1], 1).and_then(|n| n.get("value")), Some(&json!("x")));
+        assert_eq!(
+            node_at(&v, &[1], 1).and_then(|n| n.get("value")),
+            Some(&json!("x"))
+        );
         assert_eq!(operator_caption("num_equals"), "equals");
     }
 }

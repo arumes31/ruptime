@@ -3,7 +3,7 @@ use kuma_plugin::async_trait::async_trait;
 use kuma_plugin::kuma_core::{Field, JsonMap};
 use kuma_plugin::notify_util::{self as nu, cfg_str};
 use kuma_plugin::{Notifier, NotifyContext};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub struct Gotify;
 
@@ -19,19 +19,29 @@ impl Notifier for Gotify {
         vec![
             Field::password("gotifyapplicationToken", "Application Token").required(),
             Field::text("gotifyserverurl", "Server URL").required(),
-            Field::number("gotifyPriority", "Priority").required().default_value(8),
+            Field::number("gotifyPriority", "Priority")
+                .required()
+                .default_value(8),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
         let server = cfg_str(config, "gotifyserverurl");
         let server = server.strip_suffix('/').unwrap_or(&server);
-        let url = format!("{server}/message?token={}", cfg_str(config, "gotifyapplicationToken"));
+        let url = format!(
+            "{server}/message?token={}",
+            cfg_str(config, "gotifyapplicationToken")
+        );
         // `notification.gotifyPriority || 8`
         let priority = match config.get("gotifyPriority") {
             Some(v) if nu::cfg_bool(config, "gotifyPriority") => v.clone(),
             _ => Value::from(8),
         };
-        nu::post_json(&ctx.http, &url, &json!({"message": ctx.msg, "priority": priority, "title": "Uptime-Kuma"})).await?;
+        nu::post_json(
+            &ctx.http,
+            &url,
+            &json!({"message": ctx.msg, "priority": priority, "title": "Uptime-Kuma"}),
+        )
+        .await?;
         Ok(nu::SENT.into())
     }
 }
@@ -44,13 +54,24 @@ mod tests {
     #[tokio::test]
     async fn sends_message() {
         let m = mock(200, "{}").await;
-        let c = cfg(json!({"gotifyserverurl": format!("{}/", m.url), "gotifyapplicationToken": "tok", "gotifyPriority": 3}));
+        let c = cfg(
+            json!({"gotifyserverurl": format!("{}/", m.url), "gotifyapplicationToken": "tok", "gotifyPriority": 3}),
+        );
         for ctx in [test_ctx(), down_ctx()] {
-            assert_eq!(Gotify.send(&c, &ctx).await.ok().as_deref(), Some("Sent Successfully."));
+            assert_eq!(
+                Gotify.send(&c, &ctx).await.ok().as_deref(),
+                Some("Sent Successfully.")
+            );
         }
         let r = m.requests();
-        assert_eq!((r[0].method.as_str(), r[0].uri.as_str()), ("POST", "/message?token=tok"));
-        assert_eq!(r[0].json(), json!({"message": "Test message", "priority": 3, "title": "Uptime-Kuma"}));
+        assert_eq!(
+            (r[0].method.as_str(), r[0].uri.as_str()),
+            ("POST", "/message?token=tok")
+        );
+        assert_eq!(
+            r[0].json(),
+            json!({"message": "Test message", "priority": 3, "title": "Uptime-Kuma"})
+        );
         assert_eq!(r[1].json()["message"], "[My Site] [🔴 Down] beat msg");
     }
 

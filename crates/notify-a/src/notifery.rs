@@ -31,7 +31,10 @@ impl Notifier for Notifery {
 
 async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
     let mut message = ctx.msg.clone();
-    if let (Some(base_url), Some(m)) = (ctx.base_url.as_deref().filter(|b| !b.is_empty()), &ctx.monitor) {
+    if let (Some(base_url), Some(m)) = (
+        ctx.base_url.as_deref().filter(|b| !b.is_empty()),
+        &ctx.monitor,
+    ) {
         message += &format!("\n\nMonitor: {base_url}/dashboard/{}", m.id);
     }
     let mut data = json!({
@@ -47,7 +50,11 @@ async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::R
             data["duration"] = ping.into();
         }
     }
-    let req = ctx.http.post(format!("{base}/event")).header("x-api-key", cfg_str(config, "notiferyApiKey")).json(&data);
+    let req = ctx
+        .http
+        .post(format!("{base}/event"))
+        .header("x-api-key", cfg_str(config, "notiferyApiKey"))
+        .json(&data);
     nu::send(req).await?;
     Ok(nu::SENT.into())
 }
@@ -61,13 +68,22 @@ mod tests {
     async fn test_and_down() {
         let m = mock(200, "{}").await;
         let c = cfg(json!({"notiferyApiKey": "key", "notiferyGroup": "ops"}));
-        assert_eq!(send_to(&m.url, &c, &test_ctx()).await.ok().as_deref(), Some("Sent Successfully."));
-        let ctx = NotifyContext { base_url: Some("https://kuma.test".into()), ..down_ctx() };
+        assert_eq!(
+            send_to(&m.url, &c, &test_ctx()).await.ok().as_deref(),
+            Some("Sent Successfully.")
+        );
+        let ctx = NotifyContext {
+            base_url: Some("https://kuma.test".into()),
+            ..down_ctx()
+        };
         send_to(&m.url, &c, &ctx).await.ok();
         let r = m.requests();
         assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/event"));
         assert_eq!(r[0].header("x-api-key"), "key");
-        assert_eq!(r[0].json(), json!({"title": "Uptime Kuma Alert", "message": "Test message", "group": "ops"}));
+        assert_eq!(
+            r[0].json(),
+            json!({"title": "Uptime Kuma Alert", "message": "Test message", "group": "ops"})
+        );
         assert_eq!(
             r[1].json(),
             json!({"title": "Uptime Kuma Alert", "message": "[My Site] [🔴 Down] beat msg\n\nMonitor: https://kuma.test/dashboard/1",

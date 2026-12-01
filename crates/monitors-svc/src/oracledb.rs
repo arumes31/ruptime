@@ -52,7 +52,11 @@ impl MonitorType for Oracledb {
         use crate::util::{cfg_str, elapsed_ms, has_conditions, query_or, result_vars};
         let m = &ctx.monitor;
         let single = has_conditions(m);
-        let (conn, user, pass) = (cfg_str(m, "databaseConnectionString"), cfg_str(m, "basic_auth_user"), cfg_str(m, "basic_auth_pass"));
+        let (conn, user, pass) = (
+            cfg_str(m, "databaseConnectionString"),
+            cfg_str(m, "basic_auth_user"),
+            cfg_str(m, "basic_auth_pass"),
+        );
         let query = query_or(m, "SELECT 1 FROM DUAL").to_string();
         let start = std::time::Instant::now();
         let out = tokio::task::spawn_blocking(move || run(&conn, &user, &pass, &query, single))
@@ -61,7 +65,10 @@ impl MonitorType for Oracledb {
         let ping = Some(elapsed_ms(start));
         if single {
             // The engine evaluates `conditions` against `vars`.
-            return Ok(CheckResult { vars: result_vars(out), ..CheckResult::up("Query did meet specified conditions", ping) });
+            return Ok(CheckResult {
+                vars: result_vars(out),
+                ..CheckResult::up("Query did meet specified conditions", ping)
+            });
         }
         Ok(CheckResult::up(out, ping))
     }

@@ -47,7 +47,10 @@ impl Notifier for Onesender {
         let req = ctx
             .http
             .post(cfg_str(config, "onesenderURL"))
-            .header("Authorization", format!("Bearer {}", cfg_str(config, "onesenderToken")))
+            .header(
+                "Authorization",
+                format!("Bearer {}", cfg_str(config, "onesenderToken")),
+            )
             .json(&data);
         nu::send(req).await?;
         Ok(nu::SENT.into())
@@ -62,14 +65,22 @@ mod tests {
     #[tokio::test]
     async fn private_and_group() {
         let m = mock(200, "{}").await;
-        let c = cfg(json!({"onesenderURL": format!("{}/api/v1/messages", m.url), "onesenderToken": "t",
-            "onesenderTypeReceiver": "private", "onesenderReceiver": "628123"}));
-        assert_eq!(Onesender.send(&c, &test_ctx()).await.ok().as_deref(), Some("Sent Successfully."));
+        let c = cfg(
+            json!({"onesenderURL": format!("{}/api/v1/messages", m.url), "onesenderToken": "t",
+            "onesenderTypeReceiver": "private", "onesenderReceiver": "628123"}),
+        );
+        assert_eq!(
+            Onesender.send(&c, &test_ctx()).await.ok().as_deref(),
+            Some("Sent Successfully.")
+        );
         let mut g = c.clone();
         g.insert("onesenderTypeReceiver".into(), "group".into());
         Onesender.send(&g, &down_ctx()).await.ok();
         let r = m.requests();
-        assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/api/v1/messages"));
+        assert_eq!(
+            (r[0].method.as_str(), r[0].path()),
+            ("POST", "/api/v1/messages")
+        );
         assert_eq!(r[0].header("authorization"), "Bearer t");
         assert_eq!(
             r[0].json(),
@@ -77,7 +88,10 @@ mod tests {
                 "recipient_type": "individual", "text": {"body": "Test message"}})
         );
         let b = r[1].json();
-        assert_eq!((b["to"].as_str(), b["recipient_type"].as_str()), (Some("628123@g.us"), Some("group")));
+        assert_eq!(
+            (b["to"].as_str(), b["recipient_type"].as_str()),
+            (Some("628123@g.us"), Some("group"))
+        );
         assert_eq!(b["heartbeat"]["status"], 0);
         assert_eq!(b["monitor"]["name"], "My Site");
     }

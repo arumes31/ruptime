@@ -35,10 +35,6 @@ pub fn http_fields() -> Vec<Field> {
         common::ip_family_field(),
     ];
     f.extend(common::auth_fields(common::HTTP_AUTH_METHODS));
-    f.extend([
-        Field::text("authDomain", "Domain").help("authMethod: ntlm"),
-        Field::text("authWorkstation", "Workstation").help("authMethod: ntlm"),
-    ]);
     f
 }
 
@@ -117,8 +113,9 @@ pub async fn request(ctx: &CheckContext) -> anyhow::Result<HttpResponse> {
     let m = &ctx.monitor;
     let cfg = &m.config;
     if cfg_str(cfg, "authMethod") == Some("ntlm") {
-        // shortcut: no pure-Rust NTLM handshake for reqwest; add one if users need NTLM.
-        anyhow::bail!("NTLM authentication is not supported");
+        // shortcut: no pure-Rust NTLM for reqwest, so the form no longer offers it; imported
+        // monitors that still use it get this message (switch them to another auth method).
+        anyhow::bail!("NTLM authentication is not supported; choose another authentication method");
     }
     let url_str = m
         .url
@@ -288,6 +285,9 @@ pub(crate) mod tests {
             docker_host: None,
             remote_browser: None,
             children: vec![],
+            child_names: vec![],
+            settings: Default::default(),
+            state: None,
             last_heartbeat: None,
             now: chrono::Utc::now(),
         }

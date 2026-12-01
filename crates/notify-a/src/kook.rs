@@ -14,7 +14,10 @@ async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::R
     let req = ctx
         .http
         .post(format!("{base}/api/v3/message/create"))
-        .header("Authorization", format!("Bot {}", cfg_str(config, "kookBotToken")))
+        .header(
+            "Authorization",
+            format!("Bot {}", cfg_str(config, "kookBotToken")),
+        )
         .json(&data);
     nu::send(req).await?;
     Ok(nu::SENT.into())
@@ -29,7 +32,10 @@ impl Notifier for Kook {
         "Kook"
     }
     fn fields(&self) -> Vec<Field> {
-        vec![Field::password("kookBotToken", "Bot Token").required(), Field::text("kookGuildID", "Guild ID").required()]
+        vec![
+            Field::password("kookBotToken", "Bot Token").required(),
+            Field::text("kookGuildID", "Guild ID").required(),
+        ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
         send_to(BASE, config, ctx).await
@@ -46,12 +52,21 @@ mod tests {
         let m = mock(200, "{}").await;
         let c = cfg(json!({"kookBotToken": "bt", "kookGuildID": "g1"}));
         for ctx in [test_ctx(), down_ctx()] {
-            assert_eq!(send_to(&m.url, &c, &ctx).await.ok().as_deref(), Some("Sent Successfully."));
+            assert_eq!(
+                send_to(&m.url, &c, &ctx).await.ok().as_deref(),
+                Some("Sent Successfully.")
+            );
         }
         let r = m.requests();
-        assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/api/v3/message/create"));
+        assert_eq!(
+            (r[0].method.as_str(), r[0].path()),
+            ("POST", "/api/v3/message/create")
+        );
         assert_eq!(r[0].header("authorization"), "Bot bt");
-        assert_eq!(r[0].json(), json!({"target_id": "g1", "content": "Test message"}));
+        assert_eq!(
+            r[0].json(),
+            json!({"target_id": "g1", "content": "Test message"})
+        );
         assert_eq!(r[1].json()["content"], "[My Site] [🔴 Down] beat msg");
     }
 }

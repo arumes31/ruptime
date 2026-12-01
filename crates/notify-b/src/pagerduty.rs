@@ -23,29 +23,56 @@ impl Notifier for Pagerduty {
             Field::select(
                 "pagerdutyPriority",
                 "Priority",
-                &[("info", "info"), ("warning", "warning"), ("error", "error"), ("critical", "critical")],
+                &[
+                    ("info", "info"),
+                    ("warning", "warning"),
+                    ("error", "error"),
+                    ("critical", "critical"),
+                ],
             )
             .default_value("warning"),
             Field::select(
                 "pagerdutyAutoResolve",
                 "Auto resolve or acknowledged",
-                &[("0", "do nothing"), ("acknowledge", "auto acknowledged"), ("resolve", "auto resolve")],
+                &[
+                    ("0", "do nothing"),
+                    ("acknowledge", "auto acknowledged"),
+                    ("resolve", "auto resolve"),
+                ],
             )
             .default_value("0"),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
-        let hb_msg = ctx.heartbeat.as_ref().map(|h| if h.msg.is_empty() { "N/A".to_string() } else { h.msg.clone() });
+        let hb_msg = ctx.heartbeat.as_ref().map(|h| {
+            if h.msg.is_empty() {
+                "N/A".to_string()
+            } else {
+                h.msg.clone()
+            }
+        });
         let (title, body, action) = match status(ctx) {
             None => ("Uptime Kuma Alert", ctx.msg.clone(), "trigger"),
-            Some(Status::Up) => ("Uptime Kuma Monitor ✅ Up", hb_msg.unwrap_or_default(), "resolve"),
-            Some(Status::Down) => ("Uptime Kuma Monitor 🔴 Down", hb_msg.unwrap_or_default(), "trigger"),
+            Some(Status::Up) => (
+                "Uptime Kuma Monitor ✅ Up",
+                hb_msg.unwrap_or_default(),
+                "resolve",
+            ),
+            Some(Status::Down) => (
+                "Uptime Kuma Monitor 🔴 Down",
+                hb_msg.unwrap_or_default(),
+                "trigger",
+            ),
             // upstream returns undefined for other statuses
             Some(_) => return Ok(String::new()),
         };
         // test sends use a fake monitor {type: "ping", url: "Uptime Kuma Test Button"}
         let (source, name, dedup) = match &ctx.monitor {
-            None => ("Uptime Kuma Test Button".to_string(), None, "Uptime Kuma/test".to_string()),
+            None => (
+                "Uptime Kuma Test Button".to_string(),
+                None,
+                "Uptime Kuma/test".to_string(),
+            ),
             Some(m) => {
                 let host = m.hostname.clone();
                 let source = if m.kind == "port" {
@@ -57,8 +84,16 @@ impl Notifier for Pagerduty {
                 } else {
                     host.unwrap_or_else(|| m.url.clone().unwrap_or_default())
                 };
-                let dedup = if m.id != 0 { format!("Uptime Kuma/{}", m.id) } else { "Uptime Kuma/test".into() };
-                (source, Some(m.name.clone()).filter(|n| !n.is_empty()), dedup)
+                let dedup = if m.id != 0 {
+                    format!("Uptime Kuma/{}", m.id)
+                } else {
+                    "Uptime Kuma/test".into()
+                };
+                (
+                    source,
+                    Some(m.name.clone()).filter(|n| !n.is_empty()),
+                    dedup,
+                )
             }
         };
         let event_action = if action == "resolve" {
@@ -86,8 +121,16 @@ impl Notifier for Pagerduty {
             o.insert("event_action".into(), a);
         }
         // upstream sets `client`/`client_url` on the axios options, not the body, so they are never sent
-        let resp = post_json(&ctx.http, &cfg_str(config, "pagerdutyIntegrationUrl"), &data).await?;
-        Ok(format!("PagerDuty notification succeed: {}", resp.status().canonical_reason().unwrap_or_default()))
+        let resp = post_json(
+            &ctx.http,
+            &cfg_str(config, "pagerdutyIntegrationUrl"),
+            &data,
+        )
+        .await?;
+        Ok(format!(
+            "PagerDuty notification succeed: {}",
+            resp.status().canonical_reason().unwrap_or_default()
+        ))
     }
 }
 
@@ -97,15 +140,20 @@ mod tests {
     use crate::testutil::*;
 
     fn conf(url: &str, resolve: &str) -> JsonMap {
-        cfg(json!({"pagerdutyIntegrationKey": "rk", "pagerdutyIntegrationUrl": format!("{url}/v2/enqueue"),
-            "pagerdutyAutoResolve": resolve}))
+        cfg(
+            json!({"pagerdutyIntegrationKey": "rk", "pagerdutyIntegrationUrl": format!("{url}/v2/enqueue"),
+            "pagerdutyAutoResolve": resolve}),
+        )
     }
 
     #[tokio::test]
     async fn test_message() {
         let m = mock(202, r#"{"status":"success"}"#).await;
         let out = Pagerduty.send(&conf(&m.url, "0"), &ctx_test()).await.ok();
-        assert_eq!(out.as_deref(), Some("PagerDuty notification succeed: Accepted"));
+        assert_eq!(
+            out.as_deref(),
+            Some("PagerDuty notification succeed: Accepted")
+        );
         let r = m.one();
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/v2/enqueue"));
         assert_eq!(
@@ -123,7 +171,10 @@ mod tests {
         Pagerduty.send(&c, &ctx_down()).await.ok();
         Pagerduty.send(&c, &ctx_up()).await.ok();
         let r = m.reqs();
-        assert_eq!(r[0].json()["payload"]["summary"], "[Uptime Kuma Monitor 🔴 Down] [My Site] connection refused");
+        assert_eq!(
+            r[0].json()["payload"]["summary"],
+            "[Uptime Kuma Monitor 🔴 Down] [My Site] connection refused"
+        );
         assert_eq!(r[0].json()["payload"]["source"], "https://example.com");
         assert_eq!(r[0].json()["dedup_key"], "Uptime Kuma/7");
         assert_eq!(r[1].json()["event_action"], "resolve");

@@ -28,7 +28,11 @@ impl Notifier for Wxpusher {
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
         let spts = cfg_str(config, "wxpusherSPT");
-        let spts: Vec<&str> = spts.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+        let spts: Vec<&str> = spts
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
         if spts.is_empty() {
             anyhow::bail!("No WxPusher SPT is configured");
         }
@@ -36,7 +40,8 @@ impl Notifier for Wxpusher {
         let url = api("https://wxpusher.zjiecode.com/api/send/message/simple-push");
         // batches, so more than 10 SPTs are all delivered
         for chunk in spts.chunks(SPT_PER_REQUEST) {
-            let body = json!({"content": ctx.msg, "summary": summary, "contentType": 1, "sptList": chunk});
+            let body =
+                json!({"content": ctx.msg, "summary": summary, "contentType": 1, "sptList": chunk});
             let data = json_body(post_json(&ctx.http, &url, &body).await?).await?;
             if data.get("code") != Some(&json!(1000)) {
                 anyhow::bail!(js_string(data.get("msg")));
@@ -56,10 +61,16 @@ mod tests {
         let m = mock(200, r#"{"code":1000}"#).await;
         let list: Vec<String> = (0..12).map(|i| format!("SPT_{i}")).collect();
         let c = cfg(json!({"wxpusherSPT": list.join(" , ")}));
-        assert_eq!(Wxpusher.send(&c, &ctx_up()).await.ok().as_deref(), Some(SENT));
+        assert_eq!(
+            Wxpusher.send(&c, &ctx_up()).await.ok().as_deref(),
+            Some(SENT)
+        );
         let r = m.reqs();
         assert_eq!(r.len(), 2);
-        assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/api/send/message/simple-push"));
+        assert_eq!(
+            (r[0].method.as_str(), r[0].path()),
+            ("POST", "/api/send/message/simple-push")
+        );
         let j = r[0].json();
         assert_eq!(j["summary"], "UptimeKuma Monitor Up My Site");
         assert_eq!(j["contentType"], 1);
@@ -69,10 +80,18 @@ mod tests {
 
     #[tokio::test]
     async fn errors() {
-        let e = Wxpusher.send(&cfg(json!({"wxpusherSPT": " , "})), &ctx_test()).await.err().map(|e| e.to_string());
+        let e = Wxpusher
+            .send(&cfg(json!({"wxpusherSPT": " , "})), &ctx_test())
+            .await
+            .err()
+            .map(|e| e.to_string());
         assert_eq!(e.as_deref(), Some("No WxPusher SPT is configured"));
         let m = mock(200, r#"{"code":1001,"msg":"invalid spt"}"#).await;
-        let e = Wxpusher.send(&cfg(json!({"wxpusherSPT": "SPT_x"})), &ctx_test()).await.err().map(|e| e.to_string());
+        let e = Wxpusher
+            .send(&cfg(json!({"wxpusherSPT": "SPT_x"})), &ctx_test())
+            .await
+            .err()
+            .map(|e| e.to_string());
         assert_eq!(e.as_deref(), Some("invalid spt"));
         assert_eq!(m.one().json()["summary"], "UptimeKuma Message");
     }

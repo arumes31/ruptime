@@ -3,7 +3,7 @@ use kuma_plugin::async_trait::async_trait;
 use kuma_plugin::kuma_core::{Field, JsonMap};
 use kuma_plugin::notify_util::{self as nu, cfg_str};
 use kuma_plugin::{Notifier, NotifyContext};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub struct Alerta;
 
@@ -20,8 +20,12 @@ impl Notifier for Alerta {
             Field::text("alertaApiEndpoint", "API Endpoint").required(),
             Field::text("alertaEnvironment", "Environment").required(),
             Field::text("alertaApiKey", "API Key").required(),
-            Field::text("alertaAlertState", "Alert State").required().placeholder("critical"),
-            Field::text("alertaRecoverState", "Recover State").required().placeholder("cleared"),
+            Field::text("alertaAlertState", "Alert State")
+                .required()
+                .placeholder("critical"),
+            Field::text("alertaRecoverState", "Recover State")
+                .required()
+                .placeholder("cleared"),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
@@ -44,7 +48,9 @@ impl Notifier for Alerta {
                 "group": format!("uptimekuma-{}", m.kind),
                 "resource": m.name,
             }),
-            None => json!({"event": "msg", "text": ctx.msg, "group": "uptimekuma-msg", "resource": "Message"}),
+            None => {
+                json!({"event": "msg", "text": ctx.msg, "group": "uptimekuma-msg", "resource": "Message"})
+            }
         };
         // Object.assign(target, data): `data` keys win, as upstream
         if let (Value::Object(b), Value::Object(d)) = (&mut body, data) {
@@ -57,15 +63,24 @@ impl Notifier for Alerta {
                 } else {
                     return Ok(nu::SENT.into());
                 };
-                b.insert("severity".into(), config.get(state_key).cloned().unwrap_or(Value::Null));
-                b.insert("text".into(), format!("Service {} is {word}.", m.kind).into());
+                b.insert(
+                    "severity".into(),
+                    config.get(state_key).cloned().unwrap_or(Value::Null),
+                );
+                b.insert(
+                    "text".into(),
+                    format!("Service {} is {word}.", m.kind).into(),
+                );
             }
         }
         let req = ctx
             .http
             .post(cfg_str(config, "alertaApiEndpoint"))
             .header("Content-Type", "application/json;charset=UTF-8")
-            .header("Authorization", format!("Key {}", cfg_str(config, "alertaApiKey")))
+            .header(
+                "Authorization",
+                format!("Key {}", cfg_str(config, "alertaApiKey")),
+            )
             .body(body.to_string());
         nu::send(req).await?;
         Ok(nu::SENT.into())
@@ -78,8 +93,10 @@ mod tests {
     use crate::test_util::*;
 
     fn config(url: &str) -> JsonMap {
-        cfg(json!({"alertaApiEndpoint": format!("{url}/api/alert"), "alertaEnvironment": "Production",
-            "alertaApiKey": "k", "alertaAlertState": "critical", "alertaRecoverState": "cleared"}))
+        cfg(
+            json!({"alertaApiEndpoint": format!("{url}/api/alert"), "alertaEnvironment": "Production",
+            "alertaApiKey": "k", "alertaAlertState": "critical", "alertaRecoverState": "cleared"}),
+        )
     }
 
     #[tokio::test]
@@ -92,7 +109,14 @@ mod tests {
         assert_eq!(req.header("authorization"), "Key k");
         assert_eq!(req.header("content-type"), "application/json;charset=UTF-8");
         let b = req.json();
-        assert_eq!((b["event"].as_str(), b["text"].as_str(), b["resource"].as_str()), (Some("msg"), Some("Test message"), Some("Message")));
+        assert_eq!(
+            (
+                b["event"].as_str(),
+                b["text"].as_str(),
+                b["resource"].as_str()
+            ),
+            (Some("msg"), Some("Test message"), Some("Message"))
+        );
         assert_eq!(b["environment"], "Production");
         assert_eq!(b["correlate"], json!([]));
     }
@@ -115,10 +139,16 @@ mod tests {
     #[tokio::test]
     async fn http_error_is_reported() {
         let m = mock(500, r#"{"status":"error"}"#).await;
-        let e = Alerta.send(&config(&m.url), &test_ctx()).await.err().map(|e| e.to_string());
+        let e = Alerta
+            .send(&config(&m.url), &test_ctx())
+            .await
+            .err()
+            .map(|e| e.to_string());
         assert_eq!(
             e.as_deref(),
-            Some(r#"Request failed with status code 500 (code=ERR_BAD_RESPONSE) (HTTP 500 Internal Server Error) {"status":"error"}"#)
+            Some(
+                r#"Request failed with status code 500 (code=ERR_BAD_RESPONSE) (HTTP 500 Internal Server Error) {"status":"error"}"#
+            )
         );
     }
 }

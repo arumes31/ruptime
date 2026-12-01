@@ -10,14 +10,23 @@ pub struct P46elks;
 const BASE: &str = "https://api.46elks.com";
 
 async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
-    let auth = base64::engine::general_purpose::STANDARD
-        .encode(format!("{}:{}", cfg_str(config, "elksUsername"), cfg_str(config, "elksAuthToken")));
+    let auth = base64::engine::general_purpose::STANDARD.encode(format!(
+        "{}:{}",
+        cfg_str(config, "elksUsername"),
+        cfg_str(config, "elksAuthToken")
+    ));
     let form = [
         ("from", cfg_str(config, "elksFromNumber")),
         ("to", cfg_str(config, "elksToNumber")),
         ("message", ctx.msg.clone()),
     ];
-    nu::send(ctx.http.post(format!("{base}/a1/sms")).header("Authorization", format!("Basic {auth}")).form(&form)).await?;
+    nu::send(
+        ctx.http
+            .post(format!("{base}/a1/sms"))
+            .header("Authorization", format!("Basic {auth}"))
+            .form(&form),
+    )
+    .await?;
     Ok(nu::SENT.into())
 }
 
@@ -51,15 +60,29 @@ mod tests {
     #[tokio::test]
     async fn sends_form() {
         let m = mock(200, "{}").await;
-        let c = cfg(json!({"elksUsername": "u", "elksAuthToken": "p", "elksFromNumber": "Kuma", "elksToNumber": "+46700"}));
+        let c = cfg(
+            json!({"elksUsername": "u", "elksAuthToken": "p", "elksFromNumber": "Kuma", "elksToNumber": "+46700"}),
+        );
         for ctx in [test_ctx(), down_ctx()] {
-            assert_eq!(send_to(&m.url, &c, &ctx).await.ok().as_deref(), Some("Sent Successfully."));
+            assert_eq!(
+                send_to(&m.url, &c, &ctx).await.ok().as_deref(),
+                Some("Sent Successfully.")
+            );
         }
         let r = m.requests();
         assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/a1/sms"));
         assert_eq!(r[0].header("authorization"), "Basic dTpw");
-        assert_eq!(r[0].header("content-type"), "application/x-www-form-urlencoded");
-        let f = |s: &str| vec![("from".into(), "Kuma".into()), ("to".into(), "+46700".into()), ("message".into(), s.to_string())];
+        assert_eq!(
+            r[0].header("content-type"),
+            "application/x-www-form-urlencoded"
+        );
+        let f = |s: &str| {
+            vec![
+                ("from".into(), "Kuma".into()),
+                ("to".into(), "+46700".into()),
+                ("message".into(), s.to_string()),
+            ]
+        };
         assert_eq!(r[0].form(), f("Test message"));
         assert_eq!(r[1].form(), f("[My Site] [🔴 Down] beat msg"));
     }

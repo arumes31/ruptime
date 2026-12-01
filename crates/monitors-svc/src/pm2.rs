@@ -21,14 +21,30 @@ struct Process {
 fn parse_jlist(stdout: &str, stderr: &str) -> anyhow::Result<Vec<Process>> {
     let parsed: Value = serde_json::from_str(stdout).map_err(|_| {
         let e = truncate_output(stderr);
-        anyhow::anyhow!("{}", if e.is_empty() { "Unable to parse PM2 process list output.".into() } else { e })
+        anyhow::anyhow!(
+            "{}",
+            if e.is_empty() {
+                "Unable to parse PM2 process list output.".into()
+            } else {
+                e
+            }
+        )
     })?;
-    let Value::Array(items) = parsed else { anyhow::bail!("Unexpected PM2 process list output.") };
+    let Value::Array(items) = parsed else {
+        anyhow::bail!("Unexpected PM2 process list output.")
+    };
     Ok(items
         .iter()
         .filter_map(|item| {
-            let id = item.get("pm_id").filter(|v| !v.is_null()).map(crate::util::js_string);
-            let name = item.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from);
+            let id = item
+                .get("pm_id")
+                .filter(|v| !v.is_null())
+                .map(crate::util::js_string);
+            let name = item
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
             let status = item
                 .pointer("/pm2_env/status")
                 .filter(|v| !v.is_null())
@@ -62,7 +78,10 @@ async fn process_list() -> anyhow::Result<Vec<Process>> {
     let cmd = if cfg!(windows) { "pm2.cmd" } else { "pm2" };
     let out = tokio::time::timeout(
         Duration::from_secs(5),
-        tokio::process::Command::new(cmd).arg("jlist").kill_on_drop(true).output(),
+        tokio::process::Command::new(cmd)
+            .arg("jlist")
+            .kill_on_drop(true)
+            .output(),
     )
     .await
     .map_err(|_| anyhow::anyhow!("Unable to query PM2 process list (ETIMEDOUT)."))?
@@ -70,7 +89,11 @@ async fn process_list() -> anyhow::Result<Vec<Process>> {
     let stderr = String::from_utf8_lossy(&out.stderr);
     if !out.status.success() {
         let details = truncate_output(&stderr);
-        let details = if details.is_empty() { out.status.to_string() } else { details };
+        let details = if details.is_empty() {
+            out.status.to_string()
+        } else {
+            details
+        };
         anyhow::bail!("Unable to query PM2 process list ({details}).");
     }
     parse_jlist(&String::from_utf8_lossy(&out.stdout), &stderr)
@@ -85,10 +108,16 @@ impl MonitorType for Pm2 {
         "PM2"
     }
     fn fields(&self) -> Vec<Field> {
-        vec![Field::text("systemServiceName", "PM2 Process").required().help("Name or id of the PM2 process.")]
+        vec![
+            Field::text("systemServiceName", "PM2 Process")
+                .required()
+                .help("Name or id of the PM2 process."),
+        ]
     }
     async fn check(&self, ctx: &CheckContext) -> anyhow::Result<CheckResult> {
-        let name = cfg_str(&ctx.monitor, "systemServiceName").trim().to_string();
+        let name = cfg_str(&ctx.monitor, "systemServiceName")
+            .trim()
+            .to_string();
         let start = std::time::Instant::now();
         let msg = evaluate(&process_list().await?, &name)?;
         Ok(CheckResult::up(msg, Some(crate::util::elapsed_ms(start))))
@@ -100,31 +129,64 @@ mod tests {
     use super::*;
 
     fn list(status: &str, id: u32) -> Vec<Process> {
-        parse_jlist(&format!(r#"[{{"pm_id":{id},"name":"api","pm2_env":{{"status":"{status}"}}}}]"#), "").unwrap()
+        parse_jlist(
+            &format!(r#"[{{"pm_id":{id},"name":"api","pm2_env":{{"status":"{status}"}}}}]"#),
+            "",
+        )
+        .unwrap()
     }
 
     #[test]
     fn online_process_is_up() {
-        assert!(evaluate(&list("online", 0), "api").unwrap().contains("online"));
+        assert!(
+            evaluate(&list("online", 0), "api")
+                .unwrap()
+                .contains("online")
+        );
     }
 
     #[test]
     fn matches_by_name_when_pm_id_changes() {
-        assert!(evaluate(&list("online", 7), "api").unwrap().contains("online"));
+        assert!(
+            evaluate(&list("online", 7), "api")
+                .unwrap()
+                .contains("online")
+        );
         assert!(evaluate(&list("online", 7), "7").is_ok());
     }
 
     #[test]
     fn stopped_process_is_down() {
-        assert_eq!(evaluate(&list("stopped", 0), "api").unwrap_err().to_string(), "PM2 process 'api' is stopped.");
-        assert_eq!(evaluate(&list("online", 0), "web").unwrap_err().to_string(), "PM2 process 'web' was not found.");
+        assert_eq!(
+            evaluate(&list("stopped", 0), "api")
+                .unwrap_err()
+                .to_string(),
+            "PM2 process 'api' is stopped."
+        );
+        assert_eq!(
+            evaluate(&list("online", 0), "web").unwrap_err().to_string(),
+            "PM2 process 'web' was not found."
+        );
     }
 
     #[test]
     fn jlist_edge_cases() {
-        assert_eq!(parse_jlist("{}", "").unwrap_err().to_string(), "Unexpected PM2 process list output.");
-        assert_eq!(parse_jlist("nope", "").unwrap_err().to_string(), "Unable to parse PM2 process list output.");
+        assert_eq!(
+            parse_jlist("{}", "").unwrap_err().to_string(),
+            "Unexpected PM2 process list output."
+        );
+        assert_eq!(
+            parse_jlist("nope", "").unwrap_err().to_string(),
+            "Unable to parse PM2 process list output."
+        );
         let l = parse_jlist(r#"[{"name":"x"},{}]"#, "").unwrap();
-        assert_eq!(l, vec![Process { id: "x".into(), name: "x".into(), status: "unknown".into() }]);
+        assert_eq!(
+            l,
+            vec![Process {
+                id: "x".into(),
+                name: "x".into(),
+                status: "unknown".into()
+            }]
+        );
     }
 }

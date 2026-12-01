@@ -20,27 +20,43 @@ impl Notifier for Opsgenie {
     }
     fn fields(&self) -> Vec<Field> {
         vec![
-            Field::select("opsgenieRegion", "Region", &[("us", "US (Default)"), ("eu", "EU")]).required(),
+            Field::select(
+                "opsgenieRegion",
+                "Region",
+                &[("us", "US (Default)"), ("eu", "EU")],
+            )
+            .required(),
             Field::password("opsgenieApiKey", "API Key").required(),
             Field::number("opsgeniePriority", "Priority"),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
-        let priority = if cfg_bool(config, "opsgeniePriority") { cfg_str(config, "opsgeniePriority") } else { "3".into() };
+        let priority = if cfg_bool(config, "opsgeniePriority") {
+            cfg_str(config, "opsgeniePriority")
+        } else {
+            "3".into()
+        };
         let alerts_url = api(if cfg_str(config, "opsgenieRegion") == "eu" {
             "https://api.eu.opsgenie.com/v2/alerts"
         } else {
             "https://api.opsgenie.com/v2/alerts"
         });
-        let name = ctx.monitor.as_ref().map(|m| m.name.clone()).unwrap_or_default();
+        let name = ctx
+            .monitor
+            .as_ref()
+            .map(|m| m.name.clone())
+            .unwrap_or_default();
         let (url, data) = match status(ctx) {
             None => (
                 alerts_url,
                 json!({"message": ctx.msg, "alias": "uptime-kuma-notification-test", "source": "Uptime Kuma", "priority": "P5"}),
             ),
             Some(Status::Down) => {
-                let message =
-                    if ctx.monitor.is_some() { format!("Uptime Kuma Alert: {name}") } else { "Uptime Kuma Alert".into() };
+                let message = if ctx.monitor.is_some() {
+                    format!("Uptime Kuma Alert: {name}")
+                } else {
+                    "Uptime Kuma Alert".into()
+                };
                 (
                     alerts_url,
                     json!({"message": message, "alias": name, "description": ctx.msg, "source": "Uptime Kuma",
@@ -48,7 +64,10 @@ impl Notifier for Opsgenie {
                 )
             }
             Some(Status::Up) => (
-                format!("{alerts_url}/{}/close?identifierType=alias", encode_uri_component(&name)),
+                format!(
+                    "{alerts_url}/{}/close?identifierType=alias",
+                    encode_uri_component(&name)
+                ),
                 json!({"source": "Uptime Kuma"}),
             ),
             // upstream returns undefined for other statuses
@@ -58,10 +77,23 @@ impl Notifier for Opsgenie {
     }
 }
 
-async fn post(config: &JsonMap, ctx: &NotifyContext, url: &str, data: &Value) -> anyhow::Result<String> {
+async fn post(
+    config: &JsonMap,
+    ctx: &NotifyContext,
+    url: &str,
+    data: &Value,
+) -> anyhow::Result<String> {
     // axios already rejects non-2xx, so upstream's status checks after the call never trigger
-    send(ctx.http.post(url).header("Authorization", format!("GenieKey {}", cfg_str(config, "opsgenieApiKey"))).json(data))
-        .await?;
+    send(
+        ctx.http
+            .post(url)
+            .header(
+                "Authorization",
+                format!("GenieKey {}", cfg_str(config, "opsgenieApiKey")),
+            )
+            .json(data),
+    )
+    .await?;
     Ok(SENT.into())
 }
 
@@ -77,7 +109,14 @@ mod tests {
     #[tokio::test]
     async fn test_message() {
         let m = mock(202, "{}").await;
-        assert_eq!(Opsgenie.send(&conf("eu"), &ctx_test()).await.ok().as_deref(), Some(SENT));
+        assert_eq!(
+            Opsgenie
+                .send(&conf("eu"), &ctx_test())
+                .await
+                .ok()
+                .as_deref(),
+            Some(SENT)
+        );
         let r = m.one();
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/v2/alerts"));
         assert_eq!(r.header("authorization"), "GenieKey key");

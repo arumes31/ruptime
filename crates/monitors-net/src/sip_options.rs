@@ -18,9 +18,18 @@ fn token() -> String {
     format!("{:016x}", rand::random::<u64>())
 }
 
+/// IPv6 literals are bracketed in SIP URIs and Via (RFC 3261 §25.1); names and IPv4 stay as is.
+fn sip_host(host: &str) -> String {
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    match bare.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V6(a)) => format!("[{a}]"),
+        _ => bare.to_string(),
+    }
+}
+
 pub fn options_request(host: &str, port: u16, local: std::net::SocketAddr) -> String {
     let (branch, tag, call_id) = (token(), token(), token());
-    let ip = local.ip();
+    let (host, ip) = (sip_host(host), sip_host(&local.ip().to_string()));
     let lport = local.port();
     format!(
         "OPTIONS sip:{host}:{port} SIP/2.0\r\n\
@@ -46,7 +55,8 @@ pub fn parse_response(res: &str) -> Option<&str> {
 }
 
 async fn query(host: &str, port: u16) -> anyhow::Result<String> {
-    let addr = tokio::net::lookup_host((host, port))
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    let addr = tokio::net::lookup_host((bare, port))
         .await?
         .next()
         .ok_or_else(|| anyhow::anyhow!("Could not resolve {host}"))?;
@@ -117,6 +127,19 @@ mod tests {
     fn parsing() {
         assert_eq!(parse_response("SIP/2.0 200 OK\n"), Some("SIP/2.0 200 OK"));
         assert_eq!(parse_response("SIP/2.0 404 Not Found\n"), None);
+    }
+
+    #[test]
+    fn ipv6_is_bracketed() {
+        let req = options_request("2001:db8::1", 5060, "[2001:db8::2]:40000".parse().unwrap());
+        assert!(req.starts_with("OPTIONS sip:[2001:db8::1]:5060 SIP/2.0\r\n"));
+        assert!(req.contains("Via: SIP/2.0/UDP [2001:db8::2]:40000;"));
+        assert!(req.contains("Contact: <sip:sipsak@[2001:db8::2]:40000>"));
+        let v4 = options_request("example.com", 5060, "10.0.0.1:5000".parse().unwrap());
+        assert!(
+            v4.contains("Via: SIP/2.0/UDP 10.0.0.1:5000;")
+                && v4.contains("To: <sip:example.com:5060>")
+        );
     }
 
     async fn server(reply: &'static str) -> u16 {

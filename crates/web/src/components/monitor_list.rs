@@ -35,7 +35,10 @@ impl Filter {
 
 /// Upstream sortFunc: active first, then weight descending, then name.
 pub fn sort_cmp(a: &Monitor, b: &Monitor) -> Ordering {
-    b.active.cmp(&a.active).then(b.weight.cmp(&a.weight)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    b.active
+        .cmp(&a.active)
+        .then(b.weight.cmp(&a.weight))
+        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
 }
 
 /// Upstream filterFunc for one monitor (group pass-through is handled by `visible`).
@@ -44,8 +47,11 @@ pub fn matches(m: &Monitor, last: &dyn Fn(i64) -> Option<Status>, f: &Filter) ->
     let q = f.search.to_lowercase();
     let search = q.is_empty()
         || m.name.to_lowercase().contains(&q)
-        || m.tags.iter().any(|t| t.name.to_lowercase().contains(&q) || t.value.to_lowercase().contains(&q));
-    let status = f.status.is_empty() || (m.active && last(m.id).is_some_and(|s| f.status.contains(&s)));
+        || m.tags
+            .iter()
+            .any(|t| t.name.to_lowercase().contains(&q) || t.value.to_lowercase().contains(&q));
+    let status =
+        f.status.is_empty() || (m.active && last(m.id).is_some_and(|s| f.status.contains(&s)));
     let active = f.active.is_empty() || f.active.contains(&m.active);
     let tags = f.tags.is_empty() || m.tags.iter().any(|t| f.tags.contains(&t.tag_id));
     search && status && active && tags
@@ -67,10 +73,17 @@ pub fn children_by_parent(monitors: &BTreeMap<i64, Monitor>) -> Children {
 }
 
 /// A monitor is shown if it matches, or it is a group with a visible descendant.
-pub fn visible(m: &Monitor, kids: &Children, last: &dyn Fn(i64) -> Option<Status>, f: &Filter) -> bool {
+pub fn visible(
+    m: &Monitor,
+    kids: &Children,
+    last: &dyn Fn(i64) -> Option<Status>,
+    f: &Filter,
+) -> bool {
     matches(m, last, f)
         || (m.kind == "group"
-            && kids.get(&Some(m.id)).is_some_and(|c| c.iter().any(|c| visible(c, kids, last, f))))
+            && kids
+                .get(&Some(m.id))
+                .is_some_and(|c| c.iter().any(|c| visible(c, kids, last, f))))
 }
 
 fn load_collapsed() -> HashSet<i64> {
@@ -78,14 +91,20 @@ fn load_collapsed() -> HashSet<i64> {
     state::local_get("monitorCollapsed")
         .and_then(|s| serde_json::from_str::<HashMap<String, bool>>(&s).ok())
         .map(|m| {
-            m.into_iter().filter(|(_, v)| *v).filter_map(|(k, _)| k.strip_prefix("monitor_")?.parse().ok()).collect()
+            m.into_iter()
+                .filter(|(_, v)| *v)
+                .filter_map(|(k, _)| k.strip_prefix("monitor_")?.parse().ok())
+                .collect()
         })
         .unwrap_or_default()
 }
 
 fn save_collapsed(c: &HashSet<i64>) {
     let m: HashMap<String, bool> = c.iter().map(|id| (format!("monitor_{id}"), true)).collect();
-    state::local_set("monitorCollapsed", &serde_json::to_string(&m).unwrap_or_default());
+    state::local_set(
+        "monitorCollapsed",
+        &serde_json::to_string(&m).unwrap_or_default(),
+    );
 }
 
 #[derive(Clone, Copy)]
@@ -113,12 +132,21 @@ pub(crate) fn init() {
     LIST.with(|_| ());
 }
 
-fn item(m: Monitor, depth: usize, kids: StoredValue<Children>, ctx: ListCtx, current: Memo<Option<i64>>) -> AnyView {
+fn item(
+    m: Monitor,
+    depth: usize,
+    kids: StoredValue<Children>,
+    ctx: ListCtx,
+    current: Memo<Option<i64>>,
+) -> AnyView {
     let s = state::app();
     let id = m.id;
     let is_group = m.kind == "group";
     // Memos so only the monitor whose data changed re-renders.
-    let beats = Memo::new(move |_| s.heartbeats.with(|h| h.get(&id).cloned().unwrap_or_default()));
+    let beats = Memo::new(move |_| {
+        s.heartbeats
+            .with(|h| h.get(&id).cloned().unwrap_or_default())
+    });
     let last_status = Memo::new(move |_| beats.with(|b| b.last().map(|b| b.status)));
     let uptime = Memo::new(move |_| s.uptime.with(|u| u.get(&id).map(|u| u.uptime_24h)));
     let child_rows = move || {
@@ -129,7 +157,12 @@ fn item(m: Monitor, depth: usize, kids: StoredValue<Children>, ctx: ListCtx, cur
         let last = |mid: i64| s.last_beat(mid).map(|b| b.status);
         kids.with_value(|k| {
             k.get(&Some(id))
-                .map(|c| c.iter().filter(|c| visible(c, k, &last, &f)).cloned().collect::<Vec<_>>())
+                .map(|c| {
+                    c.iter()
+                        .filter(|c| visible(c, k, &last, &f))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
                 .unwrap_or_default()
         })
         .into_iter()
@@ -137,6 +170,14 @@ fn item(m: Monitor, depth: usize, kids: StoredValue<Children>, ctx: ListCtx, cur
         .collect::<Vec<_>>()
     };
     let href = format!("/dashboard/{id}");
+    // Appearance setting (upstream heartbeatBarTheme): "normal" = bar beside the name, "bottom" = below, "none" = hidden.
+    let bar_theme = state::local_get("heartbeatBarTheme").unwrap_or_else(|| "normal".into());
+    let link_class = if bar_theme == "normal" {
+        "monitor-link bar-normal"
+    } else {
+        "monitor-link"
+    };
+    let show_bar = bar_theme != "none";
     let aria = m.name.clone();
     view! {
         <div class="monitor-item-wrap">
@@ -157,7 +198,7 @@ fn item(m: Monitor, depth: usize, kids: StoredValue<Children>, ctx: ListCtx, cur
                         {move || view! { <Icon name=if ctx.collapsed.with(|c| c.contains(&id)) { "chevron-right" } else { "chevron-down" }/> }}
                     </button>
                 })}
-                <A href=href attr:class="monitor-link">
+                <A href=href attr:class=link_class>
                     <div class="monitor-row">
                         <Uptime value=uptime status=last_status title=Signal::derive(move || tn("hours", 24))/>
                         <span class="monitor-name">{m.name.clone()}</span>
@@ -167,7 +208,7 @@ fn item(m: Monitor, depth: usize, kids: StoredValue<Children>, ctx: ListCtx, cur
                             {m.tags.iter().map(|tg| view! { <TagBadge name=tg.name.clone() color=tg.color.clone() value=tg.value.clone()/> }).collect::<Vec<_>>()}
                         </div>
                     })}
-                    <HeartbeatBar small=true beats=beats/>
+                    {show_bar.then(|| view! { <HeartbeatBar small=true beats=beats/> })}
                 </A>
             </div>
             {child_rows}
@@ -215,7 +256,10 @@ pub fn MonitorList() -> impl IntoView {
     let s = state::app();
     let location = use_location();
     let current = Memo::new(move |_| {
-        location.pathname.with(|p| p.strip_prefix("/dashboard/").and_then(|id| id.parse::<i64>().ok()))
+        location.pathname.with(|p| {
+            p.strip_prefix("/dashboard/")
+                .and_then(|id| id.parse::<i64>().ok())
+        })
     });
     let ctx = LIST.with(|l| *l);
     let show_filter = ctx.show_filter;
@@ -227,10 +271,18 @@ pub fn MonitorList() -> impl IntoView {
         let last = |id: i64| s.last_beat(id).map(|b| b.status);
         let roots: Vec<Monitor> = kids
             .get(&None)
-            .map(|r| r.iter().filter(|m| visible(m, &kids, &last, &f)).cloned().collect())
+            .map(|r| {
+                r.iter()
+                    .filter(|m| visible(m, &kids, &last, &f))
+                    .cloned()
+                    .collect()
+            })
             .unwrap_or_default();
         let kids = StoredValue::new(kids);
-        roots.into_iter().map(|m| item(m, 0, kids, ctx, current)).collect::<Vec<_>>()
+        roots
+            .into_iter()
+            .map(|m| item(m, 0, kids, ctx, current))
+            .collect::<Vec<_>>()
     };
 
     let run_bulk = move |action: &'static str| {
@@ -254,7 +306,12 @@ pub fn MonitorList() -> impl IntoView {
         });
     };
 
-    let status_opts = [(Status::Up, "Up"), (Status::Down, "Down"), (Status::Pending, "Pending"), (Status::Maintenance, "statusMaintenance")];
+    let status_opts = [
+        (Status::Up, "Up"),
+        (Status::Down, "Down"),
+        (Status::Pending, "Pending"),
+        (Status::Maintenance, "statusMaintenance"),
+    ];
 
     view! {
         <div class="shadow-box monitor-list-box">
@@ -378,12 +435,23 @@ mod tests {
     use kuma_core::MonitorTag;
 
     fn mon(id: i64, name: &str, parent: Option<i64>, kind: &str, active: bool) -> Monitor {
-        Monitor { id, name: name.into(), parent_id: parent, kind: kind.into(), active, ..Default::default() }
+        Monitor {
+            id,
+            name: name.into(),
+            parent_id: parent,
+            kind: kind.into(),
+            active,
+            ..Default::default()
+        }
     }
 
     #[test]
     fn sort_like_upstream() {
-        let mut v = vec![mon(1, "b", None, "http", true), mon(2, "a", None, "http", false), mon(3, "c", None, "http", true)];
+        let mut v = [
+            mon(1, "b", None, "http", true),
+            mon(2, "a", None, "http", false),
+            mon(3, "c", None, "http", true),
+        ];
         v[2].weight = 3000;
         v.sort_by(sort_cmp);
         assert_eq!(v.iter().map(|m| m.id).collect::<Vec<_>>(), vec![3, 1, 2]);
@@ -394,20 +462,37 @@ mod tests {
         let mut ms = BTreeMap::new();
         ms.insert(1, mon(1, "Group", None, "group", true));
         let mut child = mon(2, "api", Some(1), "http", true);
-        child.tags.push(MonitorTag { tag_id: 7, name: "env".into(), value: "prod".into(), ..Default::default() });
+        child.tags.push(MonitorTag {
+            tag_id: 7,
+            name: "env".into(),
+            value: "prod".into(),
+            ..Default::default()
+        });
         ms.insert(2, child);
         ms.insert(3, mon(3, "paused", Some(99), "http", false));
         let kids = children_by_parent(&ms);
         assert_eq!(kids.get(&None).map(Vec::len), Some(2)); // orphan 3 moved to root
         let last = |id: i64| if id == 2 { Some(Status::Down) } else { None };
-        let f = Filter { search: "prod".into(), ..Default::default() };
+        let f = Filter {
+            search: "prod".into(),
+            ..Default::default()
+        };
         assert!(visible(&ms[&1], &kids, &last, &f));
         assert!(!visible(&ms[&3], &kids, &last, &f));
-        let f = Filter { status: vec![Status::Down], ..Default::default() };
+        let f = Filter {
+            status: vec![Status::Down],
+            ..Default::default()
+        };
         assert!(visible(&ms[&1], &kids, &last, &f));
-        let f = Filter { active: vec![false], ..Default::default() };
+        let f = Filter {
+            active: vec![false],
+            ..Default::default()
+        };
         assert!(visible(&ms[&3], &kids, &last, &f));
-        let f = Filter { tags: vec![8], ..Default::default() };
+        let f = Filter {
+            tags: vec![8],
+            ..Default::default()
+        };
         assert!(!visible(&ms[&2], &kids, &last, &f));
     }
 }

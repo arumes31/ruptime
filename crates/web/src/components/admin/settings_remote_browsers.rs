@@ -1,8 +1,8 @@
 //! Settings > Remote Browsers (upstream components/settings/RemoteBrowsers.vue + RemoteBrowserDialog.vue).
 //! OWNER: web-admin agent.
-use super::crud::{text_input, CrudItem, CrudList};
-use kuma_core::RemoteBrowser;
+use super::crud::{CrudItem, CrudList, text_input};
 use crate::i18n::t;
+use kuma_core::RemoteBrowser;
 use leptos::prelude::*;
 
 impl CrudItem for RemoteBrowser {

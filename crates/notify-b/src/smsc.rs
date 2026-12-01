@@ -9,13 +9,22 @@ use crate::util::api;
 
 pub struct Smsc;
 
-/// JavaScript `encodeURIComponent` for ASCII input.
+/// JavaScript `encodeURIComponent` (byte-wise over UTF-8).
 fn encode_uri_component(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')' => {
-                (b as char).to_string()
-            }
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'!'
+            | b'~'
+            | b'*'
+            | b'\''
+            | b'('
+            | b')' => (b as char).to_string(),
             _ => format!("%{b:02X}"),
         })
         .collect()
@@ -43,27 +52,49 @@ impl Notifier for Smsc {
             Field::text("smscLogin", "API Username").required(),
             Field::password("smscPassword", "API Key").required(),
             Field::text("smscToNumber", "Recipient Number").required(),
-            Field::text("smscSenderName", "From Name/Number").help("Leave blank to use a shared sender number."),
-            Field::select("smscTranslit", "smscTranslit", &[("0", "Default"), ("1", "Translit"), ("2", "MpaHc/Ium")])
-                .required(),
+            Field::text("smscSenderName", "From Name/Number")
+                .help("Leave blank to use a shared sender number."),
+            Field::select(
+                "smscTranslit",
+                "smscTranslit",
+                &[("0", "Default"), ("1", "Translit"), ("2", "MpaHc/Ium")],
+            )
+            .required(),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
         let ascii: String = ctx.msg.chars().filter(char::is_ascii).collect();
         let mut params = vec![
             "fmt=3".to_string(),
+            // upstream concatenates these unencoded, which breaks on `&`, `#` or `+` in credentials/numbers
             format!("translit={}", cfg_str(config, "smscTranslit")),
-            format!("login={}", cfg_str(config, "smscLogin")),
-            format!("psw={}", cfg_str(config, "smscPassword")),
-            format!("phones={}", cfg_str(config, "smscToNumber")),
+            format!(
+                "login={}",
+                encode_uri_component(&cfg_str(config, "smscLogin"))
+            ),
+            format!(
+                "psw={}",
+                encode_uri_component(&cfg_str(config, "smscPassword"))
+            ),
+            format!(
+                "phones={}",
+                encode_uri_component(&cfg_str(config, "smscToNumber"))
+            ),
             format!("mes={}", encode_uri_component(&ascii)),
         ];
         // upstream also sends `sender=undefined` for a never-set sender; we skip it like an empty one
         if let Some(sender) = cfg_opt(config, "smscSenderName") {
-            params.push(format!("sender={sender}"));
+            params.push(format!("sender={}", encode_uri_component(&sender)));
         }
-        let url = api(&format!("https://smsc.kz/sys/send.php?{}", params.join("&")));
-        let req = ctx.http.get(url).header("Content-Type", "application/json").header("Accept", "text/json");
+        let url = api(&format!(
+            "https://smsc.kz/sys/send.php?{}",
+            params.join("&")
+        ));
+        let req = ctx
+            .http
+            .get(url)
+            .header("Content-Type", "application/json")
+            .header("Accept", "text/json");
         let data = json_body(send(req).await?).await?;
         if data.get("id").is_none() {
             anyhow::bail!(
@@ -84,14 +115,19 @@ mod tests {
 
     #[test]
     fn encodes_like_js() {
-        assert_eq!(encode_uri_component("a b&c=d/(x)!*~'"), "a%20b%26c%3Dd%2F(x)!*~'");
+        assert_eq!(
+            encode_uri_component("a b&c=d/(x)!*~'"),
+            "a%20b%26c%3Dd%2F(x)!*~'"
+        );
     }
 
     #[tokio::test]
     async fn sends_get() {
         let m = mock(200, r#"{"id":5,"cnt":1}"#).await;
-        let c = cfg(json!({"smscLogin": "l", "smscPassword": "p", "smscToNumber": "77001", "smscTranslit": "0",
-            "smscSenderName": "Kuma"}));
+        let c = cfg(
+            json!({"smscLogin": "l", "smscPassword": "p", "smscToNumber": "77001", "smscTranslit": "0",
+            "smscSenderName": "Kuma"}),
+        );
         assert_eq!(Smsc.send(&c, &ctx_down()).await.ok().as_deref(), Some(SENT));
         let r = m.one();
         assert_eq!((r.method.as_str(), r.path()), ("GET", "/sys/send.php"));
@@ -105,7 +141,14 @@ mod tests {
     #[tokio::test]
     async fn api_error() {
         let _m = mock(200, r#"{"error":"bad login","error_code":2}"#).await;
-        let e = Smsc.send(&cfg(json!({})), &ctx_test()).await.err().map(|e| e.to_string());
-        assert_eq!(e.as_deref(), Some("Something gone wrong. Api returned code 2: bad login"));
+        let e = Smsc
+            .send(&cfg(json!({})), &ctx_test())
+            .await
+            .err()
+            .map(|e| e.to_string());
+        assert_eq!(
+            e.as_deref(),
+            Some("Something gone wrong. Api returned code 2: bad login")
+        );
     }
 }

@@ -23,9 +23,13 @@ impl Notifier for Resend {
         vec![
             Field::password("resendApiKey", "Resend API Key").required(),
             Field::text("resendFromEmail", "From Email").required(),
-            Field::text("resendFromName", "From Name").default_value("Uptime Kuma").help("leave blank for default name"),
+            Field::text("resendFromName", "From Name")
+                .default_value("Uptime Kuma")
+                .help("leave blank for default name"),
             Field::text("resendToEmail", "To Email").required(),
-            Field::text("resendSubject", "Subject").default_value(DEFAULT_SUBJECT).help("Leave blank for default subject"),
+            Field::text("resendSubject", "Subject")
+                .default_value(DEFAULT_SUBJECT)
+                .help("Leave blank for default subject"),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
@@ -60,8 +64,13 @@ mod tests {
     #[tokio::test]
     async fn sends_email() {
         let m = mock(200, r#"{"id":"x"}"#).await;
-        let c = cfg(json!({"resendApiKey": "re_1", "resendFromEmail": " a@b.c ", "resendToEmail": "d@e.f"}));
-        assert_eq!(Resend.send(&c, &ctx_test()).await.ok().as_deref(), Some(SENT));
+        let c = cfg(
+            json!({"resendApiKey": "re_1", "resendFromEmail": " a@b.c ", "resendToEmail": "d@e.f"}),
+        );
+        assert_eq!(
+            Resend.send(&c, &ctx_test()).await.ok().as_deref(),
+            Some(SENT)
+        );
         let r = m.one();
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/emails"));
         assert_eq!(r.header("authorization"), "Bearer re_1");
@@ -75,7 +84,11 @@ mod tests {
     async fn non_200_success_is_error() {
         let _m = mock(202, "{}").await;
         let c = cfg(json!({"resendFromEmail": "a@b.c"}));
-        let e = Resend.send(&c, &ctx_test()).await.err().map(|e| e.to_string());
+        let e = Resend
+            .send(&c, &ctx_test())
+            .await
+            .err()
+            .map(|e| e.to_string());
         assert_eq!(e.as_deref(), Some("Unexpected status code: 202"));
     }
 }

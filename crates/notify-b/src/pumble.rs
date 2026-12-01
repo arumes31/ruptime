@@ -20,11 +20,19 @@ impl Notifier for Pumble {
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
         let attachment = match (&ctx.monitor, &ctx.heartbeat) {
-            (None, None) => json!({"title": "Uptime Kuma Alert", "text": ctx.msg, "color": "#5BDD8B"}),
+            (None, None) => {
+                json!({"title": "Uptime Kuma Alert", "text": ctx.msg, "color": "#5BDD8B"})
+            }
             (m, h) => {
                 let up = is_up(ctx);
                 let name = m.as_ref().map(|m| m.name.as_str()).unwrap_or("undefined");
-                let msg = h.as_ref().map(|h| if h.msg.is_empty() { "N/A" } else { h.msg.as_str() });
+                let msg = h.as_ref().map(|h| {
+                    if h.msg.is_empty() {
+                        "N/A"
+                    } else {
+                        h.msg.as_str()
+                    }
+                });
                 json!({
                     "title": format!("{name} is {}", if up { "up" } else { "down" }),
                     "text": msg,
@@ -32,7 +40,12 @@ impl Notifier for Pumble {
                 })
             }
         };
-        post_json(&ctx.http, &cfg_str(config, "webhookURL"), &json!({"attachments": [attachment]})).await?;
+        post_json(
+            &ctx.http,
+            &cfg_str(config, "webhookURL"),
+            &json!({"attachments": [attachment]}),
+        )
+        .await?;
         Ok(SENT.into())
     }
 }
@@ -46,7 +59,10 @@ mod tests {
     async fn test_down_up() {
         let m = mock(200, "ok").await;
         let c = cfg(json!({"webhookURL": format!("{}/wh", m.url)}));
-        assert_eq!(Pumble.send(&c, &ctx_test()).await.ok().as_deref(), Some(SENT));
+        assert_eq!(
+            Pumble.send(&c, &ctx_test()).await.ok().as_deref(),
+            Some(SENT)
+        );
         Pumble.send(&c, &ctx_down()).await.ok();
         Pumble.send(&c, &ctx_up()).await.ok();
         let r = m.reqs();

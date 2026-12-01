@@ -99,3 +99,23 @@ Public helper used by other crates: `kuma_auth::AuthUser` (axum extractor), `kum
 - `kuma_engine::maintenance::status(&Maintenance, now) -> String` and `is_under_maintenance(&PgPool, monitor_id) -> anyhow::Result<bool>`
 - `kuma_engine::conditions::evaluate(&Value, &JsonMap) -> anyhow::Result<bool>`
 - `kuma_engine::notify::send(&AppState, &Notification, NotifyContext) -> anyhow::Result<String>`
+
+## Revision 2 (2026-12-01, after the build round)
+Additions agreed after the agents' contract requests:
+- kuma-auth: unchanged routes. Password is required only when switching `disableAuth` false -> true (upstream).
+- kuma-api:
+  - `DELETE /api/monitors/:id?delete_children=true` (upstream deleteChildren).
+  - `GET /api/important-heartbeats?page=1&per_page=25` -> Page<Heartbeat> across all monitors, newest first.
+  - `GET /api/webpush/vapid-public-key` -> `{key}`; generates and stores `webpushPublicVapidKey`/`webpushPrivateVapidKey` on first use (`kuma_notify_b::webpush::generate_vapid_keys`).
+  - Backup document also has `docker_hosts`, `remote_browsers`.
+  - Pause/resume/delete of a group applies to its descendants (engine Stop/Restart per monitor).
+  - `Monitor.path_name` is filled on every read; `ServerInfo.is_container` from `/.dockerenv` or env `KUMA_CONTAINER`.
+  - Path/query extraction errors also return `ApiError` JSON.
+  - `/api/ws` closes a socket whose session is no longer valid; `LoggedOut` is never broadcast to everyone.
+- kuma-public: `GET /api/entry-page` -> `{type, statusPageSlug | entryPage}` (upstream). `/metrics` is 404 unless setting `prometheusApiEnabled` is true. Push goes through `kuma_engine::process_push`.
+- kuma-engine:
+  - `kuma_engine::process_push(&AppState, monitor_id, Status, msg: String, ping: Option<f64>) -> anyhow::Result<PushOutcome>` owns push beats (stats, important flags, notifications, live events).
+  - Persists `CheckResult.state` per monitor and passes it back as `CheckContext.state`; fills `child_names`, `settings`.
+  - Fills `NotifyContext.timezone`/`last_down_time`; copies the VAPID settings into the config of `Webpush` notifications before sending; honours env `NOTIFICATION_PROXY` for the notification HTTP client.
+  - Conditions: an array-valued variable passes when any element matches; failure messages per type as upstream.
+- MonitorTypeInfo.common may also contain "docker_host", "remote_browser".

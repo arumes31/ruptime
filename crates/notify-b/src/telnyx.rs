@@ -35,15 +35,26 @@ impl Notifier for Telnyx {
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
         let mut data = JsonMap::new();
-        copy_keys(&mut data, config, &[("from", "telnyxPhoneNumber"), ("to", "telnyxToNumber")]);
+        copy_keys(
+            &mut data,
+            config,
+            &[("from", "telnyxPhoneNumber"), ("to", "telnyxToNumber")],
+        );
         data.insert("text".into(), json!(ctx.msg));
         if cfg_bool(config, "telnyxMessagingProfileId") {
-            copy_keys(&mut data, config, &[("messaging_profile_id", "telnyxMessagingProfileId")]);
+            copy_keys(
+                &mut data,
+                config,
+                &[("messaging_profile_id", "telnyxMessagingProfileId")],
+            );
         }
         let req = ctx
             .http
             .post(api("https://api.telnyx.com/v2/messages"))
-            .header("authorization", format!("Bearer {}", cfg_str(config, "telnyxApiKey")))
+            .header(
+                "authorization",
+                format!("Bearer {}", cfg_str(config, "telnyxApiKey")),
+            )
             .json(&Value::Object(data));
         send(req).await?;
         Ok(SENT.into())
@@ -58,9 +69,14 @@ mod tests {
     #[tokio::test]
     async fn sends_sms() {
         let m = mock(200, "{}").await;
-        let c = cfg(json!({"telnyxApiKey": "KEY", "telnyxPhoneNumber": "+1555", "telnyxToNumber": "+1666",
-            "telnyxMessagingProfileId": "p1"}));
-        assert_eq!(Telnyx.send(&c, &ctx_down()).await.ok().as_deref(), Some(SENT));
+        let c = cfg(
+            json!({"telnyxApiKey": "KEY", "telnyxPhoneNumber": "+1555", "telnyxToNumber": "+1666",
+            "telnyxMessagingProfileId": "p1"}),
+        );
+        assert_eq!(
+            Telnyx.send(&c, &ctx_down()).await.ok().as_deref(),
+            Some(SENT)
+        );
         let r = m.one();
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/v2/messages"));
         assert_eq!(r.header("authorization"), "Bearer KEY");

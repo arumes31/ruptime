@@ -4,7 +4,7 @@ use kuma_plugin::async_trait::async_trait;
 use kuma_plugin::kuma_core::{Field, JsonMap};
 use kuma_plugin::{Notifier, NotifyContext};
 
-use crate::discord::{format_options, send_webhook, Flavor};
+use crate::discord::{Flavor, format_options, send_webhook};
 
 pub struct Fluxer;
 
@@ -28,7 +28,15 @@ impl Notifier for Fluxer {
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
-        send_webhook(&Flavor { prefix: "fluxer", discord: false }, config, ctx).await
+        send_webhook(
+            &Flavor {
+                prefix: "fluxer",
+                discord: false,
+            },
+            config,
+            ctx,
+        )
+        .await
     }
 }
 
@@ -41,13 +49,25 @@ mod tests {
     #[tokio::test]
     async fn test_and_down() {
         let m = mock(200, r#"{"avatar": "x"}"#).await;
-        let c = cfg(json!({"fluxerWebhookUrl": format!("{}/webhooks/1", m.url), "fluxerUsername": "Bot",
-            "discordChannelType": "postToThread", "threadId": "5", "fluxerPrefixMessage": "hi"}));
-        assert_eq!(Fluxer.send(&c, &test_ctx()).await.ok().as_deref(), Some("Sent Successfully."));
+        let c = cfg(
+            json!({"fluxerWebhookUrl": format!("{}/webhooks/1", m.url), "fluxerUsername": "Bot",
+            "discordChannelType": "postToThread", "threadId": "5", "fluxerPrefixMessage": "hi"}),
+        );
+        assert_eq!(
+            Fluxer.send(&c, &test_ctx()).await.ok().as_deref(),
+            Some("Sent Successfully.")
+        );
         Fluxer.send(&c, &down_ctx()).await.ok();
-        let p: Vec<_> = m.requests().into_iter().filter(|r| r.method == "POST").collect();
+        let p: Vec<_> = m
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "POST")
+            .collect();
         assert_eq!(p[0].uri, "/webhooks/1");
-        assert_eq!(p[0].json(), json!({"username": "Bot", "content": "Test message"}));
+        assert_eq!(
+            p[0].json(),
+            json!({"username": "Bot", "content": "Test message"})
+        );
         let d = p[1].json();
         assert_eq!(d["content"], "hi");
         assert!(d["embeds"][0].get("timestamp").is_none());

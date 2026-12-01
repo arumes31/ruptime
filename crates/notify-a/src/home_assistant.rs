@@ -19,13 +19,17 @@ impl Notifier for HomeAssistant {
         vec![
             Field::url("homeAssistantUrl", "Home Assistant URL").required(),
             Field::text("longLivedAccessToken", "Long-Lived Access Token").required(),
-            Field::text("notificationService", "Notification Action").placeholder("default: notify all devices"),
+            Field::text("notificationService", "Notification Action")
+                .placeholder("default: notify all devices"),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
         let service = cfg_opt(config, "notificationService").unwrap_or_else(|| "notify".into());
         let ha = cfg_str(config, "homeAssistantUrl");
-        let url = format!("{}/api/services/notify/{service}", ha.trim().trim_end_matches('/'));
+        let url = format!(
+            "{}/api/services/notify/{service}",
+            ha.trim().trim_end_matches('/')
+        );
         let mut body = json!({"title": "Uptime Kuma", "message": ctx.msg});
         if service != "persistent_notification" {
             // undefined name/status are dropped by JSON.stringify
@@ -37,13 +41,20 @@ impl Notifier for HomeAssistant {
                 data.insert("status".into(), i16::from(s).into());
             }
             data.insert("channel".into(), "Uptime Kuma".into());
-            data.insert("icon_url".into(), "https://github.com/louislam/uptime-kuma/blob/master/public/icon.png?raw=true".into());
+            data.insert(
+                "icon_url".into(),
+                "https://github.com/louislam/uptime-kuma/blob/master/public/icon.png?raw=true"
+                    .into(),
+            );
             body["data"] = data.into();
         }
         let req = ctx
             .http
             .post(url)
-            .header("Authorization", format!("Bearer {}", cfg_str(config, "longLivedAccessToken")))
+            .header(
+                "Authorization",
+                format!("Bearer {}", cfg_str(config, "longLivedAccessToken")),
+            )
             .json(&body);
         nu::send(req).await?;
         Ok(nu::SENT.into())
@@ -58,12 +69,20 @@ mod tests {
     #[tokio::test]
     async fn test_and_down() {
         let m = mock(200, "[]").await;
-        let c = cfg(json!({"homeAssistantUrl": format!(" {}// ", m.url), "longLivedAccessToken": "tok"}));
+        let c = cfg(
+            json!({"homeAssistantUrl": format!(" {}// ", m.url), "longLivedAccessToken": "tok"}),
+        );
         for ctx in [test_ctx(), down_ctx()] {
-            assert_eq!(HomeAssistant.send(&c, &ctx).await.ok().as_deref(), Some("Sent Successfully."));
+            assert_eq!(
+                HomeAssistant.send(&c, &ctx).await.ok().as_deref(),
+                Some("Sent Successfully.")
+            );
         }
         let r = m.requests();
-        assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/api/services/notify/notify"));
+        assert_eq!(
+            (r[0].method.as_str(), r[0].path()),
+            ("POST", "/api/services/notify/notify")
+        );
         assert_eq!(r[0].header("authorization"), "Bearer tok");
         let icon = "https://github.com/louislam/uptime-kuma/blob/master/public/icon.png?raw=true";
         assert_eq!(
@@ -77,10 +96,15 @@ mod tests {
     #[tokio::test]
     async fn persistent_notification_has_no_data() {
         let m = mock(200, "[]").await;
-        let c = cfg(json!({"homeAssistantUrl": m.url, "notificationService": "persistent_notification"}));
+        let c = cfg(
+            json!({"homeAssistantUrl": m.url, "notificationService": "persistent_notification"}),
+        );
         HomeAssistant.send(&c, &up_ctx()).await.ok();
         let r = m.one();
         assert_eq!(r.path(), "/api/services/notify/persistent_notification");
-        assert_eq!(r.json(), json!({"title": "Uptime Kuma", "message": "[My Site] [✅ Up] beat msg"}));
+        assert_eq!(
+            r.json(),
+            json!({"title": "Uptime Kuma", "message": "[My Site] [✅ Up] beat msg"})
+        );
     }
 }

@@ -1,8 +1,13 @@
 //! GET /metrics: Prometheus text format with upstream's metric names, help texts and labels (server/prometheus.js).
 //! Upstream keeps prom-client gauges in memory and updates them on every beat; here the values are read from the
 //! database per scrape (latest beat, monitor_tls_info, kuma-engine uptime). Node process / HTTP metrics are omitted.
-use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode, header};
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use axum::extract::{ConnectInfo, State};
+use axum::http::{Extensions, HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use kuma_state::AppState;
@@ -13,16 +18,29 @@ use crate::{Fail, latest_heartbeat, setting_is_true, tls_info};
 
 const CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 
-pub async fn metrics(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, Fail> {
+pub async fn metrics(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    extensions: Extensions,
+) -> Result<Response, Fail> {
     if !setting_is_true(&state.db, "prometheusApiEnabled").await? {
         return Ok((StatusCode::NOT_FOUND, "Not Found").into_response());
     }
-    if !setting_is_true(&state.db, "disableAuth").await? && !authorized(&state.db, &headers).await {
-        return Ok((
-            StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, "Basic")],
-        )
-            .into_response());
+    if !setting_is_true(&state.db, "disableAuth").await? {
+        // shortcut: without ConnectInfo (server not built with into_make_service_with_connect_info) all clients share one bucket.
+        let ip = extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|c| c.0.ip());
+        let ok =
+            !FAILED_AUTH.is_limited(ip, Instant::now()) && authorized(&state.db, &headers).await;
+        if !ok {
+            FAILED_AUTH.record_failure(ip, Instant::now());
+            return Ok((
+                StatusCode::UNAUTHORIZED,
+                [(header::WWW_AUTHENTICATE, "Basic")],
+            )
+                .into_response());
+        }
     }
     Ok((
         [(header::CONTENT_TYPE, CONTENT_TYPE)],
@@ -31,15 +49,43 @@ pub async fn metrics(State(state): State<AppState>, headers: HeaderMap) -> Resul
         .into_response())
 }
 
+/// Failed Basic-auth attempts per client IP: at most 60 a minute (upstream `apiRateLimiter`), so bad
+/// attempts cannot keep the argon2 key check busy. Over the limit the request gets 401 without a check.
+struct FailedAuth(Mutex<HashMap<Option<IpAddr>, (Instant, u32)>>);
+
+const MAX_FAILURES: u32 = 60;
+const WINDOW: Duration = Duration::from_secs(60);
+
+static FAILED_AUTH: LazyLock<FailedAuth> = LazyLock::new(|| FailedAuth(Mutex::new(HashMap::new())));
+
+impl FailedAuth {
+    fn is_limited(&self, ip: Option<IpAddr>, now: Instant) -> bool {
+        let map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        map.get(&ip)
+            .is_some_and(|(start, n)| now.duration_since(*start) < WINDOW && *n >= MAX_FAILURES)
+    }
+
+    fn record_failure(&self, ip: Option<IpAddr>, now: Instant) {
+        let mut map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if map.len() > 10_000 {
+            map.retain(|_, (start, _)| now.duration_since(*start) < WINDOW);
+        }
+        let entry = map.entry(ip).or_insert((now, 0));
+        if now.duration_since(entry.0) >= WINDOW {
+            *entry = (now, 0);
+        }
+        entry.1 += 1;
+    }
+}
+
 /// HTTP Basic auth, any user name, the password is an API key (upstream `apiAuth` with API keys).
 async fn authorized(db: &PgPool, headers: &HeaderMap) -> bool {
     let Some(encoded) = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| {
-            v.strip_prefix("Basic ")
-                .or_else(|| v.strip_prefix("basic "))
-        })
+        .and_then(|v| v.trim_start().split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("basic"))
+        .map(|(_, creds)| creds)
     else {
         return false;
     };
@@ -270,6 +316,20 @@ async fn render(db: &PgPool) -> anyhow::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_auth_limit() {
+        let limiter = FailedAuth(Mutex::new(HashMap::new()));
+        let ip = Some(IpAddr::from([10, 0, 0, 1]));
+        let t0 = Instant::now();
+        for _ in 0..MAX_FAILURES {
+            assert!(!limiter.is_limited(ip, t0));
+            limiter.record_failure(ip, t0);
+        }
+        assert!(limiter.is_limited(ip, t0));
+        assert!(!limiter.is_limited(Some(IpAddr::from([10, 0, 0, 2])), t0));
+        assert!(!limiter.is_limited(ip, t0 + WINDOW));
+    }
 
     #[test]
     fn sanitize_like_upstream() {

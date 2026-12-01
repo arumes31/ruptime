@@ -18,8 +18,14 @@ impl Notifier for Onebot {
     fn fields(&self) -> Vec<Field> {
         vec![
             Field::text("httpAddr", "OneBot HTTP Address").required(),
-            Field::text("accessToken", "AccessToken").required().help("For safety, must set access token"),
-            Field::select("msgType", "OneBot Message Type", &[("group", "Group"), ("private", "Private")]),
+            Field::text("accessToken", "AccessToken")
+                .required()
+                .help("For safety, must set access token"),
+            Field::select(
+                "msgType",
+                "OneBot Message Type",
+                &[("group", "Group"), ("private", "Private")],
+            ),
             Field::text("recieverId", "Group/User ID").required(),
         ]
     }
@@ -32,7 +38,8 @@ impl Notifier for Onebot {
             url.push('/');
         }
         url.push_str("send_msg");
-        let mut data = json!({"auto_escape": true, "message": format!("UptimeKuma Alert: {}", ctx.msg)});
+        let mut data =
+            json!({"auto_escape": true, "message": format!("UptimeKuma Alert: {}", ctx.msg)});
         let receiver = config.get("recieverId").cloned().unwrap_or_default();
         if cfg_str(config, "msgType") == "group" {
             data["message_type"] = "group".into();
@@ -41,7 +48,14 @@ impl Notifier for Onebot {
             data["message_type"] = "private".into();
             data["user_id"] = receiver;
         }
-        let req = ctx.http.post(url).header("Authorization", format!("Bearer {}", cfg_str(config, "accessToken"))).json(&data);
+        let req = ctx
+            .http
+            .post(url)
+            .header(
+                "Authorization",
+                format!("Bearer {}", cfg_str(config, "accessToken")),
+            )
+            .json(&data);
         nu::send(req).await?;
         Ok(nu::SENT.into())
     }
@@ -55,8 +69,13 @@ mod tests {
     #[tokio::test]
     async fn group_and_private() {
         let m = mock(200, "{}").await;
-        let c = cfg(json!({"httpAddr": m.url, "accessToken": "t", "msgType": "group", "recieverId": "42"}));
-        assert_eq!(Onebot.send(&c, &up_ctx()).await.ok().as_deref(), Some("Sent Successfully."));
+        let c = cfg(
+            json!({"httpAddr": m.url, "accessToken": "t", "msgType": "group", "recieverId": "42"}),
+        );
+        assert_eq!(
+            Onebot.send(&c, &up_ctx()).await.ok().as_deref(),
+            Some("Sent Successfully.")
+        );
         let mut p = c.clone();
         p.insert("msgType".into(), "private".into());
         Onebot.send(&p, &test_ctx()).await.ok();

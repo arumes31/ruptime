@@ -35,7 +35,10 @@ impl MonitorType for Redis {
         ]
     }
     async fn check(&self, ctx: &CheckContext) -> anyhow::Result<CheckResult> {
-        let url = connection_url(&cfg_str(&ctx.monitor, "databaseConnectionString"), ctx.monitor.ignore_tls);
+        let url = connection_url(
+            &cfg_str(&ctx.monitor, "databaseConnectionString"),
+            ctx.monitor.ignore_tls,
+        );
         let start = Instant::now();
         let client = redis::Client::open(url)?;
         let mut con = client.get_multiplexed_async_connection().await?;
@@ -50,7 +53,10 @@ mod tests {
 
     #[test]
     fn insecure_fragment() {
-        assert_eq!(connection_url("rediss://h:6380", true), "rediss://h:6380#insecure");
+        assert_eq!(
+            connection_url("rediss://h:6380", true),
+            "rediss://h:6380#insecure"
+        );
         assert_eq!(connection_url("rediss://h:6380", false), "rediss://h:6380");
         assert_eq!(connection_url("redis://h", true), "redis://h");
     }

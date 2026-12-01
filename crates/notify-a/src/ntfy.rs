@@ -4,7 +4,7 @@ use kuma_plugin::async_trait::async_trait;
 use kuma_plugin::kuma_core::{Field, JsonMap, Status};
 use kuma_plugin::notify_util::{self as nu, cfg_bool, cfg_opt, cfg_str};
 use kuma_plugin::{Notifier, NotifyContext};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub struct Ntfy;
 
@@ -58,10 +58,25 @@ impl Notifier for Ntfy {
         let mut req = ctx.http.post(cfg_str(config, "ntfyserverurl"));
         match cfg_str(config, "ntfyAuthenticationMethod").as_str() {
             "usernamePassword" => {
-                let creds = format!("{}:{}", cfg_str(config, "ntfyusername"), cfg_str(config, "ntfypassword"));
-                req = req.header("Authorization", format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(creds)));
+                let creds = format!(
+                    "{}:{}",
+                    cfg_str(config, "ntfyusername"),
+                    cfg_str(config, "ntfypassword")
+                );
+                req = req.header(
+                    "Authorization",
+                    format!(
+                        "Basic {}",
+                        base64::engine::general_purpose::STANDARD.encode(creds)
+                    ),
+                );
             }
-            "accessToken" => req = req.header("Authorization", format!("Bearer {}", cfg_str(config, "ntfyaccesstoken"))),
+            "accessToken" => {
+                req = req.header(
+                    "Authorization",
+                    format!("Bearer {}", cfg_str(config, "ntfyaccesstoken")),
+                )
+            }
             _ => {}
         }
         if let Some(call) = cfg_opt(config, "ntfyCall") {
@@ -71,13 +86,23 @@ impl Notifier for Ntfy {
         let custom_title = cfg_str(config, "ntfyCustomTitle").trim().to_string();
         let custom_message = cfg_str(config, "ntfyCustomMessage").trim().to_string();
         let render = |default: String, tpl: &str| -> anyhow::Result<String> {
-            if use_template && !tpl.is_empty() { nu::render_template(tpl, ctx) } else { Ok(default) }
+            if use_template && !tpl.is_empty() {
+                nu::render_template(tpl, ctx)
+            } else {
+                Ok(default)
+            }
         };
-        let monitor_name = ctx.monitor.as_ref().map(|m| m.name.clone()).unwrap_or_default();
+        let monitor_name = ctx
+            .monitor
+            .as_ref()
+            .map(|m| m.name.clone())
+            .unwrap_or_default();
 
         // No heartbeat: test or certificate notification
         let Some(hb) = &ctx.heartbeat else {
-            let name = Some(monitor_name).filter(|n| !n.is_empty()).unwrap_or_else(|| cfg_str(config, "ntfytopic"));
+            let name = Some(monitor_name)
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| cfg_str(config, "ntfytopic"));
             let data = json!({
                 "topic": config.get("ntfytopic"),
                 "title": render(format!("{name} [Uptime-Kuma]"), &custom_title)?,
@@ -93,16 +118,30 @@ impl Notifier for Ntfy {
         let (mut tags, status): (Vec<String>, &str) = match hb.status {
             Status::Down => {
                 // defaults to max(priority + 1, 5)
-                priority = num(config, "ntfyPriorityDown").unwrap_or(if priority == 5 { 5 } else { priority + 1 });
+                priority = num(config, "ntfyPriorityDown").unwrap_or(if priority == 5 {
+                    5
+                } else {
+                    priority + 1
+                });
                 (vec!["red_circle".into()], "Down")
             }
             Status::Up => (vec!["green_circle".into()], "Up"),
             _ => (vec![], "unknown"),
         };
         if let Some(m) = &ctx.monitor {
-            tags.extend(m.tags.iter().map(|t| if t.value.is_empty() { t.name.clone() } else { format!("{}: {}", t.name, t.value) }));
+            tags.extend(m.tags.iter().map(|t| {
+                if t.value.is_empty() {
+                    t.name.clone()
+                } else {
+                    format!("{}: {}", t.name, t.value)
+                }
+            }));
         }
-        let hb_msg = if hb.msg.is_empty() { "N/A".to_string() } else { hb.msg.clone() };
+        let hb_msg = if hb.msg.is_empty() {
+            "N/A".to_string()
+        } else {
+            hb.msg.clone()
+        };
         let mut data = json!({
             "topic": config.get("ntfytopic"),
             "message": render(hb_msg, &custom_message)?,
@@ -110,8 +149,14 @@ impl Notifier for Ntfy {
             "title": render(format!("{monitor_name} {status} [Uptime-Kuma]"), &custom_title)?,
             "tags": tags,
         });
-        if let Some(url) = ctx.monitor.as_ref().and_then(|m| m.url.clone()).filter(|u| !u.is_empty() && u != "https://") {
-            data["actions"] = json!([{"action": "view", "label": format!("Open {monitor_name}"), "url": url}]);
+        if let Some(url) = ctx
+            .monitor
+            .as_ref()
+            .and_then(|m| m.url.clone())
+            .filter(|u| !u.is_empty() && u != "https://")
+        {
+            data["actions"] =
+                json!([{"action": "view", "label": format!("Open {monitor_name}"), "url": url}]);
         }
         if let Some(icon) = cfg_opt(config, "ntfyIcon") {
             data["icon"] = icon.into();
@@ -128,14 +173,22 @@ mod tests {
     use kuma_plugin::kuma_core::MonitorTag;
 
     fn config(url: &str) -> JsonMap {
-        cfg(json!({"ntfyserverurl": url, "ntfytopic": "alerts", "ntfyPriority": 3, "ntfyAuthenticationMethod": "accessToken",
-            "ntfyaccesstoken": "tk", "ntfyCall": "yes"}))
+        cfg(
+            json!({"ntfyserverurl": url, "ntfytopic": "alerts", "ntfyPriority": 3, "ntfyAuthenticationMethod": "accessToken",
+            "ntfyaccesstoken": "tk", "ntfyCall": "yes"}),
+        )
     }
 
     #[tokio::test]
     async fn test_message() {
         let m = mock(200, "{}").await;
-        assert_eq!(Ntfy.send(&config(&m.url), &test_ctx()).await.ok().as_deref(), Some("Sent Successfully."));
+        assert_eq!(
+            Ntfy.send(&config(&m.url), &test_ctx())
+                .await
+                .ok()
+                .as_deref(),
+            Some("Sent Successfully.")
+        );
         let r = m.one();
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/"));
         assert_eq!(r.header("authorization"), "Bearer tk");
@@ -152,13 +205,22 @@ mod tests {
         let mut down = down_ctx();
         if let Some(mon) = down.monitor.as_mut() {
             mon.tags = vec![
-                MonitorTag { name: "env".into(), value: "prod".into(), ..Default::default() },
-                MonitorTag { name: "web".into(), ..Default::default() },
+                MonitorTag {
+                    name: "env".into(),
+                    value: "prod".into(),
+                    ..Default::default()
+                },
+                MonitorTag {
+                    name: "web".into(),
+                    ..Default::default()
+                },
             ];
         }
         let mut c = config(&m.url);
         c.insert("ntfyAuthenticationMethod".into(), "usernamePassword".into());
-        c.extend(cfg(json!({"ntfyusername": "u", "ntfypassword": "p", "ntfyIcon": "https://i.test/x.png"})));
+        c.extend(cfg(
+            json!({"ntfyusername": "u", "ntfypassword": "p", "ntfyIcon": "https://i.test/x.png"}),
+        ));
         Ntfy.send(&c, &down).await.ok();
         Ntfy.send(&c, &up_ctx()).await.ok();
         let r = m.requests();

@@ -27,11 +27,17 @@ impl Notifier for Turbosmtp {
         vec![
             Field::password("turbosmtpConsumerKey", "Consumer Key").required(),
             Field::password("turbosmtpConsumerSecret", "Consumer Secret").required(),
-            Field::select("turbosmtpRegion", "Region", &[("us", "US (Default)"), ("eu", "EU")])
-                .required()
-                .default_value("us"),
+            Field::select(
+                "turbosmtpRegion",
+                "Region",
+                &[("us", "US (Default)"), ("eu", "EU")],
+            )
+            .required()
+            .default_value("us"),
             Field::text("turbosmtpFromEmail", "From Email").required(),
-            Field::text("turbosmtpToEmail", "To Email").required().help(sep),
+            Field::text("turbosmtpToEmail", "To Email")
+                .required()
+                .help(sep),
             Field::text("turbosmtpCcEmail", "CC").help(sep),
             Field::text("turbosmtpBccEmail", "BCC").help(sep),
             Field::text("turbosmtpSubject", "Subject:")
@@ -40,13 +46,23 @@ impl Notifier for Turbosmtp {
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
-        let host = if cfg_str(config, "turbosmtpRegion") == "eu" { "api.eu.turbo-smtp.com" } else { "api.turbo-smtp.com" };
+        let host = if cfg_str(config, "turbosmtpRegion") == "eu" {
+            "api.eu.turbo-smtp.com"
+        } else {
+            "api.turbo-smtp.com"
+        };
         let mut data = JsonMap::new();
-        data.insert("from".into(), json!(cfg_str(config, "turbosmtpFromEmail").trim()));
+        data.insert(
+            "from".into(),
+            json!(cfg_str(config, "turbosmtpFromEmail").trim()),
+        );
         copy_keys(&mut data, config, &[("to", "turbosmtpToEmail")]);
         data.insert(
             "subject".into(),
-            json!(cfg_opt(config, "turbosmtpSubject").unwrap_or_else(|| "Notification from Your Uptime Kuma".into())),
+            json!(
+                cfg_opt(config, "turbosmtpSubject")
+                    .unwrap_or_else(|| "Notification from Your Uptime Kuma".into())
+            ),
         );
         data.insert("content".into(), json!(ctx.msg));
         if let Some(cc) = cfg_opt(config, "turbosmtpCcEmail") {
@@ -74,10 +90,15 @@ mod tests {
     #[tokio::test]
     async fn sends_mail() {
         let m = mock(200, r#"{"message":"OK"}"#).await;
-        let c = cfg(json!({"turbosmtpConsumerKey": "ck", "turbosmtpConsumerSecret": "cs", "turbosmtpRegion": "eu",
+        let c = cfg(
+            json!({"turbosmtpConsumerKey": "ck", "turbosmtpConsumerSecret": "cs", "turbosmtpRegion": "eu",
             "turbosmtpFromEmail": " from@x.io ", "turbosmtpToEmail": "a@x.io", "turbosmtpCcEmail": "b@x.io , c@x.io",
-            "turbosmtpSubject": ""}));
-        assert_eq!(Turbosmtp.send(&c, &ctx_down()).await.ok().as_deref(), Some(SENT));
+            "turbosmtpSubject": ""}),
+        );
+        assert_eq!(
+            Turbosmtp.send(&c, &ctx_down()).await.ok().as_deref(),
+            Some(SENT)
+        );
         let r = m.one();
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/api/v2/mail/send"));
         assert_eq!(r.header("consumerkey"), "ck");

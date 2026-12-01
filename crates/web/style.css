@@ -231,6 +231,7 @@ textarea.form-control { resize: vertical; }
 .ping-chart .line { fill: none; stroke: var(--primary); stroke-width: 2; vector-effect: non-scaling-stroke; }
 .ping-chart .band { fill: color-mix(in srgb, var(--primary) 20%, transparent); stroke: none; }
 .ping-chart .bar-down { fill: color-mix(in srgb, var(--danger) 35%, transparent); }
+.ping-chart .dot { fill: var(--primary); }
 .ping-chart .bar-maint { fill: color-mix(in srgb, var(--maintenance) 30%, transparent); }
 .chart-empty { text-align: center; color: var(--muted); }
 
@@ -244,9 +245,9 @@ textarea.form-control { resize: vertical; }
 .condition-group { border: 1px solid var(--border); border-radius: 10px; padding: .6rem; display: grid; gap: .5rem; }
 
 /* modal, toast */
-.modal-backdrop { position: fixed; inset: 0; z-index: 1000; background: rgba(0, 0, 0, .5); display: flex; align-items: flex-start; justify-content: center; padding: 8vh 1rem 1rem; overflow-y: auto; }
-.modal { background: var(--box); color: var(--text); border-radius: 12px; width: 100%; max-width: 500px; box-shadow: var(--shadow); }
-.modal.modal-lg { max-width: 800px; }
+dialog.modal { padding: 0; border: 0; background: var(--box); color: var(--text); border-radius: 12px; width: calc(100% - 2rem); max-width: 500px; box-shadow: var(--shadow); margin: 8vh auto auto; }
+dialog.modal.modal-lg { max-width: 800px; }
+dialog.modal::backdrop { background: rgba(0, 0, 0, .5); }
 .modal-header, .modal-footer { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: 1rem; }
 .modal-header { border-bottom: 1px solid var(--border); }
 .modal-footer { border-top: 1px solid var(--border); justify-content: flex-end; }
@@ -265,3 +266,10 @@ textarea.form-control { resize: vertical; }
   .app-header { padding: .6rem 1rem; }
   .app-main { padding: 0 .75rem 1.5rem; }
 }
+
+/* elapsed-time row under full-size heartbeat bars (styleElapsedTime) */
+.hp-elapsed { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.connecting-line { flex: 1; height: 1px; background: var(--border); }
+/* heartbeatBarTheme = normal: bar beside the name in the monitor list */
+.monitor-link.bar-normal { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 .5rem; align-items: center; }
+.monitor-link.bar-normal .hp-bar { grid-column: 2; grid-row: 1 / span 2; }

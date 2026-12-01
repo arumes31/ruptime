@@ -31,7 +31,10 @@ impl Notifier for Bitrix24 {
             ("ATTACH[COLOR]", color.into()),
             ("ATTACH[BLOCKS][0][MESSAGE]", ctx.msg.clone()),
         ];
-        let url = format!("{}/im.notify.system.add.json", cfg_str(config, "bitrix24WebhookURL"));
+        let url = format!(
+            "{}/im.notify.system.add.json",
+            cfg_str(config, "bitrix24WebhookURL")
+        );
         nu::send(ctx.http.get(url).query(&params)).await?;
         Ok(nu::SENT.into())
     }
@@ -46,17 +49,30 @@ mod tests {
     #[tokio::test]
     async fn sends_get() {
         let m = mock(200, "{}").await;
-        let c = cfg(json!({"bitrix24WebhookURL": format!("{}/rest/1/abc", m.url), "bitrix24UserID": "7"}));
+        let c = cfg(
+            json!({"bitrix24WebhookURL": format!("{}/rest/1/abc", m.url), "bitrix24UserID": "7"}),
+        );
         for ctx in [test_ctx(), up_ctx()] {
-            assert_eq!(Bitrix24.send(&c, &ctx).await.ok().as_deref(), Some("Sent Successfully."));
+            assert_eq!(
+                Bitrix24.send(&c, &ctx).await.ok().as_deref(),
+                Some("Sent Successfully.")
+            );
         }
         let r = m.requests();
-        assert_eq!((r[0].method.as_str(), r[0].path()), ("GET", "/rest/1/abc/im.notify.system.add.json"));
+        assert_eq!(
+            (r[0].method.as_str(), r[0].path()),
+            ("GET", "/rest/1/abc/im.notify.system.add.json")
+        );
         let q = |color: &str, msg: &str| -> Vec<(String, String)> {
-            [("user_id", "7"), ("message", "[B]Uptime Kuma[/B]"), ("ATTACH[COLOR]", color), ("ATTACH[BLOCKS][0][MESSAGE]", msg)]
-                .iter()
-                .map(|(a, b)| (a.to_string(), b.to_string()))
-                .collect()
+            [
+                ("user_id", "7"),
+                ("message", "[B]Uptime Kuma[/B]"),
+                ("ATTACH[COLOR]", color),
+                ("ATTACH[BLOCKS][0][MESSAGE]", msg),
+            ]
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
         };
         assert_eq!(r[0].query(), q("#67b518", "Test message"));
         assert_eq!(r[1].query(), q("#b73419", "[My Site] [✅ Up] beat msg"));

@@ -28,10 +28,12 @@ async fn store(db: &PgPool, monitor_id: i64, tls: &TlsInfo) -> anyhow::Result<()
     if let Some(old) = load(db, monitor_id).await?
         && (old.subject != tls.subject || old.valid_to != tls.valid_to)
     {
-        sqlx::query("DELETE FROM notification_sent_history WHERE type = 'certificate' AND monitor_id = $1")
-            .bind(monitor_id)
-            .execute(db)
-            .await?;
+        sqlx::query(
+            "DELETE FROM notification_sent_history WHERE type = 'certificate' AND monitor_id = $1",
+        )
+        .bind(monitor_id)
+        .execute(db)
+        .await?;
     }
     sqlx::query(
         "INSERT INTO monitor_tls_info (monitor_id, valid, valid_to, days_remaining, subject, issuer, updated_at)
@@ -68,14 +70,19 @@ async fn notify_days(db: &PgPool) -> anyhow::Result<Vec<i64>> {
     match parsed {
         Some(days) => Ok(days),
         None => {
-            kuma_state::set_setting(db, "tlsExpiryNotifyDays", &serde_json::json!([7, 14, 21])).await?;
+            kuma_state::set_setting(db, "tlsExpiryNotifyDays", &serde_json::json!([7, 14, 21]))
+                .await?;
             Ok(vec![7, 14, 21])
         }
     }
 }
 
 /// Upstream `handleTlsInfo`.
-pub(crate) async fn handle(state: &AppState, monitor: &Monitor, tls: &TlsInfo) -> anyhow::Result<()> {
+pub(crate) async fn handle(
+    state: &AppState,
+    monitor: &Monitor,
+    tls: &TlsInfo,
+) -> anyhow::Result<()> {
     store(&state.db, monitor.id, tls).await?;
     if monitor.ignore_tls || !monitor.expiry_notification {
         return Ok(());
@@ -109,7 +116,15 @@ pub(crate) async fn handle(state: &AppState, monitor: &Monitor, tls: &TlsInfo) -
         );
         let mut any_sent = false;
         for n in &notifications {
-            let ctx = NotifyContext { msg: msg.clone(), monitor: None, heartbeat: None, http: state.http.clone(), base_url: None };
+            let ctx = NotifyContext {
+                msg: msg.clone(),
+                monitor: None,
+                heartbeat: None,
+                http: state.http.clone(),
+                base_url: None,
+                timezone: crate::beat::notify_timezone(&state.db).await,
+                last_down_time: None,
+            };
             match crate::notify::send(state, n, ctx).await {
                 Ok(_) => any_sent = true,
                 Err(e) => tracing::error!("Cannot send cert notification to {}: {e}", n.name),

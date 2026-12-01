@@ -96,22 +96,35 @@ mod tests {
     #[tokio::test]
     async fn sends_to_each_chat() {
         let m = mock(200, "{}").await;
-        let c = cfg(json!({"openwaApiUrl": format!("{}//", m.url), "openwaApiKey": "k", "openwaSession": "my s",
-            "openwaChatId": " 1@c.us, ,2@g.us "}));
-        assert_eq!(Openwa.send(&c, &ctx_test()).await.ok().as_deref(), Some(SENT));
+        let c = cfg(
+            json!({"openwaApiUrl": format!("{}//", m.url), "openwaApiKey": "k", "openwaSession": "my s",
+            "openwaChatId": " 1@c.us, ,2@g.us "}),
+        );
+        assert_eq!(
+            Openwa.send(&c, &ctx_test()).await.ok().as_deref(),
+            Some(SENT)
+        );
         let r = m.reqs();
         assert_eq!(r.len(), 2);
-        assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/api/sessions/my%20s/messages/send-text"));
+        assert_eq!(
+            (r[0].method.as_str(), r[0].path()),
+            ("POST", "/api/sessions/my%20s/messages/send-text")
+        );
         assert_eq!(r[0].header("x-api-key"), "k");
-        assert_eq!(r[0].json(), json!({"chatId": "1@c.us", "text": "Uptime Kuma Testing"}));
+        assert_eq!(
+            r[0].json(),
+            json!({"chatId": "1@c.us", "text": "Uptime Kuma Testing"})
+        );
         assert_eq!(r[1].json()["chatId"], "2@g.us");
     }
 
     #[tokio::test]
     async fn custom_message_down() {
         let m = mock(200, "{}").await;
-        let c = cfg(json!({"openwaApiUrl": m.url, "openwaSession": "default", "openwaChatId": "1@c.us",
-            "openwaUseCustomMessage": true, "openwaCustomMessage": "[{{ name }}] [{{ status }}]"}));
+        let c = cfg(
+            json!({"openwaApiUrl": m.url, "openwaSession": "default", "openwaChatId": "1@c.us",
+            "openwaUseCustomMessage": true, "openwaCustomMessage": "[{{ name }}] [{{ status }}]"}),
+        );
         Openwa.send(&c, &ctx_down()).await.ok();
         assert_eq!(m.one().json()["text"], "[My Site] [🔴 Down]");
     }
@@ -119,7 +132,11 @@ mod tests {
     #[tokio::test]
     async fn no_chat_id() {
         let c = cfg(json!({"openwaApiUrl": "http://127.0.0.1:9", "openwaChatId": " , "}));
-        let e = Openwa.send(&c, &ctx_test()).await.err().map(|e| e.to_string());
+        let e = Openwa
+            .send(&c, &ctx_test())
+            .await
+            .err()
+            .map(|e| e.to_string());
         assert_eq!(e.as_deref(), Some("No valid OpenWA chat ID found."));
     }
 

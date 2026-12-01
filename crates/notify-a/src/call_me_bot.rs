@@ -20,7 +20,8 @@ impl Notifier for CallMeBot {
             .help("Generate an endpoint for WhatsApp, Telegram Call or Facebook Messenger at https://www.callmebot.com. You might get rate limited.")]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
-        let mut url = url::Url::parse(&cfg_str(config, "callMeBotEndpoint")).map_err(|e| anyhow::anyhow!("Invalid URL: {e}"))?;
+        let mut url = url::Url::parse(&cfg_str(config, "callMeBotEndpoint"))
+            .map_err(|e| anyhow::anyhow!("Invalid URL: {e}"))?;
         // URLSearchParams.set: first `text` replaced in place, other `text` pairs dropped, else appended
         let mut pairs: Vec<(String, String)> = vec![];
         let mut set = false;
@@ -50,13 +51,27 @@ mod tests {
     #[tokio::test]
     async fn sets_text() {
         let m = mock(200, "ok").await;
-        let c = cfg(json!({"callMeBotEndpoint": format!("{}/whatsapp.php?phone=1&text=old&apikey=k", m.url)}));
+        let c = cfg(
+            json!({"callMeBotEndpoint": format!("{}/whatsapp.php?phone=1&text=old&apikey=k", m.url)}),
+        );
         for ctx in [test_ctx(), down_ctx()] {
-            assert_eq!(CallMeBot.send(&c, &ctx).await.ok().as_deref(), Some("Sent Successfully."));
+            assert_eq!(
+                CallMeBot.send(&c, &ctx).await.ok().as_deref(),
+                Some("Sent Successfully.")
+            );
         }
         let r = m.requests();
-        assert_eq!((r[0].method.as_str(), r[0].path()), ("GET", "/whatsapp.php"));
-        let q = |t: &str| vec![("phone".to_string(), "1".to_string()), ("text".into(), t.to_string()), ("apikey".into(), "k".into())];
+        assert_eq!(
+            (r[0].method.as_str(), r[0].path()),
+            ("GET", "/whatsapp.php")
+        );
+        let q = |t: &str| {
+            vec![
+                ("phone".to_string(), "1".to_string()),
+                ("text".into(), t.to_string()),
+                ("apikey".into(), "k".into()),
+            ]
+        };
         assert_eq!(r[0].query(), q("Test message"));
         assert_eq!(r[1].query(), q("[My Site] [🔴 Down] beat msg"));
     }

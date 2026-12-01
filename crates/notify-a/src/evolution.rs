@@ -23,7 +23,8 @@ impl Notifier for Evolution {
             Field::text("evolutionApiUrl", "API URL").placeholder("https://evoapicloud.com/"),
             Field::password("evolutionAuthToken", "Token").required(),
             Field::text("evolutionRecipient", "Phone Number / Contact ID / Group ID").required(),
-            Field::bool("evolutionUseCustomMessage", "Custom Message (optional)").help("Leave empty to use the default message."),
+            Field::bool("evolutionUseCustomMessage", "Custom Message (optional)")
+                .help("Leave empty to use the default message."),
             Field::textarea("evolutionCustomMessage", "Custom Message"),
         ]
     }
@@ -35,7 +36,8 @@ impl Notifier for Evolution {
             ctx.msg.clone()
         };
         // upstream default host (sic)
-        let base = cfg_opt(config, "evolutionApiUrl").unwrap_or_else(|| "https://evolapicloud.com/".into());
+        let base = cfg_opt(config, "evolutionApiUrl")
+            .unwrap_or_else(|| "https://evolapicloud.com/".into());
         let url = format!(
             "{}/message/sendText/{}",
             base.trim_end_matches('/'),
@@ -60,17 +62,31 @@ mod tests {
     #[tokio::test]
     async fn sends_default_and_custom() {
         let m = mock(200, "{}").await;
-        let mut c = cfg(json!({"evolutionApiUrl": format!("{}//", m.url), "evolutionInstanceName": "my inst",
-            "evolutionAuthToken": "t", "evolutionRecipient": "123"}));
-        assert_eq!(Evolution.send(&c, &test_ctx()).await.ok().as_deref(), Some("Sent Successfully."));
+        let mut c = cfg(
+            json!({"evolutionApiUrl": format!("{}//", m.url), "evolutionInstanceName": "my inst",
+            "evolutionAuthToken": "t", "evolutionRecipient": "123"}),
+        );
+        assert_eq!(
+            Evolution.send(&c, &test_ctx()).await.ok().as_deref(),
+            Some("Sent Successfully.")
+        );
         c.insert("evolutionUseCustomMessage".into(), true.into());
-        c.insert("evolutionCustomMessage".into(), "{{name}} is {{status}}".into());
+        c.insert(
+            "evolutionCustomMessage".into(),
+            "{{name}} is {{status}}".into(),
+        );
         Evolution.send(&c, &down_ctx()).await.ok();
         let r = m.requests();
-        assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/message/sendText/my%20inst"));
+        assert_eq!(
+            (r[0].method.as_str(), r[0].path()),
+            ("POST", "/message/sendText/my%20inst")
+        );
         assert_eq!(r[0].header("apikey"), "t");
         assert_eq!(r[0].header("content-type"), "application/json");
-        assert_eq!(r[0].json(), json!({"number": "123", "text": "Test message"}));
+        assert_eq!(
+            r[0].json(),
+            json!({"number": "123", "text": "Test message"})
+        );
         assert_eq!(r[1].json()["text"], "My Site is 🔴 Down");
     }
 }

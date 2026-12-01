@@ -24,13 +24,17 @@ impl Notifier for SmsPlanet {
             Field::textarea("smsplanetPhoneNumbers", "Phone numbers")
                 .required()
                 .placeholder("Example: +48123456789,+48111222333"),
-            Field::text("smsplanetSenderName", "Sender name").help("Needs to be approved in the client panel"),
+            Field::text("smsplanetSenderName", "Sender name")
+                .help("Needs to be approved in the client panel"),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
         // axios turns the object into multipart fields, skipping undefined values
         let mut form = Form::new();
-        for (field, key) in [("from", "smsplanetSenderName"), ("to", "smsplanetPhoneNumbers")] {
+        for (field, key) in [
+            ("from", "smsplanetSenderName"),
+            ("to", "smsplanetPhoneNumbers"),
+        ] {
             if config.get(key).is_some() {
                 form = form.text(field, cfg_str(config, key));
             }
@@ -50,7 +54,9 @@ impl Notifier for SmsPlanet {
         };
         if !ok {
             let err = match data.get("errorMsg") {
-                None | Some(Value::Null) => "SMSPlanet server did not respond with the expected result".to_string(),
+                None | Some(Value::Null) => {
+                    "SMSPlanet server did not respond with the expected result".to_string()
+                }
                 Some(Value::String(s)) => s.clone(),
                 Some(v) => v.to_string(),
             };
@@ -69,8 +75,13 @@ mod tests {
     #[tokio::test]
     async fn sends_multipart() {
         let m = mock(200, r#"{"messageId":123}"#).await;
-        let c = cfg(json!({"smsplanetApiToken": "tok", "smsplanetPhoneNumbers": "+48123", "smsplanetSenderName": "Kuma"}));
-        assert_eq!(SmsPlanet.send(&c, &ctx_down()).await.ok().as_deref(), Some(SENT));
+        let c = cfg(
+            json!({"smsplanetApiToken": "tok", "smsplanetPhoneNumbers": "+48123", "smsplanetSenderName": "Kuma"}),
+        );
+        assert_eq!(
+            SmsPlanet.send(&c, &ctx_down()).await.ok().as_deref(),
+            Some(SENT)
+        );
         let r = m.one();
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/sms"));
         assert_eq!(r.header("authorization"), "Bearer tok");
@@ -84,7 +95,11 @@ mod tests {
     #[tokio::test]
     async fn error_msg() {
         let _m = mock(200, r#"{"errorMsg":"bad token"}"#).await;
-        let e = SmsPlanet.send(&cfg(json!({})), &ctx_test()).await.err().map(|e| e.to_string());
+        let e = SmsPlanet
+            .send(&cfg(json!({})), &ctx_test())
+            .await
+            .err()
+            .map(|e| e.to_string());
         assert_eq!(e.as_deref(), Some("bad token"));
     }
 }

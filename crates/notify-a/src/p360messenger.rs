@@ -3,7 +3,7 @@ use kuma_plugin::async_trait::async_trait;
 use kuma_plugin::kuma_core::{Field, JsonMap, Monitor};
 use kuma_plugin::notify_util::{self as nu, cfg_bool, cfg_opt, cfg_str};
 use kuma_plugin::{Notifier, NotifyContext};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub struct P360messenger;
 
@@ -13,7 +13,9 @@ const BASE: &str = "https://api.360messenger.com";
 fn apply_template(template: &str, msg: &str, monitor: Option<&Monitor>) -> String {
     let mut r = template.to_string();
     if let Some(m) = monitor {
-        r = r.replace("{{ monitorJSON['name'] }}", &m.name).replace("{{ monitorJSON['url'] }}", m.url.as_deref().unwrap_or(""));
+        r = r
+            .replace("{{ monitorJSON['name'] }}", &m.name)
+            .replace("{{ monitorJSON['url'] }}", m.url.as_deref().unwrap_or(""));
     }
     r = r.replace("{{ msg }}", msg);
     let (open, close) = ("{% if monitorJSON %}", "{% endif %}");
@@ -33,13 +35,24 @@ fn apply_template(template: &str, msg: &str, monitor: Option<&Monitor>) -> Strin
 }
 
 fn split_list(s: &str) -> Vec<String> {
-    s.split([';', ',']).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect()
+    s.split([';', ','])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
 }
 
 fn group_ids(config: &JsonMap) -> Vec<String> {
     let raw = match config.get("Whatsapp360messengerGroupIds") {
-        Some(v) if !matches!(v, Value::Null) && cfg_bool(config, "Whatsapp360messengerGroupIds") => v.clone(),
-        _ => config.get("Whatsapp360messengerGroupId").cloned().unwrap_or(Value::Null),
+        Some(v)
+            if !matches!(v, Value::Null) && cfg_bool(config, "Whatsapp360messengerGroupIds") =>
+        {
+            v.clone()
+        }
+        _ => config
+            .get("Whatsapp360messengerGroupId")
+            .cloned()
+            .unwrap_or(Value::Null),
     };
     match raw {
         Value::Array(a) => a
@@ -72,12 +85,25 @@ async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::R
     if recipients.is_empty() && groups.is_empty() {
         anyhow::bail!("No recipient or group specified");
     }
-    let auth = format!("Bearer {}", cfg_str(config, "Whatsapp360messengerAuthToken"));
+    let auth = format!(
+        "Bearer {}",
+        cfg_str(config, "Whatsapp360messengerAuthToken")
+    );
     let post = |path: &str, body: Value| {
-        nu::send(ctx.http.post(format!("{base}{path}")).header("Accept", "application/json").header("Authorization", auth.clone()).json(&body))
+        nu::send(
+            ctx.http
+                .post(format!("{base}{path}"))
+                .header("Accept", "application/json")
+                .header("Authorization", auth.clone())
+                .json(&body),
+        )
     };
     for r in &recipients {
-        post("/v2/sendMessage", json!({"phonenumber": r, "text": message})).await?;
+        post(
+            "/v2/sendMessage",
+            json!({"phonenumber": r, "text": message}),
+        )
+        .await?;
     }
     for g in &groups {
         post("/v2/sendGroup", json!({"groupId": g, "text": message})).await?;
@@ -127,33 +153,64 @@ mod tests {
     #[tokio::test]
     async fn recipients_and_groups() {
         let m = mock(200, "{}").await;
-        let c = cfg(json!({"Whatsapp360messengerAuthToken": "k", "Whatsapp360messengerRecipient": "111; 222,",
-            "Whatsapp360messengerGroupIds": [{"id": "g1", "label": "g1 - x"}, "g2"]}));
+        let c = cfg(
+            json!({"Whatsapp360messengerAuthToken": "k", "Whatsapp360messengerRecipient": "111; 222,",
+            "Whatsapp360messengerGroupIds": [{"id": "g1", "label": "g1 - x"}, "g2"]}),
+        );
         let r = send_to(&m.url, &c, &test_ctx()).await;
-        assert_eq!(r.ok().as_deref(), Some("Sent Successfully. (Sent to 2 recipient(s) and 2 group(s))"));
+        assert_eq!(
+            r.ok().as_deref(),
+            Some("Sent Successfully. (Sent to 2 recipient(s) and 2 group(s))")
+        );
         let r = m.requests();
-        assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/v2/sendMessage"));
+        assert_eq!(
+            (r[0].method.as_str(), r[0].path()),
+            ("POST", "/v2/sendMessage")
+        );
         assert_eq!(r[0].header("authorization"), "Bearer k");
-        assert_eq!(r[0].json(), json!({"phonenumber": "111", "text": "Test message"}));
+        assert_eq!(
+            r[0].json(),
+            json!({"phonenumber": "111", "text": "Test message"})
+        );
         assert_eq!(r[1].json()["phonenumber"], "222");
-        assert_eq!((r[2].path(), r[2].json()), ("/v2/sendGroup", json!({"groupId": "g1", "text": "Test message"})));
+        assert_eq!(
+            (r[2].path(), r[2].json()),
+            (
+                "/v2/sendGroup",
+                json!({"groupId": "g1", "text": "Test message"})
+            )
+        );
         assert_eq!(r[3].json()["groupId"], "g2");
     }
 
     #[tokio::test]
     async fn template_on_down() {
         let m = mock(200, "{}").await;
-        let c = cfg(json!({"Whatsapp360messengerAuthToken": "k", "Whatsapp360messengerGroupId": "g9",
+        let c = cfg(
+            json!({"Whatsapp360messengerAuthToken": "k", "Whatsapp360messengerGroupId": "g9",
             "Whatsapp360messengerUseTemplate": true,
-            "Whatsapp360messengerTemplate": "Alert{% if monitorJSON %} - {{ monitorJSON['name'] }}{% endif %}\n{{ msg }}"}));
-        assert_eq!(send_to(&m.url, &c, &down_ctx()).await.ok().as_deref(), Some("Sent Successfully. (Sent to 1 group(s))"));
-        assert_eq!(m.one().json()["text"], "Alert - My Site\n[My Site] [🔴 Down] beat msg");
-        assert_eq!(apply_template("A{% if monitorJSON %} x{% endif %}", "m", None), "A");
+            "Whatsapp360messengerTemplate": "Alert{% if monitorJSON %} - {{ monitorJSON['name'] }}{% endif %}\n{{ msg }}"}),
+        );
+        assert_eq!(
+            send_to(&m.url, &c, &down_ctx()).await.ok().as_deref(),
+            Some("Sent Successfully. (Sent to 1 group(s))")
+        );
+        assert_eq!(
+            m.one().json()["text"],
+            "Alert - My Site\n[My Site] [🔴 Down] beat msg"
+        );
+        assert_eq!(
+            apply_template("A{% if monitorJSON %} x{% endif %}", "m", None),
+            "A"
+        );
     }
 
     #[tokio::test]
     async fn requires_target() {
-        let e = send_to("http://127.0.0.1:1", &cfg(json!({})), &test_ctx()).await.err().map(|e| e.to_string());
+        let e = send_to("http://127.0.0.1:1", &cfg(json!({})), &test_ctx())
+            .await
+            .err()
+            .map(|e| e.to_string());
         assert_eq!(e.as_deref(), Some("No recipient or group specified"));
     }
 }

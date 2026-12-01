@@ -5,7 +5,7 @@ use kuma_plugin::async_trait::async_trait;
 use kuma_plugin::kuma_core::{Field, JsonMap, Status};
 use kuma_plugin::notify_util::{self as nu, cfg_str};
 use kuma_plugin::{Notifier, NotifyContext};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use kuma_plugin::notify_util::encode_uri_component;
 
@@ -26,7 +26,11 @@ fn status_to_string(s: Status) -> String {
 }
 
 fn list(config: &JsonMap, key: &str) -> Vec<Value> {
-    config.get(key).and_then(Value::as_array).cloned().unwrap_or_default()
+    config
+        .get(key)
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
 }
 
 #[async_trait]
@@ -61,14 +65,38 @@ impl Notifier for Dingding {
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
         let mentioning = cfg_str(config, "mentioning");
-        let mobiles = if mentioning == "specify-mobiles" { list(config, "mobileList") } else { vec![] };
-        let users = if mentioning == "specify-users" { list(config, "userList") } else { vec![] };
-        // upstream operator precedence: a newline when anyone is listed, nothing otherwise
-        let mention = if mobiles.is_empty() && users.is_empty() { "" } else { "\n" };
-        let at = json!({"isAtAll": mentioning == "everyone", "atUserIds": users, "atMobiles": mobiles});
+        let mobiles = if mentioning == "specify-mobiles" {
+            list(config, "mobileList")
+        } else {
+            vec![]
+        };
+        let users = if mentioning == "specify-users" {
+            list(config, "userList")
+        } else {
+            vec![]
+        };
+        // DingTalk only notifies members whose @id is in the text; upstream means "\n@a @b"
+        // (an operator-precedence bug there drops the ids).
+        let ids: Vec<String> = mobiles
+            .iter()
+            .chain(&users)
+            .map(|v| {
+                format!(
+                    "@{}",
+                    v.as_str().map_or_else(|| v.to_string(), str::to_string)
+                )
+            })
+            .collect();
+        let mention = if ids.is_empty() {
+            String::new()
+        } else {
+            format!("\n{}", ids.join(" "))
+        };
+        let at =
+            json!({"isAtAll": mentioning == "everyone", "atUserIds": users, "atMobiles": mobiles});
         let params = match (&ctx.heartbeat, &ctx.monitor) {
             (Some(h), m) => {
-                let hb = nu::heartbeat_json(h);
+                let hb = nu::heartbeat_json(h, ctx);
                 let name = m.as_ref().map(|m| m.name.as_str()).unwrap_or_default();
                 let st = status_to_string(h.status);
                 json!({
@@ -82,7 +110,9 @@ impl Notifier for Dingding {
                     "at": at,
                 })
             }
-            (None, _) => json!({"msgtype": "text", "text": {"content": format!("{}{mention}", ctx.msg)}, "at": at}),
+            (None, _) => {
+                json!({"msgtype": "text", "text": {"content": format!("{}{mention}", ctx.msg)}, "at": at})
+            }
         };
         let timestamp = chrono::Utc::now().timestamp_millis();
         let url = format!(
@@ -90,7 +120,13 @@ impl Notifier for Dingding {
             cfg_str(config, "webHookUrl"),
             encode_uri_component(&sign(timestamp, &cfg_str(config, "secretKey"))?)
         );
-        let resp = nu::send(ctx.http.post(url).header("Content-Type", "application/json").body(params.to_string())).await?;
+        let resp = nu::send(
+            ctx.http
+                .post(url)
+                .header("Content-Type", "application/json")
+                .body(params.to_string()),
+        )
+        .await?;
         let data = nu::json_body(resp).await?;
         match data["errmsg"].as_str() {
             Some("ok") => Ok(nu::SENT.into()),
@@ -106,7 +142,12 @@ mod tests {
 
     fn check_sign(r: &Captured) {
         let q = r.query();
-        let get = |k: &str| q.iter().find(|(a, _)| a == k).map(|(_, v)| v.clone()).unwrap_or_default();
+        let get = |k: &str| {
+            q.iter()
+                .find(|(a, _)| a == k)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default()
+        };
         let ts: i64 = get("timestamp").parse().unwrap_or_default();
         assert_eq!(get("sign"), sign(ts, "sec").unwrap_or_default());
         assert_eq!(get("access_token"), "x");
@@ -115,9 +156,14 @@ mod tests {
     #[tokio::test]
     async fn text_and_markdown() {
         let m = mock(200, r#"{"errcode":0,"errmsg":"ok"}"#).await;
-        let c = cfg(json!({"webHookUrl": format!("{}/robot/send?access_token=x", m.url), "secretKey": "sec",
-            "mentioning": "specify-mobiles", "mobileList": ["138"]}));
-        assert_eq!(Dingding.send(&c, &test_ctx()).await.ok().as_deref(), Some("Sent Successfully."));
+        let c = cfg(
+            json!({"webHookUrl": format!("{}/robot/send?access_token=x", m.url), "secretKey": "sec",
+            "mentioning": "specify-mobiles", "mobileList": ["138"]}),
+        );
+        assert_eq!(
+            Dingding.send(&c, &test_ctx()).await.ok().as_deref(),
+            Some("Sent Successfully.")
+        );
         Dingding.send(&c, &down_ctx()).await.ok();
         let r = m.requests();
         assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/robot/send"));
@@ -125,16 +171,29 @@ mod tests {
         check_sign(&r[0]);
         assert_eq!(
             r[0].json(),
-            json!({"msgtype": "text", "text": {"content": "Test message\n"}, "at": {"isAtAll": false, "atUserIds": [], "atMobiles": ["138"]}})
+            json!({"msgtype": "text", "text": {"content": "Test message\n@138"}, "at": {"isAtAll": false, "atUserIds": [], "atMobiles": ["138"]}})
         );
         assert_eq!(r[1].json()["markdown"]["title"], "[DOWN] My Site");
-        assert_eq!(r[1].json()["markdown"]["text"], "## [DOWN] My Site \n> beat msg\n> Time (UTC): 2023-11-14 22:13:20\n");
+        assert_eq!(
+            r[1].json()["markdown"]["text"],
+            "## [DOWN] My Site \n> beat msg\n> Time (UTC): 2023-11-14 22:13:20\n@138"
+        );
     }
 
     #[tokio::test]
     async fn errmsg_is_error() {
         let m = mock(200, r#"{"errcode":310000,"errmsg":"sign not match"}"#).await;
-        let c = cfg(json!({"webHookUrl": format!("{}/robot/send?access_token=x", m.url), "secretKey": "sec"}));
-        assert_eq!(Dingding.send(&c, &up_ctx()).await.err().map(|e| e.to_string()).as_deref(), Some("sign not match"));
+        let c = cfg(
+            json!({"webHookUrl": format!("{}/robot/send?access_token=x", m.url), "secretKey": "sec"}),
+        );
+        assert_eq!(
+            Dingding
+                .send(&c, &up_ctx())
+                .await
+                .err()
+                .map(|e| e.to_string())
+                .as_deref(),
+            Some("sign not match")
+        );
     }
 }

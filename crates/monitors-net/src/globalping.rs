@@ -1,10 +1,8 @@
 //! Monitor type `globalping`. Upstream: `server/monitor-types/globalping.js` (globalping client
 //! library); here the REST API is called directly: POST /v1/measurements, then poll
 //! GET /v1/measurements/:id until it is no longer "in-progress".
-//!
-//! Gap: upstream reads the API token from the `globalpingApiToken` setting; the check context
-//! has no settings access, so the token comes from the `GLOBALPING_API_TOKEN` environment variable.
-use std::time::{Duration, Instant};
+//! The API token is the `globalpingApiToken` setting.
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use kuma_plugin::async_trait::async_trait;
@@ -394,7 +392,6 @@ async fn await_measurement(
     api: &str,
     token: Option<&str>,
     id: &str,
-    deadline: Instant,
 ) -> anyhow::Result<Value> {
     loop {
         let mut req = http
@@ -414,9 +411,6 @@ async fn await_measurement(
         }
         if body["status"] != "in-progress" {
             return Ok(body);
-        }
-        if Instant::now() >= deadline {
-            anyhow::bail!("Failed to fetch measurement ({id}): timed out");
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
@@ -479,19 +473,26 @@ impl MonitorType for Globalping {
     }
     async fn check(&self, ctx: &CheckContext) -> anyhow::Result<CheckResult> {
         let m = &ctx.monitor;
-        let token = std::env::var("GLOBALPING_API_TOKEN")
-            .ok()
-            .filter(|t| !t.is_empty());
-        let token = token.as_deref();
-        let deadline = Instant::now() + common::timeout(m);
+        let token = cfg_str(&ctx.settings, "globalpingApiToken");
         let subtype = cfg_str(&m.config, "subtype").unwrap_or("ping");
         let (opts, protocol) = match subtype {
             "http" => http_options(m, common::auth_header(&ctx.http, m).await?)?,
             "dns" => (dns_options(m)?, String::new()),
             _ => (ping_options(m)?, String::new()),
         };
-        let id = create(&ctx.http, API, token, &opts).await?;
-        let measurement = await_measurement(&ctx.http, API, token, &id, deadline).await?;
+        // one absolute deadline over creation, polling and body reads
+        let timeout = common::timeout(m);
+        let measurement = tokio::time::timeout(timeout, async {
+            let id = create(&ctx.http, API, token, &opts).await?;
+            await_measurement(&ctx.http, API, token, &id).await
+        })
+        .await
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "Globalping measurement timed out after {}s",
+                timeout.as_secs_f64()
+            )
+        })??;
         match subtype {
             "http" => process_http(m, &protocol, &measurement, ctx.now).await,
             "dns" => process_dns(m, &measurement),
@@ -693,12 +694,10 @@ mod tests {
         );
 
         let api = serve(|_| response("200 OK", r#"{"status":"finished","results":[]}"#)).await;
-        let m = await_measurement(&http, &api, None, "abc", Instant::now())
-            .await
-            .unwrap();
+        let m = await_measurement(&http, &api, None, "abc").await.unwrap();
         assert_eq!(m["status"], "finished");
         let api = serve(move |_| response("404 Not Found", body)).await;
-        let err = await_measurement(&http, &api, None, "abc", Instant::now())
+        let err = await_measurement(&http, &api, None, "abc")
             .await
             .unwrap_err()
             .to_string();

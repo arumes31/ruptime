@@ -17,7 +17,13 @@ pub fn Setup() -> impl IntoView {
             if let Ok(st) = api::get::<AuthStatus>("/api/auth/status").await
                 && !st.setup_required
             {
-                navigate("/", NavigateOptions { replace: true, ..Default::default() });
+                navigate(
+                    "/",
+                    NavigateOptions {
+                        replace: true,
+                        ..Default::default()
+                    },
+                );
             }
         });
     }
@@ -34,14 +40,20 @@ pub fn Setup() -> impl IntoView {
             return;
         }
         let navigate = navigate.clone();
-        let body =
-            SetupRequest { username: username.get_untracked().trim().to_string(), password: password.get_untracked() };
+        let body = SetupRequest {
+            username: username.get_untracked().trim().to_string(),
+            password: password.get_untracked(),
+        };
         processing.set(true);
         leptos::task::spawn_local(async move {
             match api::post::<_, Me>("/api/auth/setup", &body).await {
                 Ok(me) => {
                     toast_success(t("Added Successfully."));
-                    state::app().auth.set(Some(AuthStatus { setup_required: false, logged_in: true, me: Some(me) }));
+                    state::app().auth.set(Some(AuthStatus {
+                        setup_required: false,
+                        logged_in: true,
+                        me: Some(me),
+                    }));
                     navigate("/dashboard", NavigateOptions::default());
                 }
                 Err(e) => error.set(Some(e)),

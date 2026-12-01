@@ -1,7 +1,8 @@
 //! Monitors, heartbeats, uptime and chart routes (upstream server.js add/editMonitor/deleteMonitor/...).
 use std::collections::{BTreeMap, HashMap};
 
-use axum::extract::{Path, Query, State};
+use crate::{Path, Query};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -38,6 +39,7 @@ pub(crate) fn routes<A: Auth>() -> Router<AppState> {
         .route("/api/monitors/{id}/uptime", get(monitor_uptime_h::<A>))
         .route("/api/monitors/{id}/chart", get(chart_h::<A>))
         .route("/api/heartbeats/latest", get(latest_h::<A>))
+        .route("/api/important-heartbeats", get(important_all_h::<A>))
         .route("/api/statistics", delete(clear_statistics_h::<A>))
         .route("/api/uptime", get(uptime_h::<A>))
 }
@@ -83,19 +85,20 @@ fn from_row(r: &PgRow) -> sqlx::Result<Monitor> {
         config: r.try_get::<SqlJson<JsonMap>, _>("config")?.0,
         notification_ids: vec![],
         tags: vec![],
+        path_name: None,
         created_at: Some(r.try_get("created_at")?),
     })
 }
 
-/// Fill `notification_ids` and `tags`.
-async fn attach(db: &PgPool, monitors: &mut [Monitor]) -> sqlx::Result<()> {
+/// Fill `notification_ids`, `tags` and `path_name`.
+async fn attach(conn: &mut PgConnection, monitors: &mut [Monitor]) -> sqlx::Result<()> {
     let ids: Vec<i64> = monitors.iter().map(|m| m.id).collect();
     let mut notifs: HashMap<i64, Vec<i64>> = HashMap::new();
     for (mid, nid) in sqlx::query_as::<_, (i64, i64)>(
         "SELECT monitor_id, notification_id FROM monitor_notifications WHERE monitor_id = ANY($1) ORDER BY notification_id",
     )
     .bind(&ids)
-    .fetch_all(db)
+    .fetch_all(&mut *conn)
     .await?
     {
         notifs.entry(mid).or_default().push(nid);
@@ -109,7 +112,7 @@ async fn attach(db: &PgPool, monitors: &mut [Monitor]) -> sqlx::Result<()> {
          JOIN tags t ON t.id = mt.tag_id WHERE mt.monitor_id = ANY($1) ORDER BY mt.id",
     )
     .bind(&ids)
-    .fetch_all(db)
+    .fetch_all(&mut *conn)
     .await?
     {
         tags.entry(monitor_id).or_default().push(MonitorTag {
@@ -121,39 +124,66 @@ async fn attach(db: &PgPool, monitors: &mut [Monitor]) -> sqlx::Result<()> {
             value,
         });
     }
+    let tree: HashMap<i64, (String, Option<i64>)> =
+        sqlx::query_as::<_, (i64, String, Option<i64>)>("SELECT id, name, parent_id FROM monitors")
+            .fetch_all(&mut *conn)
+            .await?
+            .into_iter()
+            .map(|(id, name, parent)| (id, (name, parent)))
+            .collect();
     for m in monitors {
         m.notification_ids = notifs.remove(&m.id).unwrap_or_default();
         m.tags = tags.remove(&m.id).unwrap_or_default();
+        m.path_name = Some(path_name(&tree, m));
     }
     Ok(())
 }
 
-pub(crate) async fn list(db: &PgPool) -> Result<Vec<Monitor>> {
+/// Upstream pathName: "Parent / Child / Name". Stops at a missing parent or a cycle.
+fn path_name(tree: &HashMap<i64, (String, Option<i64>)>, m: &Monitor) -> String {
+    let mut parts = vec![m.name.clone()];
+    let mut seen = vec![m.id];
+    let mut next = m.parent_id;
+    while let Some(id) = next {
+        let Some((name, parent)) = tree.get(&id).filter(|_| !seen.contains(&id)) else {
+            break;
+        };
+        parts.push(name.clone());
+        seen.push(id);
+        next = *parent;
+    }
+    parts.reverse();
+    parts.join(" / ")
+}
+
+async fn load(conn: &mut PgConnection, id: Option<i64>) -> Result<Vec<Monitor>> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {COLS} FROM monitors ORDER BY weight DESC, name, id"
+        "SELECT {COLS} FROM monitors WHERE $1::bigint IS NULL OR id = $1 ORDER BY weight DESC, name, id"
     )))
-    .fetch_all(db)
+    .bind(id)
+    .fetch_all(&mut *conn)
     .await?;
     let mut list = rows
         .iter()
         .map(from_row)
         .collect::<sqlx::Result<Vec<_>>>()?;
-    attach(db, &mut list).await?;
+    attach(conn, &mut list).await?;
     Ok(list)
 }
 
+pub(crate) async fn list(conn: &mut PgConnection) -> Result<Vec<Monitor>> {
+    load(conn, None).await
+}
+
+pub(crate) async fn get_in(conn: &mut PgConnection, id: i64) -> Result<Monitor> {
+    load(conn, Some(id))
+        .await?
+        .pop()
+        .ok_or_else(|| not_found("Monitor not found"))
+}
+
 pub(crate) async fn get_one(db: &PgPool, id: i64) -> Result<Monitor> {
-    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {COLS} FROM monitors WHERE id = $1"
-    )))
-    .bind(id)
-    .fetch_optional(db)
-    .await?
-    .ok_or_else(|| not_found("Monitor not found"))?;
-    let mut m = [from_row(&row)?];
-    attach(db, &mut m).await?;
-    let [m] = m;
-    Ok(m)
+    get_in(&mut *db.acquire().await?, id).await
 }
 
 /// Field checks that need no database (shared with backup import).
@@ -233,19 +263,14 @@ pub(crate) async fn save(
     m: &Monitor,
     id: Option<i64>,
 ) -> sqlx::Result<i64> {
+    // $1..$23 are shared; $24 is `active` on insert and the id on update.
+    // Edits never write `active`: a concurrent pause must not be undone.
     let sql = match id {
         None => {
-            "INSERT INTO monitors (parent_id, name, description, type, active, interval, retry_interval, \
-            resend_interval, max_retries, timeout, upside_down, url, hostname, port, weight, proxy_id, docker_host_id, \
-            remote_browser_id, push_token, accepted_statuscodes, ignore_tls, expiry_notification, conditions, config) \
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24) RETURNING id"
+            "INSERT INTO monitors (parent_id, name, description, type, interval, retry_interval,             resend_interval, max_retries, timeout, upside_down, url, hostname, port, weight, proxy_id, docker_host_id,             remote_browser_id, push_token, accepted_statuscodes, ignore_tls, expiry_notification, conditions, config,             active)             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24) RETURNING id"
         }
         Some(_) => {
-            "UPDATE monitors SET parent_id=$1, name=$2, description=$3, type=$4, active=$5, interval=$6, \
-            retry_interval=$7, resend_interval=$8, max_retries=$9, timeout=$10, upside_down=$11, url=$12, hostname=$13, \
-            port=$14, weight=$15, proxy_id=$16, docker_host_id=$17, remote_browser_id=$18, push_token=$19, \
-            accepted_statuscodes=$20, ignore_tls=$21, expiry_notification=$22, conditions=$23, config=$24 \
-            WHERE id=$25 RETURNING id"
+            "UPDATE monitors SET parent_id=$1, name=$2, description=$3, type=$4, interval=$5,             retry_interval=$6, resend_interval=$7, max_retries=$8, timeout=$9, upside_down=$10, url=$11, hostname=$12,             port=$13, weight=$14, proxy_id=$15, docker_host_id=$16, remote_browser_id=$17, push_token=$18,             accepted_statuscodes=$19, ignore_tls=$20, expiry_notification=$21, conditions=$22, config=$23             WHERE id=$24 RETURNING id"
         }
     };
     let q = sqlx::query_scalar(sql)
@@ -253,7 +278,6 @@ pub(crate) async fn save(
         .bind(&m.name)
         .bind(&m.description)
         .bind(&m.kind)
-        .bind(m.active)
         .bind(m.interval)
         .bind(m.retry_interval)
         .bind(m.resend_interval)
@@ -275,7 +299,7 @@ pub(crate) async fn save(
         .bind(SqlJson(&m.config));
     let id: i64 = match id {
         Some(id) => q.bind(id),
-        None => q,
+        None => q.bind(m.active),
     }
     .fetch_one(&mut *conn)
     .await?;
@@ -323,8 +347,6 @@ pub(crate) async fn create(state: &AppState, mut m: Monitor) -> Result<Monitor> 
 pub(crate) async fn update(state: &AppState, id: i64, mut m: Monitor) -> Result<Monitor> {
     let old = get_one(&state.db, id).await?;
     m.id = id;
-    // Upstream editMonitor never changes `active`; pause/resume do.
-    m.active = old.active;
     validate(state, &mut m)?;
     check_parent(&state.db, &m).await?;
     let mut tx = state.db.begin().await?;
@@ -388,26 +410,31 @@ pub(crate) async fn remove(state: &AppState, id: i64, delete_children: bool) -> 
     emit_changed(state, &unlinked).await
 }
 
-pub(crate) async fn set_active(state: &AppState, id: i64, active: bool) -> Result<Monitor> {
-    let res = sqlx::query("UPDATE monitors SET active = $2 WHERE id = $1")
-        .bind(id)
+/// Pause / resume; a group takes all its descendants along (upstream).
+pub(crate) async fn set_active(state: &AppState, id: i64, active: bool) -> Result<()> {
+    let m = get_one(&state.db, id).await?;
+    let mut ids = if m.kind == "group" {
+        descendants(&state.db, id).await?
+    } else {
+        vec![]
+    };
+    ids.push(id);
+    sqlx::query("UPDATE monitors SET active = $2 WHERE id = ANY($1)")
+        .bind(&ids)
         .bind(active)
         .execute(&state.db)
         .await?;
-    if res.rows_affected() == 0 {
-        return Err(not_found("Monitor not found"));
+    for &i in &ids {
+        engine(
+            state,
+            if active {
+                EngineCmd::Restart(i)
+            } else {
+                EngineCmd::Stop(i)
+            },
+        );
     }
-    engine(
-        state,
-        if active {
-            EngineCmd::Restart(id)
-        } else {
-            EngineCmd::Stop(id)
-        },
-    );
-    let m = get_one(&state.db, id).await?;
-    emit(state, LiveEvent::MonitorChanged(m.clone()));
-    Ok(m)
+    emit_changed(state, &ids).await
 }
 
 const HB_COLS: &str =
@@ -462,20 +489,22 @@ pub(crate) async fn heartbeats(
 
 pub(crate) async fn important(
     db: &PgPool,
-    id: i64,
+    id: Option<i64>,
     page: i64,
     per_page: i64,
 ) -> Result<Page<Heartbeat>> {
-    ensure_exists(db, id).await?;
+    if let Some(id) = id {
+        ensure_exists(db, id).await?;
+    }
     let per_page = per_page.clamp(1, 100);
     let offset = (page.max(1) - 1).saturating_mul(per_page);
     let total: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM heartbeats WHERE monitor_id = $1 AND important")
+        sqlx::query_scalar("SELECT COUNT(*) FROM heartbeats WHERE ($1::bigint IS NULL OR monitor_id = $1) AND important")
             .bind(id)
             .fetch_one(db)
             .await?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {HB_COLS} FROM heartbeats WHERE monitor_id = $1 AND important ORDER BY time DESC, id DESC LIMIT $2 OFFSET $3"
+        "SELECT {HB_COLS} FROM heartbeats WHERE ($1::bigint IS NULL OR monitor_id = $1) AND important ORDER BY time DESC, id DESC LIMIT $2 OFFSET $3"
     )))
     .bind(id)
     .bind(per_page)
@@ -555,7 +584,7 @@ pub(crate) async fn uptime_all(db: &PgPool) -> Result<Vec<UptimeSummary>> {
 // ---------- handlers ----------
 
 async fn list_h<A: Auth>(_: A, State(s): State<AppState>) -> Result<Json<Vec<Monitor>>> {
-    Ok(Json(list(&s.db).await?))
+    Ok(Json(list(&mut *s.db.acquire().await?).await?))
 }
 
 async fn create_h<A: Auth>(
@@ -647,7 +676,23 @@ async fn important_h<A: Auth>(
     Query(q): Query<PageQuery>,
 ) -> Result<Json<Page<Heartbeat>>> {
     Ok(Json(
-        important(&s.db, id, q.page.unwrap_or(1), q.per_page.unwrap_or(25)).await?,
+        important(
+            &s.db,
+            Some(id),
+            q.page.unwrap_or(1),
+            q.per_page.unwrap_or(25),
+        )
+        .await?,
+    ))
+}
+
+async fn important_all_h<A: Auth>(
+    _: A,
+    State(s): State<AppState>,
+    Query(q): Query<PageQuery>,
+) -> Result<Json<Page<Heartbeat>>> {
+    Ok(Json(
+        important(&s.db, None, q.page.unwrap_or(1), q.per_page.unwrap_or(25)).await?,
     ))
 }
 

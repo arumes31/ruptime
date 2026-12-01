@@ -3,7 +3,7 @@ use kuma_plugin::async_trait::async_trait;
 use kuma_plugin::kuma_core::{Field, JsonMap};
 use kuma_plugin::notify_util::{self as nu, cfg_str};
 use kuma_plugin::{Notifier, NotifyContext};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub struct Gorush;
 
@@ -17,7 +17,9 @@ fn parse_int(v: Option<&Value>) -> i64 {
                 Some(rest) => (-1, rest),
                 None => (1, s.strip_prefix('+').unwrap_or(s)),
             };
-            let end = digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len());
+            let end = digits
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(digits.len());
             digits[..end].parse::<i64>().map(|n| sign * n).unwrap_or(0)
         }
         _ => 0,
@@ -36,9 +38,18 @@ impl Notifier for Gorush {
         vec![
             Field::text("gorushDeviceToken", "Device Token").required(),
             Field::text("gorushServerURL", "Server URL").required(),
-            Field::select("gorushPlatform", "Platform", &[("ios", "iOS"), ("android", "Android"), ("huawei", "Huawei")]).required(),
+            Field::select(
+                "gorushPlatform",
+                "Platform",
+                &[("ios", "iOS"), ("android", "Android"), ("huawei", "Huawei")],
+            )
+            .required(),
             Field::text("gorushTitle", "Title"),
-            Field::select("gorushPriority", "Priority", &[("normal", "Normal"), ("high", "High")]),
+            Field::select(
+                "gorushPriority",
+                "Priority",
+                &[("normal", "Normal"), ("high", "High")],
+            ),
             Field::number("gorushRetry", "Retry"),
             Field::text("gorushTopic", "Topic"),
         ]
@@ -61,7 +72,9 @@ impl Notifier for Gorush {
         });
         // JSON.stringify drops undefined optionals
         if let Value::Object(o) = &mut n {
-            o.retain(|k, v| !(v.is_null() && ["platform", "title", "priority", "topic"].contains(&k.as_str())));
+            o.retain(|k, v| {
+                !(v.is_null() && ["platform", "title", "priority", "topic"].contains(&k.as_str()))
+            });
         }
         let url = format!("{}/api/push", cfg_str(config, "gorushServerURL"));
         nu::post_json(&ctx.http, &url, &json!({"notifications": [n]})).await?;
@@ -85,16 +98,30 @@ mod tests {
     #[tokio::test]
     async fn sends_push() {
         let m = mock(200, "{}").await;
-        let c = cfg(json!({"gorushServerURL": m.url, "gorushDeviceToken": "dev", "gorushPlatform": "android",
-            "gorushTitle": "T", "gorushRetry": "2"}));
-        assert_eq!(Gorush.send(&c, &down_ctx()).await.ok().as_deref(), Some("Sent Successfully."));
-        Gorush.send(&cfg(json!({"gorushServerURL": m.url, "gorushDeviceToken": "dev"})), &test_ctx()).await.ok();
+        let c = cfg(
+            json!({"gorushServerURL": m.url, "gorushDeviceToken": "dev", "gorushPlatform": "android",
+            "gorushTitle": "T", "gorushRetry": "2"}),
+        );
+        assert_eq!(
+            Gorush.send(&c, &down_ctx()).await.ok().as_deref(),
+            Some("Sent Successfully.")
+        );
+        Gorush
+            .send(
+                &cfg(json!({"gorushServerURL": m.url, "gorushDeviceToken": "dev"})),
+                &test_ctx(),
+            )
+            .await
+            .ok();
         let r = m.requests();
         assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/api/push"));
         assert_eq!(
             r[0].json(),
             json!({"notifications": [{"tokens": ["dev"], "platform": 2, "message": "[My Site] [🔴 Down] beat msg", "title": "T", "retry": 2}]})
         );
-        assert_eq!(r[1].json(), json!({"notifications": [{"tokens": ["dev"], "message": "Test message", "retry": 0}]}));
+        assert_eq!(
+            r[1].json(),
+            json!({"notifications": [{"tokens": ["dev"], "message": "Test message", "retry": 0}]})
+        );
     }
 }

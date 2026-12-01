@@ -28,10 +28,19 @@ impl Notifier for Stackfield {
         }
         text.push_str(&format!("\n{}", ctx.msg));
         if let Some(base) = ctx.base_url.as_deref().filter(|b| !b.is_empty()) {
-            let path = ctx.monitor.as_ref().map(|m| format!("/dashboard/{}", m.id)).unwrap_or_else(|| "/".into());
+            let path = ctx
+                .monitor
+                .as_ref()
+                .map(|m| format!("/dashboard/{}", m.id))
+                .unwrap_or_else(|| "/".into());
             text.push_str(&format!("\n{base}{path}"));
         }
-        post_json(&ctx.http, &cfg_str(config, "stackfieldwebhookURL"), &json!({"Title": text})).await?;
+        post_json(
+            &ctx.http,
+            &cfg_str(config, "stackfieldwebhookURL"),
+            &json!({"Title": text}),
+        )
+        .await?;
         Ok(SENT.into())
     }
 }
@@ -45,11 +54,17 @@ mod tests {
     async fn messages() {
         let m = mock(200, "{}").await;
         let c = cfg(json!({"stackfieldwebhookURL": format!("{}/sf", m.url)}));
-        assert_eq!(Stackfield.send(&c, &ctx_test()).await.ok().as_deref(), Some(SENT));
+        assert_eq!(
+            Stackfield.send(&c, &ctx_test()).await.ok().as_deref(),
+            Some(SENT)
+        );
         Stackfield.send(&c, &ctx_down()).await.ok();
         let r = m.reqs();
         assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/sf"));
-        assert_eq!(r[0].json(), json!({"Title": "+Uptime Kuma Alert+\nUptime Kuma Testing"}));
+        assert_eq!(
+            r[0].json(),
+            json!({"Title": "+Uptime Kuma Alert+\nUptime Kuma Testing"})
+        );
         assert_eq!(
             r[1].json(),
             json!({"Title": "+Uptime Kuma Alert+\n*My Site*\n[My Site] [🔴 Down] connection refused\nhttps://kuma.example/dashboard/7"})

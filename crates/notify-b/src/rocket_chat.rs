@@ -29,7 +29,11 @@ impl Notifier for RocketChat {
         let url = cfg_str(config, "rocketwebhookURL");
         let mut data = JsonMap::new();
         data.insert("text".into(), json!(ctx.msg));
-        let keys = [("channel", "rocketchannel"), ("username", "rocketusername"), ("icon_emoji", "rocketiconemo")];
+        let keys = [
+            ("channel", "rocketchannel"),
+            ("username", "rocketusername"),
+            ("icon_emoji", "rocketiconemo"),
+        ];
         copy_keys(&mut data, config, &keys);
         if let Some((tz, local)) = local_time(ctx) {
             data.insert("text".into(), json!("Uptime Kuma Alert"));
@@ -58,11 +62,18 @@ mod tests {
     #[tokio::test]
     async fn test_message() {
         let m = mock(200, "{}").await;
-        let c = cfg(json!({"rocketwebhookURL": format!("{}/hooks/x", m.url), "rocketchannel": "#a"}));
-        assert_eq!(RocketChat.send(&c, &ctx_test()).await.ok().as_deref(), Some(SENT));
+        let c =
+            cfg(json!({"rocketwebhookURL": format!("{}/hooks/x", m.url), "rocketchannel": "#a"}));
+        assert_eq!(
+            RocketChat.send(&c, &ctx_test()).await.ok().as_deref(),
+            Some(SENT)
+        );
         let r = m.one();
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/hooks/x"));
-        assert_eq!(r.json(), json!({"text": "Uptime Kuma Testing", "channel": "#a"}));
+        assert_eq!(
+            r.json(),
+            json!({"text": "Uptime Kuma Testing", "channel": "#a"})
+        );
     }
 
     #[tokio::test]

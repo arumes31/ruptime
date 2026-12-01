@@ -38,13 +38,6 @@ pub fn has_conditions(m: &Monitor) -> bool {
     m.conditions.as_array().is_some_and(|a| !a.is_empty())
 }
 
-/// rustls is built with both ring (via sqlx) and aws-lc-rs, so drivers calling `ClientConfig::builder()`
-/// (redis, mongodb, rumqttc, ...) panic unless a process-wide provider is installed.
-pub fn install_crypto_provider() {
-    // Err means a provider is already installed, which is fine.
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-}
-
 pub fn elapsed_ms(start: Instant) -> f64 {
     start.elapsed().as_secs_f64() * 1000.0
 }
@@ -54,12 +47,23 @@ pub fn interval_deadline(m: &Monitor) -> std::time::Duration {
     std::time::Duration::from_secs_f64((f64::from(m.interval.max(1)) * 0.8).max(0.1))
 }
 
-const STRING_OPS: &[&str] =
-    &["equals", "not_equals", "contains", "not_contains", "starts_with", "not_starts_with", "ends_with", "not_ends_with"];
+const STRING_OPS: &[&str] = &[
+    "equals",
+    "not_equals",
+    "contains",
+    "not_contains",
+    "starts_with",
+    "not_starts_with",
+    "ends_with",
+    "not_ends_with",
+];
 const NUMBER_OPS: &[&str] = &["num_equals", "num_not_equals", "lt", "gt", "lte", "gte"];
 
 pub fn string_var(id: &str) -> ConditionVariable {
-    ConditionVariable { id: id.into(), operators: STRING_OPS.iter().map(|s| (*s).into()).collect() }
+    ConditionVariable {
+        id: id.into(),
+        operators: STRING_OPS.iter().map(|s| (*s).into()).collect(),
+    }
 }
 
 pub fn string_number_var(id: &str) -> ConditionVariable {
@@ -106,11 +110,12 @@ pub fn truncate_output(s: &str) -> String {
     }
 }
 
-
 /// Evaluate a JSONata expression (upstream `jsonataSandbox`); `None` is JS `undefined`.
 pub fn jsonata(expr: &str, data: &Value) -> anyhow::Result<Option<Value>> {
     let compiled = jsonata_core::Expression::compile(expr).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let out = compiled.evaluate(&jsonata_core::value::JValue::from(data.clone())).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let out = compiled
+        .evaluate(&jsonata_core::value::JValue::from(data.clone()))
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok((!out.is_undefined()).then(|| Value::from(&out)))
 }
 
@@ -124,9 +129,17 @@ pub fn js_string(v: &Value) -> String {
             Some(f) if f.fract() == 0.0 && f.abs() < 1e21 && n.is_f64() => format!("{f:.0}"),
             _ => n.to_string(),
         },
-        Value::Array(a) => {
-            a.iter().map(|x| if x.is_null() { String::new() } else { js_string(x) }).collect::<Vec<_>>().join(",")
-        }
+        Value::Array(a) => a
+            .iter()
+            .map(|x| {
+                if x.is_null() {
+                    String::new()
+                } else {
+                    js_string(x)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(","),
         Value::Object(_) => "[object Object]".into(),
     }
 }
@@ -148,12 +161,17 @@ mod tests {
     use serde_json::json;
 
     fn mon(config: Value) -> Monitor {
-        Monitor { config: config.as_object().cloned().unwrap_or_default(), ..Default::default() }
+        Monitor {
+            config: config.as_object().cloned().unwrap_or_default(),
+            ..Default::default()
+        }
     }
 
     #[test]
     fn config_getters() {
-        let m = mon(json!({"a": "x", "n": 5, "b": true, "s": "false", "arr": "[\"h:1\"]", "arr2": ["h:2"]}));
+        let m = mon(
+            json!({"a": "x", "n": 5, "b": true, "s": "false", "arr": "[\"h:1\"]", "arr2": ["h:2"]}),
+        );
         assert_eq!(cfg_str(&m, "a"), "x");
         assert_eq!(cfg_str(&m, "n"), "5");
         assert_eq!(cfg_str(&m, "missing"), "");
@@ -166,16 +184,32 @@ mod tests {
 
     #[test]
     fn single_value_errors() {
-        assert_eq!(single_value_shape(0, 1).unwrap_err().to_string(), "Query returned no results");
-        assert!(single_value_shape(2, 1).unwrap_err().to_string().starts_with("Multiple values"));
-        assert!(single_value_shape(1, 2).unwrap_err().to_string().starts_with("Multiple columns"));
+        assert_eq!(
+            single_value_shape(0, 1).unwrap_err().to_string(),
+            "Query returned no results"
+        );
+        assert!(
+            single_value_shape(2, 1)
+                .unwrap_err()
+                .to_string()
+                .starts_with("Multiple values")
+        );
+        assert!(
+            single_value_shape(1, 2)
+                .unwrap_err()
+                .to_string()
+                .starts_with("Multiple columns")
+        );
         assert!(single_value_shape(1, 1).is_ok());
     }
 
     #[test]
     fn jsonata_and_js_semantics() {
         let data = json!({"a": {"b": 1.0}, "s": "x", "arr": [1, 2]});
-        assert_eq!(jsonata("a.b", &data).unwrap().map(|v| js_string(&v)), Some("1".into()));
+        assert_eq!(
+            jsonata("a.b", &data).unwrap().map(|v| js_string(&v)),
+            Some("1".into())
+        );
         assert_eq!(jsonata("missing", &data).unwrap(), None);
         assert_eq!(js_string(&json!([1, "a", null])), "1,a,");
         assert_eq!(js_string(&json!(1.5)), "1.5");

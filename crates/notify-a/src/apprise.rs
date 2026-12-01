@@ -29,15 +29,20 @@ impl Notifier for Apprise {
             args.extend(["-t".into(), title]);
         }
         args.extend(["--".into(), cfg_str(config, "appriseURL")]);
-        let out = tokio::process::Command::new("apprise").args(&args).kill_on_drop(true).output().await?;
+        let out = tokio::process::Command::new("apprise")
+            .args(&args)
+            .kill_on_drop(true)
+            .output()
+            .await?;
         let stdout = String::from_utf8_lossy(&out.stdout);
+        // Unlike upstream (execFile's "Command failed: <cmd line>"), errors never echo the arguments or raw
+        // output: the Apprise URL carries credentials and -vv output can repeat it.
         if !out.status.success() {
-            // execFile rejects with "Command failed: <cmd>\n<stderr>"
-            anyhow::bail!("Command failed: apprise {}\n{}", args.join(" "), String::from_utf8_lossy(&out.stderr));
+            anyhow::bail!("apprise failed ({})", out.status);
         }
         // A successful run may print nothing; only "ERROR" in stdout is a failure (#5547).
         if stdout.contains("ERROR") {
-            anyhow::bail!("{stdout}");
+            anyhow::bail!("apprise reported an error while sending");
         }
         Ok(nu::SENT.into())
     }
@@ -50,7 +55,10 @@ mod tests {
     use serde_json::json;
 
     fn installed() -> bool {
-        std::process::Command::new("apprise").arg("--version").output().is_ok_and(|o| o.status.success())
+        std::process::Command::new("apprise")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
     }
 
     // Port of upstream test-apprise.js; skipped when the CLI is not installed.
@@ -61,7 +69,15 @@ mod tests {
         }
         let m = mock(200, r#"{"ok":true}"#).await;
         let url = m.url.replace("http://", "json://") + "/notify";
-        let r = Apprise.send(&cfg(json!({"appriseURL": url, "title": "The Title"})), &NotifyContext { msg: "the body text".into(), ..test_ctx() }).await;
+        let r = Apprise
+            .send(
+                &cfg(json!({"appriseURL": url, "title": "The Title"})),
+                &NotifyContext {
+                    msg: "the body text".into(),
+                    ..test_ctx()
+                },
+            )
+            .await;
         assert_eq!(r.ok().as_deref(), Some("Sent Successfully."));
         assert_eq!(
             m.one().json(),
@@ -74,6 +90,14 @@ mod tests {
         if !installed() {
             return;
         }
-        assert!(Apprise.send(&cfg(json!({"appriseURL": "json://127.0.0.1:1/notify"})), &test_ctx()).await.is_err());
+        assert!(
+            Apprise
+                .send(
+                    &cfg(json!({"appriseURL": "json://127.0.0.1:1/notify"})),
+                    &test_ctx()
+                )
+                .await
+                .is_err()
+        );
     }
 }

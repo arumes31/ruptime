@@ -24,7 +24,10 @@ impl Notifier for Pushy {
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
-        let url = api(&format!("https://api.pushy.me/push?api_key={}", cfg_str(config, "pushyAPIKey")));
+        let url = api(&format!(
+            "https://api.pushy.me/push?api_key={}",
+            cfg_str(config, "pushyAPIKey")
+        ));
         let body = json!({
             "to": config.get("pushyToken"),
             "data": {"message": "Uptime-Kuma"},
@@ -44,7 +47,10 @@ mod tests {
     async fn test_message() {
         let m = mock(200, r#"{"success":true}"#).await;
         let c = cfg(json!({"pushyAPIKey": "k", "pushyToken": "dev"}));
-        assert_eq!(Pushy.send(&c, &ctx_down()).await.ok().as_deref(), Some(SENT));
+        assert_eq!(
+            Pushy.send(&c, &ctx_down()).await.ok().as_deref(),
+            Some(SENT)
+        );
         let r = m.one();
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/push"));
         assert_eq!(r.query(), vec![("api_key".to_string(), "k".to_string())]);

@@ -1,8 +1,8 @@
 //! Settings > Backup: JSON export download and import with skip/overwrite. OWNER: web-admin agent.
-use super::common::{event_file};
-use crate::components::confirm::{confirm};
-use crate::components::toast::{toast_error, toast_result};
+use super::common::event_file;
 use crate::api;
+use crate::components::confirm::confirm;
+use crate::components::toast::{toast_error, toast_result};
 use crate::i18n::t;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -18,15 +18,19 @@ pub fn BackupSettings() -> impl IntoView {
             toast_error("Please choose a file to import.");
             return;
         };
+        let mode = mode.get_untracked();
         spawn_local(async move {
             if !confirm("Are you sure want to import the backup?").await {
                 return;
             }
             processing.set(true);
-            let text = wasm_bindgen_futures::JsFuture::from(f.text()).await.ok().and_then(|v| v.as_string());
+            let text = wasm_bindgen_futures::JsFuture::from(f.text())
+                .await
+                .ok()
+                .and_then(|v| v.as_string());
             let res = match text.map(|t| serde_json::from_str::<Value>(&t)) {
                 Some(Ok(data)) => {
-                    let body = serde_json::json!({ "data": data, "mode": mode.get_untracked() });
+                    let body = serde_json::json!({ "data": data, "mode": mode });
                     api::post::<_, ()>("/api/backup/import", &body).await
                 }
                 Some(Err(e)) => Err(format!("Invalid JSON: {e}")),

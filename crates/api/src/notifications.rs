@@ -1,13 +1,14 @@
 //! Tags and notifications (upstream server.js addTag/editTag/deleteTag, notification.js save/delete/send).
-use axum::extract::{Path, State};
+use crate::Path;
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{post, put};
 use axum::{Json, Router};
 use kuma_core::{JsonMap, LiveEvent, Notification, Tag};
 use kuma_plugin::NotifyContext;
 use kuma_state::AppState;
+use sqlx::PgConnection;
 use sqlx::types::Json as SqlJson;
-use sqlx::{PgConnection, PgPool};
 
 use crate::{Auth, Body, Msg, Result, bad, emit, not_found};
 
@@ -34,10 +35,10 @@ pub(crate) fn routes<A: Auth>() -> Router<AppState> {
 
 // ---------- tags ----------
 
-pub(crate) async fn list_tags(db: &PgPool) -> Result<Vec<Tag>> {
+pub(crate) async fn list_tags(conn: &mut PgConnection) -> Result<Vec<Tag>> {
     let rows: Vec<(i64, String, String)> =
         sqlx::query_as("SELECT id, name, color FROM tags ORDER BY id")
-            .fetch_all(db)
+            .fetch_all(conn)
             .await?;
     Ok(rows
         .into_iter()
@@ -75,7 +76,7 @@ pub(crate) async fn save_tag(conn: &mut PgConnection, t: &Tag, id: Option<i64>) 
 }
 
 async fn list_tags_h<A: Auth>(_: A, State(s): State<AppState>) -> Result<Json<Vec<Tag>>> {
-    Ok(Json(list_tags(&s.db).await?))
+    Ok(Json(list_tags(&mut *s.db.acquire().await?).await?))
 }
 
 async fn create_tag_h<A: Auth>(
@@ -114,11 +115,11 @@ async fn delete_tag_h<A: Auth>(
 
 // ---------- notifications ----------
 
-pub(crate) async fn list(db: &PgPool) -> Result<Vec<Notification>> {
+pub(crate) async fn list(conn: &mut PgConnection) -> Result<Vec<Notification>> {
     let rows: Vec<(i64, String, String, SqlJson<JsonMap>, bool, bool)> = sqlx::query_as(
         "SELECT id, name, provider, config, active, is_default FROM notifications ORDER BY id",
     )
-    .fetch_all(db)
+    .fetch_all(conn)
     .await?;
     Ok(rows
         .into_iter()
@@ -201,7 +202,7 @@ async fn save_h(s: &AppState, n: Notification, id: Option<i64>) -> Result<Json<N
 }
 
 async fn list_h<A: Auth>(_: A, State(s): State<AppState>) -> Result<Json<Vec<Notification>>> {
-    Ok(Json(list(&s.db).await?))
+    Ok(Json(list(&mut *s.db.acquire().await?).await?))
 }
 
 async fn create_h<A: Auth>(
@@ -239,16 +240,14 @@ async fn delete_h<A: Auth>(
 
 pub(crate) async fn test(s: &AppState, n: &Notification) -> Result<Msg> {
     check_provider(s, n)?;
-    let base_url = kuma_state::get_setting(&s.db, "primaryBaseURL")
-        .await?
-        .and_then(|v| v.as_str().map(str::to_string))
-        .filter(|v| !v.is_empty());
     let ctx = NotifyContext {
         msg: format!("{} Testing", n.name),
         monitor: None,
         heartbeat: None,
         http: s.http.clone(),
-        base_url,
+        base_url: crate::system::setting_str(&s.db, "primaryBaseURL").await?,
+        timezone: crate::system::server_timezone(&s.db).await?,
+        last_down_time: None,
     };
     match kuma_engine::notify::send(s, n, ctx).await {
         Ok(msg) => Ok(Msg { msg }),

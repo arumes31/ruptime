@@ -1,14 +1,14 @@
 //! API keys `uk<id>_<secret>` (upstream legacy server/model/api_key.js, auth.ts verifyLegacyAPIKey).
+use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::Json;
 use chrono::{DateTime, Utc};
 use kuma_core::ApiKey;
 use kuma_state::AppState;
 use serde_json::Value;
 use sqlx::PgPool;
 
-use crate::{err, hash_secret, random_token, verify_secret, AuthUser, Result};
+use crate::{AuthUser, Result, err, hash_secret, random_token, verify_secret};
 
 /// Returns the user id owning an active, unexpired API key.
 pub async fn verify_api_key(db: &PgPool, key: &str) -> Option<i64> {
@@ -36,10 +36,20 @@ pub async fn verify_api_key(db: &PgPool, key: &str) -> Option<i64> {
 type Row = (i64, String, bool, Option<DateTime<Utc>>, DateTime<Utc>);
 
 fn to_dto((id, name, active, expires, created): Row, key: Option<String>) -> ApiKey {
-    ApiKey { id, name, active, expires, created_date: Some(created), key }
+    ApiKey {
+        id,
+        name,
+        active,
+        expires,
+        created_date: Some(created),
+        key,
+    }
 }
 
-pub(crate) async fn list(State(state): State<AppState>, user: AuthUser) -> Result<Json<Vec<ApiKey>>> {
+pub(crate) async fn list(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Vec<ApiKey>>> {
     let rows = sqlx::query_as::<_, Row>(
         "SELECT id, name, active, expires, created_date FROM api_keys WHERE user_id = $1 ORDER BY id",
     )
@@ -49,7 +59,11 @@ pub(crate) async fn list(State(state): State<AppState>, user: AuthUser) -> Resul
     Ok(Json(rows.into_iter().map(|r| to_dto(r, None)).collect()))
 }
 
-pub(crate) async fn create(State(state): State<AppState>, user: AuthUser, Json(req): Json<ApiKey>) -> Result<Json<ApiKey>> {
+pub(crate) async fn create(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(req): Json<ApiKey>,
+) -> Result<Json<ApiKey>> {
     let name = req.name.trim();
     if name.is_empty() {
         return Err(err(StatusCode::BAD_REQUEST, "Name is required"));
@@ -80,23 +94,43 @@ async fn set_active(db: &PgPool, user_id: i64, id: i64, active: bool) -> Result<
         .execute(db)
         .await?
         .rows_affected();
-    if n == 0 { Err(err(StatusCode::NOT_FOUND, "API key not found")) } else { Ok(StatusCode::NO_CONTENT) }
+    if n == 0 {
+        Err(err(StatusCode::NOT_FOUND, "API key not found"))
+    } else {
+        Ok(StatusCode::NO_CONTENT)
+    }
 }
 
-pub(crate) async fn enable(State(state): State<AppState>, user: AuthUser, Path(id): Path<i64>) -> Result<StatusCode> {
+pub(crate) async fn enable(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+) -> Result<StatusCode> {
     set_active(&state.db, user.id, id, true).await
 }
 
-pub(crate) async fn disable(State(state): State<AppState>, user: AuthUser, Path(id): Path<i64>) -> Result<StatusCode> {
+pub(crate) async fn disable(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+) -> Result<StatusCode> {
     set_active(&state.db, user.id, id, false).await
 }
 
-pub(crate) async fn delete(State(state): State<AppState>, user: AuthUser, Path(id): Path<i64>) -> Result<StatusCode> {
+pub(crate) async fn delete(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<i64>,
+) -> Result<StatusCode> {
     let n = sqlx::query("DELETE FROM api_keys WHERE id = $1 AND user_id = $2")
         .bind(id)
         .bind(user.id)
         .execute(&state.db)
         .await?
         .rows_affected();
-    if n == 0 { Err(err(StatusCode::NOT_FOUND, "API key not found")) } else { Ok(StatusCode::NO_CONTENT) }
+    if n == 0 {
+        Err(err(StatusCode::NOT_FOUND, "API key not found"))
+    } else {
+        Ok(StatusCode::NO_CONTENT)
+    }
 }

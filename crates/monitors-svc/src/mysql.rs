@@ -8,7 +8,9 @@ use kuma_plugin::{CheckContext, CheckResult, MonitorType};
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow};
 use sqlx::{Connection, Row};
 
-use crate::util::{cfg_str, elapsed_ms, has_conditions, query_or, result_vars, single_value_shape, string_var};
+use crate::util::{
+    cfg_str, elapsed_ms, has_conditions, query_or, result_vars, single_value_shape, string_var,
+};
 
 pub struct Mysql;
 
@@ -19,7 +21,9 @@ async fn run(conn: &str, password: &str, query: &str) -> anyhow::Result<Vec<MySq
         opts = opts.password(password);
     }
     let mut c = MySqlConnection::connect_with(&opts).await?;
-    let rows = sqlx::raw_sql(sqlx::AssertSqlSafe(query.to_string())).fetch_all(&mut c).await;
+    let rows = sqlx::raw_sql(sqlx::AssertSqlSafe(query.to_string()))
+        .fetch_all(&mut c)
+        .await;
     let _ = c.close().await;
     Ok(rows?)
 }
@@ -58,14 +62,22 @@ impl MonitorType for Mysql {
     async fn check(&self, ctx: &CheckContext) -> anyhow::Result<CheckResult> {
         let m = &ctx.monitor;
         let start = Instant::now();
-        let rows = run(&cfg_str(m, "databaseConnectionString"), &cfg_str(m, "radiusPassword"), query_or(m, "SELECT 1"))
-            .await
-            .map_err(|e| anyhow::anyhow!("Database connection/query failed: {e}"))?;
+        let rows = run(
+            &cfg_str(m, "databaseConnectionString"),
+            &cfg_str(m, "radiusPassword"),
+            query_or(m, "SELECT 1"),
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("Database connection/query failed: {e}"))?;
         let ping = Some(elapsed_ms(start));
         if has_conditions(m) {
-            let result = single_value(&rows).map_err(|e| anyhow::anyhow!("Database connection/query failed: {e}"))?;
+            let result = single_value(&rows)
+                .map_err(|e| anyhow::anyhow!("Database connection/query failed: {e}"))?;
             // The engine evaluates `conditions` against `vars`.
-            return Ok(CheckResult { vars: result_vars(result), ..CheckResult::up("Query did meet specified conditions", ping) });
+            return Ok(CheckResult {
+                vars: result_vars(result),
+                ..CheckResult::up("Query did meet specified conditions", ping)
+            });
         }
         Ok(CheckResult::up(format!("Rows: {}", rows.len()), ping))
     }

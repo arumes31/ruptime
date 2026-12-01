@@ -1,10 +1,10 @@
 //! Settings > General (upstream components/settings/General.vue). OWNER: web-admin agent.
-use super::common::{options, guess_timezone, settings_ctx, timezone_list};
-use crate::state::{local_get, local_set};
-use crate::components::toast::{toast_error};
+use super::common::{guess_timezone, options, settings_ctx, timezone_list};
 use crate::api;
-use kuma_core::StatusPage;
+use crate::components::toast::toast_error;
 use crate::i18n::t;
+use crate::state::{local_get, local_set};
+use kuma_core::StatusPage;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
@@ -36,6 +36,11 @@ pub fn GeneralSettings() -> impl IntoView {
     let zones = StoredValue::new(timezone_list());
     let display_tz = RwSignal::new(local_get("timezone").unwrap_or_else(|| "auto".into()));
     let pages = RwSignal::new(Vec::<StatusPage>::new());
+    let is_container = Memo::new(move |_| {
+        crate::state::app()
+            .server_info
+            .with(|i| i.as_ref().is_some_and(|i| i.is_container))
+    });
     spawn_local(async move {
         match api::get::<Vec<StatusPage>>("/api/status-pages").await {
             Ok(p) => pages.set(p),
@@ -43,7 +48,9 @@ pub fn GeneralSettings() -> impl IntoView {
         }
     });
     let zone_options = move |head: (&str, String), current: Signal<String>| {
-        let list = std::iter::once((head.0.to_string(), head.1)).chain(zones.with_value(|z| z.iter().map(|z| (z.clone(), z.clone())).collect::<Vec<_>>()));
+        let list = std::iter::once((head.0.to_string(), head.1)).chain(
+            zones.with_value(|z| z.iter().map(|z| (z.clone(), z.clone())).collect::<Vec<_>>()),
+        );
         options(list.collect(), current)
     };
     let submit = move |ev: leptos::ev::SubmitEvent| {
@@ -126,9 +133,37 @@ pub fn GeneralSettings() -> impl IntoView {
                 </div>
             </div>
             <div class="mb-4">
+                <label class="form-label" for="globalpingApiToken">{move || t("Globalping API Token")}</label>
+                <input id="globalpingApiToken" type="password" class="form-control" autocomplete="new-password"
+                    prop:value=move || ctx.str("globalpingApiToken") on:input=move |ev| ctx.set("globalpingApiToken", event_target_value(&ev))/>
+                <div class="form-text">
+                    {move || crate::i18n::tf("globalpingApiTokenDescription", &["https://dash.globalping.io"])}
+                </div>
+            </div>
+            <Show when=move || is_container.get()>
+            <div class="mb-4">
                 <label class="form-label">{move || t("Enable NSCD (Name Service Cache Daemon) for caching all DNS requests")}</label>
                 <RadioPair name="nscd" yes="Enable" no="Disable" value=Signal::derive(move || ctx.bool("nscd"))
                     on_set=move |v| ctx.set("nscd", v)/>
+            </div>
+            </Show>
+            <div class="mb-4">
+                <label class="form-label">{move || t("Prometheus API")}</label>
+                <div class="form-check form-switch">
+                    <input id="prometheusApiEnabled" class="form-check-input" type="checkbox"
+                        prop:checked=move || ctx.bool("prometheusApiEnabled") on:change=move |ev| ctx.set("prometheusApiEnabled", event_target_checked(&ev))/>
+                    <label class="form-check-label" for="prometheusApiEnabled">{move || t("Enable")}</label>
+                </div>
+                <div class="form-text">{move || t("prometheusApiDescription")}</div>
+            </div>
+            <div class="mb-4">
+                <label class="form-label">"API"</label>
+                <div class="form-check form-switch">
+                    <input id="apiEnabled" class="form-check-input" type="checkbox"
+                        prop:checked=move || ctx.bool("apiEnabled") on:change=move |ev| ctx.set("apiEnabled", event_target_checked(&ev))/>
+                    <label class="form-check-label" for="apiEnabled">{move || t("Enable")}</label>
+                </div>
+                <div class="form-text">{move || t("apiDescription")}</div>
             </div>
             <div class="mb-4">
                 <label class="form-label" for="chromeExecutable">{move || t("Chrome/Chromium Executable")}</label>

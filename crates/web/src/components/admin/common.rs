@@ -1,7 +1,7 @@
 //! Helpers shared by the admin pages: browser glue (timezones, dates, dialogs), small widgets and the pure logic
 //! that the pages test. OWNER: web-admin agent.
-use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use crate::components::toast::{toast_error, toast_result};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use kuma_core::{JsonMap, Status};
 use leptos::prelude::*;
 use serde_json::Value;
@@ -9,17 +9,24 @@ use wasm_bindgen::{JsCast, JsValue};
 
 // ---------- browser glue ----------
 fn intl() -> Option<js_sys::Object> {
-    js_sys::Reflect::get(&js_sys::global(), &"Intl".into()).ok()?.dyn_into().ok()
+    js_sys::Reflect::get(&js_sys::global(), &"Intl".into())
+        .ok()?
+        .dyn_into()
+        .ok()
 }
 
 /// IANA zones the browser knows (`Intl.supportedValuesOf("timeZone")`).
 pub fn timezone_list() -> Vec<String> {
     let Some(intl) = intl() else { return vec![] };
-    let Ok(f) = js_sys::Reflect::get(&intl, &"supportedValuesOf".into()).and_then(|f| f.dyn_into::<js_sys::Function>())
+    let Ok(f) = js_sys::Reflect::get(&intl, &"supportedValuesOf".into())
+        .and_then(|f| f.dyn_into::<js_sys::Function>())
     else {
         return vec![];
     };
-    match f.call1(&intl, &"timeZone".into()).map(|v| js_sys::Array::from(&v)) {
+    match f
+        .call1(&intl, &"timeZone".into())
+        .map(|v| js_sys::Array::from(&v))
+    {
         Ok(a) => a.iter().filter_map(|v| v.as_string()).collect(),
         Err(_) => vec![],
     }
@@ -53,7 +60,11 @@ pub fn tz_offset_ms(tz: &str, utc_ms: i64) -> i64 {
     let date = js_sys::Date::new(&JsValue::from_f64(utc_ms as f64));
     let mut p = [0i64; 6];
     for part in dtf.format_to_parts(&date).iter() {
-        let get = |k: &str| js_sys::Reflect::get(&part, &k.into()).ok().and_then(|v| v.as_string());
+        let get = |k: &str| {
+            js_sys::Reflect::get(&part, &k.into())
+                .ok()
+                .and_then(|v| v.as_string())
+        };
         let idx = match get("type").as_deref() {
             Some("year") => 0,
             Some("month") => 1,
@@ -84,7 +95,9 @@ pub fn wall_to_utc(wall: NaiveDateTime, offset: impl Fn(i64) -> i64) -> Option<D
 
 pub fn utc_to_wall(t: DateTime<Utc>, offset: impl Fn(i64) -> i64) -> NaiveDateTime {
     let ms = t.timestamp_millis();
-    DateTime::from_timestamp_millis(ms + offset(ms)).map(|d| d.naive_utc()).unwrap_or_else(|| t.naive_utc())
+    DateTime::from_timestamp_millis(ms + offset(ms))
+        .map(|d| d.naive_utc())
+        .unwrap_or_else(|| t.naive_utc())
 }
 
 /// `<input type=datetime-local>` value format.
@@ -101,10 +114,91 @@ pub async fn read_file_data_url(file: web_sys::File) -> Result<String, String> {
         }
     });
     reader.set_onloadend(Some(onload.as_ref().unchecked_ref()));
-    reader.read_as_data_url(&file).map_err(|_| "Cannot read file".to_string())?;
+    reader
+        .read_as_data_url(&file)
+        .map_err(|_| "Cannot read file".to_string())?;
     rx.await.map_err(|_| "Cannot read file".to_string())?;
     drop(onload);
-    reader.result().ok().and_then(|v| v.as_string()).ok_or_else(|| "Cannot read file".to_string())
+    reader
+        .result()
+        .ok()
+        .and_then(|v| v.as_string())
+        .ok_or_else(|| "Cannot read file".to_string())
+}
+
+fn js_call(obj: &JsValue, method: &str, args: &[JsValue]) -> Result<JsValue, String> {
+    let f: js_sys::Function = js_sys::Reflect::get(obj, &method.into())
+        .ok()
+        .and_then(|f| f.dyn_into().ok())
+        .ok_or_else(|| format!("{method} is not supported by this browser"))?;
+    f.apply(obj, &args.iter().collect::<js_sys::Array>())
+        .map_err(|e| format!("{e:?}"))
+}
+
+async fn js_await(v: JsValue) -> Result<JsValue, String> {
+    wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(v))
+        .await
+        .map_err(|e| {
+            js_sys::Reflect::get(&e, &"message".into())
+                .ok()
+                .and_then(|m| m.as_string())
+                .unwrap_or_else(|| format!("{e:?}"))
+        })
+}
+
+/// base64url (VAPID key) -> bytes.
+pub fn b64url_decode(s: &str) -> Option<Vec<u8>> {
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = Vec::new();
+    let (mut acc, mut bits) = (0u32, 0);
+    for c in s.trim_end_matches('=').bytes() {
+        let c = match c {
+            b'+' => b'-',
+            b'/' => b'_',
+            c => c,
+        };
+        acc = (acc << 6) | A.iter().position(|a| *a == c)? as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// Registers /sw.js and subscribes this browser to Web Push; returns the PushSubscription JSON.
+pub async fn webpush_subscribe() -> Result<Value, String> {
+    let key = crate::api::get::<Value>("/api/webpush/vapid-public-key").await?;
+    let key = key
+        .get("key")
+        .and_then(Value::as_str)
+        .and_then(b64url_decode)
+        .ok_or("Invalid VAPID public key")?;
+    let nav: JsValue = web_sys::window().ok_or("No window")?.navigator().into();
+    let sw = js_sys::Reflect::get(&nav, &"serviceWorker".into())
+        .map_err(|_| "Service workers are not supported")?;
+    if sw.is_undefined() {
+        return Err("Service workers are not supported (HTTPS is required)".into());
+    }
+    js_await(js_call(&sw, "register", &["/sw.js".into()])?).await?;
+    let reg = js_await(
+        js_sys::Reflect::get(&sw, &"ready".into()).map_err(|_| "Service worker not ready")?,
+    )
+    .await?;
+    let pm =
+        js_sys::Reflect::get(&reg, &"pushManager".into()).map_err(|_| "Push is not supported")?;
+    let opts = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&opts, &"userVisibleOnly".into(), &true.into());
+    let _ = js_sys::Reflect::set(
+        &opts,
+        &"applicationServerKey".into(),
+        &js_sys::Uint8Array::from(key.as_slice()).into(),
+    );
+    let sub = js_await(js_call(&pm, "subscribe", &[opts.into()])?).await?;
+    let json = js_sys::JSON::stringify(&sub).map_err(|_| "Cannot read subscription")?;
+    serde_json::from_str(&String::from(json)).map_err(|e| e.to_string())
 }
 
 /// First file of an `<input type=file>` change event.
@@ -124,7 +218,10 @@ pub struct SettingsCtx {
 
 impl SettingsCtx {
     pub fn new() -> Self {
-        let ctx = SettingsCtx { settings: RwSignal::new(JsonMap::new()), loaded: RwSignal::new(false) };
+        let ctx = SettingsCtx {
+            settings: RwSignal::new(JsonMap::new()),
+            loaded: RwSignal::new(false),
+        };
         ctx.load();
         ctx
     }
@@ -145,7 +242,12 @@ impl SettingsCtx {
 
     /// PUT /api/settings; `current_password` is needed when `disableAuth` changes.
     pub fn save(self, current_password: Option<String>, then: impl FnOnce(bool) + 'static) {
-        if self.settings.with_untracked(|s| s.get("keepDataPeriodDays").and_then(Value::as_i64).unwrap_or(0)) < 0 {
+        if self.settings.with_untracked(|s| {
+            s.get("keepDataPeriodDays")
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+        }) < 0
+        {
             toast_error("Keep data period days must be 0 or greater");
             return;
         }
@@ -159,7 +261,8 @@ impl SettingsCtx {
     }
 
     pub fn get(self, key: &'static str) -> Value {
-        self.settings.with(|s| s.get(key).cloned().unwrap_or(Value::Null))
+        self.settings
+            .with(|s| s.get(key).cloned().unwrap_or(Value::Null))
     }
 
     pub fn str(self, key: &'static str) -> String {
@@ -197,7 +300,9 @@ pub fn options(list: Vec<(String, String)>, current: Signal<String>) -> impl Int
 
 /// Static (value, i18n key) pairs for `options`.
 pub fn static_options(list: &[(&str, &str)]) -> Vec<(String, String)> {
-    list.iter().map(|(v, k)| ((*v).to_string(), crate::i18n::t(k))).collect()
+    list.iter()
+        .map(|(v, k)| ((*v).to_string(), crate::i18n::t(k)))
+        .collect()
 }
 
 /// Selected ids of a checkbox list; toggles membership.
@@ -295,11 +400,16 @@ pub fn add_expiry_day(days: &mut Vec<i64>, input: &str) -> bool {
 /// "My <Provider> Alert (n)" with the first n not used by an existing notification.
 pub fn unique_default_name(provider_name: &str, existing: &[String]) -> String {
     let base = match (provider_name.find('('), provider_name.rfind(')')) {
-        (Some(a), Some(b)) if a < b => format!("{}{}", &provider_name[..a], &provider_name[b + 1..]),
+        (Some(a), Some(b)) if a < b => {
+            format!("{}{}", &provider_name[..a], &provider_name[b + 1..])
+        }
         _ => provider_name.to_string(),
     };
     let base = base.trim();
-    (1..).map(|n| format!("My {base} Alert ({n})")).find(|n| !existing.contains(n)).unwrap_or_default()
+    (1..)
+        .map(|n| format!("My {base} Alert ({n})"))
+        .find(|n| !existing.contains(n))
+        .unwrap_or_default()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -333,7 +443,10 @@ pub fn overall_status(last: impl IntoIterator<Item = Status>) -> Option<Overall>
 /// QR code of `data` as an SVG document.
 pub fn qr_svg(data: &str) -> Result<String, String> {
     let code = qrcode::QrCode::new(data.as_bytes()).map_err(|e| e.to_string())?;
-    Ok(code.render::<qrcode::render::svg::Color>().min_dimensions(200, 200).build())
+    Ok(code
+        .render::<qrcode::render::svg::Color>()
+        .min_dimensions(200, 200)
+        .build())
 }
 
 /// Badge CSS class of a computed maintenance status (upstream ManageMaintenance).
@@ -352,10 +465,22 @@ mod tests {
     #[test]
     fn overall() {
         assert_eq!(overall_status([]), None);
-        assert_eq!(overall_status([Status::Up, Status::Up]), Some(Overall::AllUp));
-        assert_eq!(overall_status([Status::Up, Status::Down]), Some(Overall::PartialDown));
-        assert_eq!(overall_status([Status::Down, Status::Pending]), Some(Overall::AllDown));
-        assert_eq!(overall_status([Status::Down, Status::Maintenance]), Some(Overall::Maintenance));
+        assert_eq!(
+            overall_status([Status::Up, Status::Up]),
+            Some(Overall::AllUp)
+        );
+        assert_eq!(
+            overall_status([Status::Up, Status::Down]),
+            Some(Overall::PartialDown)
+        );
+        assert_eq!(
+            overall_status([Status::Down, Status::Pending]),
+            Some(Overall::AllDown)
+        );
+        assert_eq!(
+            overall_status([Status::Down, Status::Maintenance]),
+            Some(Overall::Maintenance)
+        );
     }
 
     #[test]
@@ -371,8 +496,14 @@ mod tests {
     #[test]
     fn default_name() {
         let existing = vec!["My Discord Alert (1)".to_string()];
-        assert_eq!(unique_default_name("Discord", &existing), "My Discord Alert (2)");
-        assert_eq!(unique_default_name("Line Messenger (LINE)", &[]), "My Line Messenger Alert (1)");
+        assert_eq!(
+            unique_default_name("Discord", &existing),
+            "My Discord Alert (2)"
+        );
+        assert_eq!(
+            unique_default_name("Line Messenger (LINE)", &[]),
+            "My Line Messenger Alert (1)"
+        );
     }
 
     #[test]
@@ -387,17 +518,35 @@ mod tests {
     #[test]
     fn tz_round_trip_across_dst() {
         // Zone at +1h before 2026-03-29T01:00Z and +2h after (Europe/Berlin-like).
-        let switch = NaiveDate::from_ymd_opt(2026, 3, 29).and_then(|d| d.and_hms_opt(1, 0, 0)).map(|d| d.and_utc());
+        let switch = NaiveDate::from_ymd_opt(2026, 3, 29)
+            .and_then(|d| d.and_hms_opt(1, 0, 0))
+            .map(|d| d.and_utc());
         let switch = switch.map(|d| d.timestamp_millis()).unwrap_or_default();
         let off = |ms: i64| if ms < switch { 3_600_000 } else { 7_200_000 };
         let wall = |s: &str| NaiveDateTime::parse_from_str(s, DATETIME_LOCAL).ok();
         let w = wall("2026-03-29T04:00");
         let utc = w.and_then(|w| wall_to_utc(w, off));
-        assert_eq!(utc.map(|u| u.to_rfc3339()), Some("2026-03-29T02:00:00+00:00".into()));
+        assert_eq!(
+            utc.map(|u| u.to_rfc3339()),
+            Some("2026-03-29T02:00:00+00:00".into())
+        );
         assert_eq!(utc.map(|u| utc_to_wall(u, off)), w);
         let w = wall("2026-03-28T23:30");
         let utc = w.and_then(|w| wall_to_utc(w, off));
-        assert_eq!(utc.map(|u| u.to_rfc3339()), Some("2026-03-28T22:30:00+00:00".into()));
+        assert_eq!(
+            utc.map(|u| u.to_rfc3339()),
+            Some("2026-03-28T22:30:00+00:00".into())
+        );
+    }
+
+    #[test]
+    fn b64url() {
+        assert_eq!(
+            b64url_decode("aGVsbG8_-w"),
+            Some(vec![104, 101, 108, 108, 111, 63, 251])
+        );
+        assert_eq!(b64url_decode("aGk="), Some(b"hi".to_vec()));
+        assert_eq!(b64url_decode("a*"), None);
     }
 
     #[test]

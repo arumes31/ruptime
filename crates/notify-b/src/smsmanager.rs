@@ -51,7 +51,11 @@ impl Notifier for Smsmanager {
         .map(|(k, v)| format!("{k}={}", encode_uri_component(v)))
         .collect::<Vec<_>>()
         .join("&");
-        send(ctx.http.get(format!("{}?{query}", api("https://http-api.smsmanager.cz/Send")))).await?;
+        send(ctx.http.get(format!(
+            "{}?{query}",
+            api("https://http-api.smsmanager.cz/Send")
+        )))
+        .await?;
         Ok(SENT.into())
     }
 }
@@ -63,15 +67,24 @@ mod tests {
     use serde_json::json;
 
     fn param(r: &crate::testutil::Req, k: &str) -> String {
-        r.query().into_iter().find(|(n, _)| n == k).map(|(_, v)| v).unwrap_or_default()
+        r.query()
+            .into_iter()
+            .find(|(n, _)| n == k)
+            .map(|(_, v)| v)
+            .unwrap_or_default()
     }
 
     // upstream test-smsmanager.js
     #[tokio::test]
     async fn passes_the_configured_gateway_type() {
         let m = mock(200, "OK").await;
-        let c = cfg(json!({"smsmanagerApiKey": "key", "numbers": "420777123456", "messageType": "economy"}));
-        let ctx = kuma_plugin::NotifyContext { msg: "Test".into(), ..ctx_test() };
+        let c = cfg(
+            json!({"smsmanagerApiKey": "key", "numbers": "420777123456", "messageType": "economy"}),
+        );
+        let ctx = kuma_plugin::NotifyContext {
+            msg: "Test".into(),
+            ..ctx_test()
+        };
         assert_eq!(Smsmanager.send(&c, &ctx).await.ok().as_deref(), Some(SENT));
         let r = m.one();
         assert_eq!((r.method.as_str(), r.path()), ("GET", "/Send"));
@@ -81,11 +94,19 @@ mod tests {
     #[tokio::test]
     async fn keeps_special_characters_in_message_and_number() {
         let m = mock(200, "OK").await;
-        let c = cfg(json!({"smsmanagerApiKey": "key", "numbers": "+420777123456", "messageType": "high"}));
-        let ctx = kuma_plugin::NotifyContext { msg: "[R&D API] [🔴 Down] Error #5: 100% packet loss".into(), ..ctx_test() };
+        let c = cfg(
+            json!({"smsmanagerApiKey": "key", "numbers": "+420777123456", "messageType": "high"}),
+        );
+        let ctx = kuma_plugin::NotifyContext {
+            msg: "[R&D API] [🔴 Down] Error #5: 100% packet loss".into(),
+            ..ctx_test()
+        };
         Smsmanager.send(&c, &ctx).await.ok();
         let r = m.one();
-        assert_eq!(param(&r, "message"), "[R&D API] [ Down] Error #5: 100% packet loss");
+        assert_eq!(
+            param(&r, "message"),
+            "[R&D API] [ Down] Error #5: 100% packet loss"
+        );
         assert_eq!(param(&r, "number"), "+420777123456");
         assert!(r.uri.contains("number=%2B420777123456"));
     }

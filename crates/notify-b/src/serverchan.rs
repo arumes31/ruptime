@@ -11,8 +11,13 @@ pub struct Serverchan;
 
 /// Upstream `/^sctp(\d+)t/i`: ServerChan3 keys carry the numeric uid, which selects the ft07.com host.
 fn sc3_uid(key: &str) -> Option<&str> {
-    let rest = key.get(..4).filter(|p| p.eq_ignore_ascii_case("sctp")).map(|_| &key[4..])?;
-    let digits = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+    let rest = key
+        .get(..4)
+        .filter(|p| p.eq_ignore_ascii_case("sctp"))
+        .map(|_| &key[4..])?;
+    let digits = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
     let tail = rest[digits..].chars().next()?;
     (digits > 0 && tail.eq_ignore_ascii_case(&'t')).then(|| &rest[..digits])
 }
@@ -34,13 +39,22 @@ impl Notifier for Serverchan {
             Some(uid) => format!("https://{uid}.push.ft07.com/send/{key}.send"),
             None => format!("https://sctapi.ftqq.com/{key}.send"),
         };
-        let name = ctx.monitor.as_ref().map(|m| m.name.as_str()).unwrap_or_default();
+        let name = ctx
+            .monitor
+            .as_ref()
+            .map(|m| m.name.as_str())
+            .unwrap_or_default();
         let title = match status(ctx) {
             Some(Status::Up) => format!("UptimeKuma Monitor Up {name}"),
             Some(Status::Down) => format!("UptimeKuma Monitor Down {name}"),
             _ => "UptimeKuma Message".into(),
         };
-        post_json(&ctx.http, &api(&url), &json!({"title": title, "desp": ctx.msg})).await?;
+        post_json(
+            &ctx.http,
+            &api(&url),
+            &json!({"title": title, "desp": ctx.msg}),
+        )
+        .await?;
         Ok(SENT.into())
     }
 }
@@ -62,11 +76,26 @@ mod tests {
     #[tokio::test]
     async fn test_and_down() {
         let m = mock(200, r#"{"code":0}"#).await;
-        Serverchan.send(&cfg(json!({"serverChanSendKey": "SCTabc"})), &ctx_test()).await.ok();
-        Serverchan.send(&cfg(json!({"serverChanSendKey": "sctp42tkey"})), &ctx_down()).await.ok();
+        Serverchan
+            .send(&cfg(json!({"serverChanSendKey": "SCTabc"})), &ctx_test())
+            .await
+            .ok();
+        Serverchan
+            .send(
+                &cfg(json!({"serverChanSendKey": "sctp42tkey"})),
+                &ctx_down(),
+            )
+            .await
+            .ok();
         let r = m.reqs();
-        assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/SCTabc.send"));
-        assert_eq!(r[0].json(), json!({"title": "UptimeKuma Message", "desp": "Uptime Kuma Testing"}));
+        assert_eq!(
+            (r[0].method.as_str(), r[0].path()),
+            ("POST", "/SCTabc.send")
+        );
+        assert_eq!(
+            r[0].json(),
+            json!({"title": "UptimeKuma Message", "desp": "Uptime Kuma Testing"})
+        );
         assert_eq!(r[1].path(), "/send/sctp42tkey.send");
         assert_eq!(r[1].json()["title"], "UptimeKuma Monitor Down My Site");
     }

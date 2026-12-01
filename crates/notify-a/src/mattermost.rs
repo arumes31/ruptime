@@ -3,7 +3,7 @@ use kuma_plugin::async_trait::async_trait;
 use kuma_plugin::kuma_core::{Field, JsonMap, Status};
 use kuma_plugin::notify_util::{self as nu, cfg_opt, cfg_str};
 use kuma_plugin::{Notifier, NotifyContext};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub struct Mattermost;
 
@@ -26,17 +26,23 @@ impl Notifier for Mattermost {
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
         let url = cfg_str(config, "mattermostWebhookUrl");
-        let user_name = cfg_opt(config, "mattermostusername").unwrap_or_else(|| "Uptime Kuma".into());
-        // No heartbeat: non monitoring notification (certificate warning) or testing.
-        let Some(h) = &ctx.heartbeat else {
-            nu::post_json(&ctx.http, &url, &json!({"username": user_name, "text": ctx.msg})).await?;
-            return Ok(nu::SENT.into());
-        };
-        let hb = nu::heartbeat_json(h);
+        let user_name =
+            cfg_opt(config, "mattermostusername").unwrap_or_else(|| "Uptime Kuma".into());
         let channel = match config.get("mattermostchannel") {
             Some(Value::String(s)) => Some(s.to_lowercase()),
             _ => None,
         };
+        // No heartbeat: non monitoring notification (certificate warning) or testing.
+        // Upstream omits the channel here, so these land in the webhook's default channel; we honour it.
+        let Some(h) = &ctx.heartbeat else {
+            let mut data = json!({"username": user_name, "text": ctx.msg});
+            if let Some(c) = channel.as_ref().filter(|c| !c.is_empty()) {
+                data["channel"] = c.clone().into();
+            }
+            nu::post_json(&ctx.http, &url, &data).await?;
+            return Ok(nu::SENT.into());
+        };
+        let hb = nu::heartbeat_json(h, ctx);
         let icon_emoji = match config.get("mattermosticonemo") {
             Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
             _ => None,
@@ -50,17 +56,33 @@ impl Notifier for Mattermost {
             }
         }
         let (icon, status_field, status_text, color) = match h.status {
-            Status::Down => (offline.or(icon_emoji), json!({"short": false, "title": "Error", "value": hb["msg"]}), "down.", "#FF0000"),
+            Status::Down => (
+                offline.or(icon_emoji),
+                json!({"short": false, "title": "Error", "value": hb["msg"]}),
+                "down.",
+                "#FF0000",
+            ),
             Status::Up => {
                 let ping = h.ping.map_or("null".to_string(), |p| p.to_string());
-                (online.or(icon_emoji), json!({"short": false, "title": "Ping", "value": format!("{ping}ms")}), "up!", "#32CD32")
+                (
+                    online.or(icon_emoji),
+                    json!({"short": false, "title": "Ping", "value": format!("{ping}ms")}),
+                    "up!",
+                    "#32CD32",
+                )
             }
-            _ => (icon_emoji, json!({"short": false, "title": "Error", "value": hb["msg"]}), "unknown", "#000000"),
+            _ => (
+                icon_emoji,
+                json!({"short": false, "title": "Error", "value": hb["msg"]}),
+                "unknown",
+                "#000000",
+            ),
         };
         let m = ctx.monitor.as_ref();
         let name = m.map(|m| m.name.clone()).unwrap_or_default();
-        // shortcut: upstream's pathName (group path + name) is not in Monitor; the monitor name is used.
-        let path_name = &name;
+        let path_name = m
+            .and_then(|m| m.path_name.clone())
+            .unwrap_or_else(|| name.clone());
         let mut data = JsonMap::new();
         data.insert("username".into(), format!("{name} {user_name}").into());
         // undefined values are dropped by JSON.stringify
@@ -100,17 +122,25 @@ mod tests {
     async fn test_message() {
         let m = mock(200, "ok").await;
         let c = cfg(json!({"mattermostWebhookUrl": format!("{}/hooks/x", m.url)}));
-        assert_eq!(Mattermost.send(&c, &test_ctx()).await.ok().as_deref(), Some("Sent Successfully."));
+        assert_eq!(
+            Mattermost.send(&c, &test_ctx()).await.ok().as_deref(),
+            Some("Sent Successfully.")
+        );
         let r = m.one();
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/hooks/x"));
-        assert_eq!(r.json(), json!({"username": "Uptime Kuma", "text": "Test message"}));
+        assert_eq!(
+            r.json(),
+            json!({"username": "Uptime Kuma", "text": "Test message"})
+        );
     }
 
     #[tokio::test]
     async fn down_and_up() {
         let m = mock(200, "ok").await;
-        let c = cfg(json!({"mattermostWebhookUrl": m.url, "mattermostusername": "Bot", "mattermostchannel": "Alerts",
-            "mattermosticonemo": ":up: :down:", "mattermosticonurl": "https://i.test/x.png"}));
+        let c = cfg(
+            json!({"mattermostWebhookUrl": m.url, "mattermostusername": "Bot", "mattermostchannel": "Alerts",
+            "mattermosticonemo": ":up: :down:", "mattermosticonurl": "https://i.test/x.png"}),
+        );
         Mattermost.send(&c, &down_ctx()).await.ok();
         Mattermost.send(&c, &up_ctx()).await.ok();
         let r = m.requests();
@@ -129,6 +159,14 @@ mod tests {
         let up = r[1].json();
         assert_eq!(up["icon_emoji"], ":up:");
         assert_eq!(up["attachments"][0]["color"], "#32CD32");
-        assert_eq!(up["attachments"][0]["fields"][0], json!({"short": false, "title": "Ping", "value": "42ms"}));
+        assert_eq!(
+            up["attachments"][0]["fields"][0],
+            json!({"short": false, "title": "Ping", "value": "42ms"})
+        );
+        Mattermost.send(&c, &test_ctx()).await.ok();
+        assert_eq!(
+            m.requests()[2].json(),
+            json!({"username": "Bot", "text": "Test message", "channel": "alerts"})
+        );
     }
 }

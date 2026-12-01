@@ -19,8 +19,8 @@
 //!   i18n: `crate::i18n::{t, tf, tn, set_locale, locale, LANGUAGES}`.
 pub mod admin;
 pub mod conditions;
-pub mod events_table;
 pub mod confirm;
+pub mod events_table;
 pub mod field_form;
 pub mod format;
 pub mod heartbeat_bar;

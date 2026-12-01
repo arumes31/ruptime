@@ -1,7 +1,8 @@
 //! Maintenance windows (upstream socket-handlers/maintenance-socket-handler.js, model/maintenance.js jsonToBean).
 use std::collections::HashMap;
 
-use axum::extract::{Path, State};
+use crate::Path;
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -61,12 +62,12 @@ fn from_row(r: &PgRow) -> sqlx::Result<Maintenance> {
     })
 }
 
-async fn load(db: &PgPool, id: Option<i64>) -> Result<Vec<Maintenance>> {
+async fn load(conn: &mut PgConnection, id: Option<i64>) -> Result<Vec<Maintenance>> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLS} FROM maintenance WHERE $1::bigint IS NULL OR id = $1 ORDER BY id"
     )))
     .bind(id)
-    .fetch_all(db)
+    .fetch_all(&mut *conn)
     .await?;
     let mut list = rows
         .iter()
@@ -78,7 +79,7 @@ async fn load(db: &PgPool, id: Option<i64>) -> Result<Vec<Maintenance>> {
         "SELECT maintenance_id, monitor_id FROM monitor_maintenance WHERE maintenance_id = ANY($1) ORDER BY monitor_id",
     )
     .bind(&ids)
-    .fetch_all(db)
+    .fetch_all(&mut *conn)
     .await?
     {
         monitors.entry(mid).or_default().push(monitor);
@@ -89,7 +90,7 @@ async fn load(db: &PgPool, id: Option<i64>) -> Result<Vec<Maintenance>> {
          ORDER BY status_page_id",
     )
     .bind(&ids)
-    .fetch_all(db)
+    .fetch_all(&mut *conn)
     .await?
     {
         pages.entry(mid).or_default().push(page);
@@ -103,12 +104,12 @@ async fn load(db: &PgPool, id: Option<i64>) -> Result<Vec<Maintenance>> {
     Ok(list)
 }
 
-pub(crate) async fn list(db: &PgPool) -> Result<Vec<Maintenance>> {
-    load(db, None).await
+pub(crate) async fn list(conn: &mut PgConnection) -> Result<Vec<Maintenance>> {
+    load(conn, None).await
 }
 
 pub(crate) async fn get_one(db: &PgPool, id: i64) -> Result<Maintenance> {
-    load(db, Some(id))
+    load(&mut *db.acquire().await?, Some(id))
         .await?
         .pop()
         .ok_or_else(|| not_found("Maintenance not found"))
@@ -266,7 +267,7 @@ async fn set_active(s: &AppState, id: i64, active: bool) -> Result<StatusCode> {
 }
 
 async fn list_h<A: Auth>(_: A, State(s): State<AppState>) -> Result<Json<Vec<Maintenance>>> {
-    Ok(Json(list(&s.db).await?))
+    Ok(Json(list(&mut *s.db.acquire().await?).await?))
 }
 
 async fn get_h<A: Auth>(

@@ -24,7 +24,11 @@ impl Notifier for Signalgrid {
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
-        let name = ctx.monitor.as_ref().map(|m| m.name.as_str()).unwrap_or_default();
+        let name = ctx
+            .monitor
+            .as_ref()
+            .map(|m| m.name.as_str())
+            .unwrap_or_default();
         let (kind, title) = match status(ctx) {
             Some(Status::Down) => ("CRIT", format!("{name} Down")),
             Some(Status::Up) => ("SUCCESS", format!("{name} Up")),
@@ -38,7 +42,12 @@ impl Notifier for Signalgrid {
             ("type", kind.into()),
             ("critical", "false".into()),
         ];
-        let resp = send(ctx.http.post(api("https://api.signalgrid.co/v1/push")).form(&form)).await?;
+        let resp = send(
+            ctx.http
+                .post(api("https://api.signalgrid.co/v1/push"))
+                .form(&form),
+        )
+        .await?;
         let data = json_body(resp).await?;
         let code = match data.get("code") {
             None | Some(Value::Null | Value::Bool(false)) => None,
@@ -48,7 +57,10 @@ impl Notifier for Signalgrid {
             Some(v) => Some(v.to_string()),
         };
         if code.is_some_and(|c| c != "200") {
-            let text = data.get("text").and_then(Value::as_str).filter(|t| !t.is_empty());
+            let text = data
+                .get("text")
+                .and_then(Value::as_str)
+                .filter(|t| !t.is_empty());
             anyhow::bail!("{}", text.unwrap_or("Signalgrid API request failed"));
         }
         Ok(SENT.into())
@@ -65,12 +77,23 @@ mod tests {
     async fn down_form() {
         let m = mock(200, r#"{"code":200}"#).await;
         let c = cfg(json!({"signalgridClientKey": "ck", "signalgridChannel": "ch"}));
-        assert_eq!(Signalgrid.send(&c, &ctx_down()).await.ok().as_deref(), Some(SENT));
+        assert_eq!(
+            Signalgrid.send(&c, &ctx_down()).await.ok().as_deref(),
+            Some(SENT)
+        );
         let r = m.one();
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/v1/push"));
-        assert_eq!(r.header("content-type"), "application/x-www-form-urlencoded");
+        assert_eq!(
+            r.header("content-type"),
+            "application/x-www-form-urlencoded"
+        );
         let f: Vec<(String, String)> = r.form();
-        let get = |k: &str| f.iter().find(|(a, _)| a == k).map(|(_, v)| v.clone()).unwrap_or_default();
+        let get = |k: &str| {
+            f.iter()
+                .find(|(a, _)| a == k)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default()
+        };
         assert_eq!(get("client_key"), "ck");
         assert_eq!(get("title"), "My Site Down");
         assert_eq!(get("type"), "CRIT");
@@ -81,7 +104,11 @@ mod tests {
     #[tokio::test]
     async fn test_and_api_error() {
         let m = mock(200, r#"{"code":"401","text":"invalid key"}"#).await;
-        let e = Signalgrid.send(&cfg(json!({})), &ctx_test()).await.err().map(|e| e.to_string());
+        let e = Signalgrid
+            .send(&cfg(json!({})), &ctx_test())
+            .await
+            .err()
+            .map(|e| e.to_string());
         assert_eq!(e.as_deref(), Some("invalid key"));
         let f = m.one().form();
         assert!(f.contains(&("type".into(), "INFO".into())));

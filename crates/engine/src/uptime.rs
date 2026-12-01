@@ -91,8 +91,16 @@ pub struct UptimeData {
 impl UptimeData {
     fn from_totals(up: i64, down: i64, ping_sum: f64) -> Self {
         UptimeData {
-            uptime: if up + down == 0 { 0.0 } else { up as f64 / (up + down) as f64 },
-            avg_ping: if up == 0 { None } else { Some(ping_sum / up as f64) },
+            uptime: if up + down == 0 {
+                0.0
+            } else {
+                up as f64 / (up + down) as f64
+            },
+            avg_ping: if up == 0 {
+                None
+            } else {
+                Some(ping_sum / up as f64)
+            },
         }
     }
 }
@@ -141,7 +149,12 @@ impl Calculator {
     pub fn update(&mut self, status: Status, ping: Option<f64>, date: DateTime<Utc>) {
         for p in [Period::Minute, Period::Hour, Period::Day] {
             let key = p.key(date);
-            let mut b = self.series(p).buckets.get(&key).copied().unwrap_or_default();
+            let mut b = self
+                .series(p)
+                .buckets
+                .get(&key)
+                .copied()
+                .unwrap_or_default();
             b.apply(status, ping);
             self.insert(p, key, b);
             self.series_mut(p).last = Some(b);
@@ -182,9 +195,20 @@ impl Calculator {
     }
 
     /// Upstream `getDataArray(num, type)`: buckets of the window, newest first.
-    pub fn get_data_array(&self, num: i64, p: Period, now: DateTime<Utc>) -> anyhow::Result<Vec<(i64, Bucket)>> {
+    pub fn get_data_array(
+        &self,
+        num: i64,
+        p: Period,
+        now: DateTime<Utc>,
+    ) -> anyhow::Result<Vec<(i64, Bucket)>> {
         let (start, end) = Self::range(p, num, now)?;
-        Ok(self.series(p).buckets.range(start..=end).rev().map(|(k, b)| (*k, *b)).collect())
+        Ok(self
+            .series(p)
+            .buckets
+            .range(start..=end)
+            .rev()
+            .map(|(k, b)| (*k, *b))
+            .collect())
     }
 }
 
@@ -208,12 +232,22 @@ fn row_bucket(row: &sqlx::postgres::PgRow) -> sqlx::Result<Bucket> {
         avg_ping: row.try_get::<Option<f64>, _>("ping")?.unwrap_or(0.0),
         min_ping: row.try_get::<Option<f64>, _>("ping_min")?.unwrap_or(0.0),
         max_ping: row.try_get::<Option<f64>, _>("ping_max")?.unwrap_or(0.0),
-        maintenance: extras.as_ref().and_then(|e| e.get("maintenance")).and_then(serde_json::Value::as_i64).unwrap_or(0),
+        maintenance: extras
+            .as_ref()
+            .and_then(|e| e.get("maintenance"))
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0),
     })
 }
 
 /// Load the window of one period plus the most recent row (upstream's "last data" fallback).
-async fn load(db: &PgPool, monitor_id: i64, p: Period, num: i64, now: DateTime<Utc>) -> anyhow::Result<Calculator> {
+async fn load(
+    db: &PgPool,
+    monitor_id: i64,
+    p: Period,
+    num: i64,
+    now: DateTime<Utc>,
+) -> anyhow::Result<Calculator> {
     let (start, _) = Calculator::range(p, num, now)?;
     let table = p.table();
     let mut calc = Calculator::default();
@@ -239,7 +273,9 @@ async fn load(db: &PgPool, monitor_id: i64, p: Period, num: i64, now: DateTime<U
 
 async fn data(db: &PgPool, monitor_id: i64, p: Period, num: i64) -> anyhow::Result<UptimeData> {
     let now = Utc::now();
-    load(db, monitor_id, p, num, now).await?.get_data(num, p, now)
+    load(db, monitor_id, p, num, now)
+        .await?
+        .get_data(num, p, now)
 }
 
 pub async fn summary(db: &PgPool, monitor_id: i64) -> anyhow::Result<UptimeSummary> {
@@ -295,8 +331,27 @@ pub async fn chart(db: &PgPool, monitor_id: i64, hours: i64) -> anyhow::Result<V
 
 /// Add one beat to the minutely, hourly and daily buckets. Each bucket is read and written under a
 /// row lock, so concurrent writers (engine and push endpoint) cannot lose counts.
-pub async fn record(db: &PgPool, monitor_id: i64, status: Status, ping: Option<f64>, date: DateTime<Utc>) -> anyhow::Result<()> {
+pub async fn record(
+    db: &PgPool,
+    monitor_id: i64,
+    status: Status,
+    ping: Option<f64>,
+    date: DateTime<Utc>,
+) -> anyhow::Result<()> {
     let mut tx = db.begin().await?;
+    record_in(&mut tx, monitor_id, status, ping, date).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// `record` inside the caller's transaction (the engine stores the heartbeat in the same one).
+pub async fn record_in(
+    tx: &mut sqlx::PgConnection,
+    monitor_id: i64,
+    status: Status,
+    ping: Option<f64>,
+    date: DateTime<Utc>,
+) -> anyhow::Result<()> {
     for p in [Period::Day, Period::Hour, Period::Minute] {
         let table = p.table();
         let key = p.key(date);
@@ -316,7 +371,8 @@ pub async fn record(db: &PgPool, monitor_id: i64, status: Status, ping: Option<f
         .await?;
         let mut b = row_bucket(&row)?;
         b.apply(status, ping);
-        let extras = (b.maintenance > 0).then(|| serde_json::json!({ "maintenance": b.maintenance }));
+        let extras =
+            (b.maintenance > 0).then(|| serde_json::json!({ "maintenance": b.maintenance }));
         sqlx::query(AssertSqlSafe(format!(
             "UPDATE {table} SET up = $3, down = $4, ping = $5, ping_min = $6, ping_max = $7, extras = COALESCE($8, extras) WHERE monitor_id = $1 AND timestamp = $2"
         )))
@@ -331,7 +387,6 @@ pub async fn record(db: &PgPool, monitor_id: i64, status: Status, ping: Option<f
         .execute(&mut *tx)
         .await?;
     }
-    tx.commit().await?;
     Ok(())
 }
 
@@ -339,8 +394,16 @@ pub async fn record(db: &PgPool, monitor_id: i64, status: Status, ping: Option<f
 pub async fn prune(db: &PgPool, monitor_id: i64, now: DateTime<Utc>) -> anyhow::Result<()> {
     let minute_cut = Period::Minute.key(now - chrono::Duration::hours(24));
     let hour_cut = Period::Hour.key(now - chrono::Duration::days(30));
-    sqlx::query("DELETE FROM stat_minutely WHERE monitor_id = $1 AND timestamp < $2").bind(monitor_id).bind(minute_cut).execute(db).await?;
-    sqlx::query("DELETE FROM stat_hourly WHERE monitor_id = $1 AND timestamp < $2").bind(monitor_id).bind(hour_cut).execute(db).await?;
+    sqlx::query("DELETE FROM stat_minutely WHERE monitor_id = $1 AND timestamp < $2")
+        .bind(monitor_id)
+        .bind(minute_cut)
+        .execute(db)
+        .await?;
+    sqlx::query("DELETE FROM stat_hourly WHERE monitor_id = $1 AND timestamp < $2")
+        .bind(monitor_id)
+        .bind(hour_cut)
+        .execute(db)
+        .await?;
     Ok(())
 }
 
@@ -348,24 +411,30 @@ pub async fn prune(db: &PgPool, monitor_id: i64, now: DateTime<Utc>) -> anyhow::
 mod tests {
     //! Ported from upstream test/backend-test/test-uptime-calculator.js.
     use super::*;
-    use chrono::{Duration, TimeZone};
     use Status::{Down, Maintenance, Pending, Up};
+    use chrono::{Duration, TimeZone};
 
     fn at(s: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(s).map(|d| d.with_timezone(&Utc)).unwrap_or_else(|e| panic!("{s}: {e}"))
+        DateTime::parse_from_rfc3339(s)
+            .map(|d| d.with_timezone(&Utc))
+            .unwrap_or_else(|e| panic!("{s}: {e}"))
     }
 
     fn get24(c: &Calculator, now: DateTime<Utc>) -> UptimeData {
-        c.get_data(1440, Period::Minute, now).unwrap_or_else(|e| panic!("{e}"))
+        c.get_data(1440, Period::Minute, now)
+            .unwrap_or_else(|e| panic!("{e}"))
     }
     fn get7d(c: &Calculator, now: DateTime<Utc>) -> UptimeData {
-        c.get_data(168, Period::Hour, now).unwrap_or_else(|e| panic!("{e}"))
+        c.get_data(168, Period::Hour, now)
+            .unwrap_or_else(|e| panic!("{e}"))
     }
     fn get30d(c: &Calculator, now: DateTime<Utc>) -> UptimeData {
-        c.get_data(30, Period::Day, now).unwrap_or_else(|e| panic!("{e}"))
+        c.get_data(30, Period::Day, now)
+            .unwrap_or_else(|e| panic!("{e}"))
     }
     fn get1y(c: &Calculator, now: DateTime<Utc>) -> UptimeData {
-        c.get_data(365, Period::Day, now).unwrap_or_else(|e| panic!("{e}"))
+        c.get_data(365, Period::Day, now)
+            .unwrap_or_else(|e| panic!("{e}"))
     }
 
     fn calc(beats: &[(Status, Option<f64>)], now: DateTime<Utc>) -> Calculator {
@@ -397,11 +466,18 @@ mod tests {
     #[test]
     fn daily_key() {
         let k = at("2023-08-12T00:00:00Z").timestamp();
-        for s in ["2023-08-12T20:46:00Z", "2023-08-12T23:45:30Z", "2023-08-12T23:59:59Z", "2023-08-12T00:00:00Z"] {
+        for s in [
+            "2023-08-12T20:46:00Z",
+            "2023-08-12T23:45:30Z",
+            "2023-08-12T23:59:59Z",
+            "2023-08-12T00:00:00Z",
+        ] {
             assert_eq!(Period::Day.key(at(s)), k, "{s}");
         }
         // Timezone: Sat Dec 23 2023 05:38:39 GMT+0800 is still Dec 22 in UTC.
-        let hk = DateTime::parse_from_rfc3339("2023-12-23T05:38:39+08:00").map(|d| d.with_timezone(&Utc)).unwrap_or_default();
+        let hk = DateTime::parse_from_rfc3339("2023-12-23T05:38:39+08:00")
+            .map(|d| d.with_timezone(&Utc))
+            .unwrap_or_default();
         assert_eq!(Period::Day.key(hk), at("2023-12-22T00:00:00Z").timestamp());
     }
 
@@ -421,7 +497,13 @@ mod tests {
         assert_eq!((d.uptime, d.avg_ping), (1.0, Some(100.0)));
         let d = get24(&calc(&[(Up, Some(100.0)), (Up, Some(200.0))], now), now);
         assert_eq!((d.uptime, d.avg_ping), (1.0, Some(150.0)));
-        let d = get24(&calc(&[(Up, Some(0.0)), (Up, Some(100.0)), (Up, Some(400.0))], now), now);
+        let d = get24(
+            &calc(
+                &[(Up, Some(0.0)), (Up, Some(100.0)), (Up, Some(400.0))],
+                now,
+            ),
+            now,
+        );
         assert_eq!((d.uptime, d.avg_ping), (1.0, Some(166.666_666_666_666_66)));
         for s in [Maintenance, Pending, Down] {
             let d = get24(&calc(&[(s, None)], now), now);
@@ -434,13 +516,40 @@ mod tests {
         let d = get24(&calc(&[(Up, Some(123.0)), (Down, None)], now), now);
         assert_eq!((d.uptime, d.avg_ping), (0.5, Some(123.0)));
 
-        let c = calc(&[(Up, Some(0.0)), (Up, Some(0.0)), (Up, Some(0.0)), (Up, Some(1.0)), (Down, None)], now);
-        assert_eq!(get24(&c, now), UptimeData { uptime: 0.8, avg_ping: Some(0.25) });
+        let c = calc(
+            &[
+                (Up, Some(0.0)),
+                (Up, Some(0.0)),
+                (Up, Some(0.0)),
+                (Up, Some(1.0)),
+                (Down, None),
+            ],
+            now,
+        );
+        assert_eq!(
+            get24(&c, now),
+            UptimeData {
+                uptime: 0.8,
+                avg_ping: Some(0.25)
+            }
+        );
         // After 24 and 48 hours without data, the last bucket still answers.
         now += Duration::hours(24);
-        assert_eq!(get24(&c, now), UptimeData { uptime: 0.8, avg_ping: Some(0.25) });
+        assert_eq!(
+            get24(&c, now),
+            UptimeData {
+                uptime: 0.8,
+                avg_ping: Some(0.25)
+            }
+        );
         now += Duration::hours(24);
-        assert_eq!(get24(&c, now), UptimeData { uptime: 0.8, avg_ping: Some(0.25) });
+        assert_eq!(
+            get24(&c, now),
+            UptimeData {
+                uptime: 0.8,
+                avg_ping: Some(0.25)
+            }
+        );
     }
 
     #[test]
@@ -462,7 +571,10 @@ mod tests {
             let b: Vec<_> = beats.iter().map(|s| (*s, None)).collect();
             assert_eq!(get7d(&calc(&b, now), now).uptime, expected, "{beats:?}");
         }
-        let c = calc(&[(Up, None), (Up, None), (Up, None), (Up, None), (Down, None)], now);
+        let c = calc(
+            &[(Up, None), (Up, None), (Up, None), (Up, None), (Down, None)],
+            now,
+        );
         assert_eq!(get7d(&c, now).uptime, 0.8);
         now += Duration::days(7);
         assert_eq!(get7d(&c, now).uptime, 0.8);
@@ -518,8 +630,18 @@ mod tests {
             c.insert(Period::Minute, Period::Minute.key(m_end), Bucket::default());
             c.insert(Period::Hour, Period::Hour.key(h_end), Bucket::default());
         }
-        assert_eq!(c.get_data_array(1440, Period::Minute, m_end).map(|v| v.len()).unwrap_or(0), 1440);
-        assert_eq!(c.get_data_array(720, Period::Hour, h_end).map(|v| v.len()).unwrap_or(0), 720);
+        assert_eq!(
+            c.get_data_array(1440, Period::Minute, m_end)
+                .map(|v| v.len())
+                .unwrap_or(0),
+            1440
+        );
+        assert_eq!(
+            c.get_data_array(720, Period::Hour, h_end)
+                .map(|v| v.len())
+                .unwrap_or(0),
+            720
+        );
     }
 
     #[test]
@@ -534,7 +656,10 @@ mod tests {
     /// "Worst case scenario": a year of 20 s beats with random statuses.
     #[test]
     fn year_long_simulation() {
-        let mut now = Utc.with_ymd_and_hms(2023, 8, 12, 20, 46, 59).single().unwrap_or_default();
+        let mut now = Utc
+            .with_ymd_and_hms(2023, 8, 12, 20, 46, 59)
+            .single()
+            .unwrap_or_default();
         let actual_start = at("2023-08-13T00:00:00Z").timestamp();
         let mut c = Calculator::default();
         let (mut up, mut down) = (0_i64, 0_i64);
@@ -542,7 +667,9 @@ mod tests {
         let mut i = 0;
         while i < 365 * 24 * 60 * 60 {
             now += Duration::seconds(20);
-            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
             let counted = now.timestamp() > actual_start;
             let s = match seed >> 62 {
                 0 => Up,

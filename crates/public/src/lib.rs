@@ -58,6 +58,8 @@ fn param<'a>(params: &'a [(String, String)], key: &str) -> Option<&'a str> {
         .map(|(_, v)| v.as_str())
 }
 
+const INTERNAL_ERROR: &str = "Internal server error";
+
 /// upstream `sendHttpError`: `{status:"fail", msg}`, 404 when the message says "not found", else 403.
 #[derive(Debug)]
 struct Fail(String);
@@ -80,8 +82,9 @@ impl IntoResponse for Fail {
 impl<E: Into<anyhow::Error>> From<E> for Fail {
     fn from(e: E) -> Self {
         let e = e.into();
-        tracing::warn!("public route error: {e:#}");
-        Fail(e.to_string())
+        // Internal errors (database, engine) are logged, never shown to anonymous callers.
+        tracing::error!("public route error: {e:#}");
+        Fail(INTERNAL_ERROR.into())
     }
 }
 
@@ -162,7 +165,11 @@ fn parse_float(s: &str) -> Option<f64> {
         end = frac_end;
     }
     if !has_digits {
-        return None;
+        // `parseFloat` also reads a (signed) "Infinity" prefix.
+        let sign = if b.first() == Some(&b'-') { -1.0 } else { 1.0 };
+        return s[usize::from(matches!(b.first(), Some(b'+' | b'-')))..]
+            .starts_with("Infinity")
+            .then_some(sign * f64::INFINITY);
     }
     if matches!(b.get(end), Some(b'e' | b'E')) {
         let sign = usize::from(matches!(b.get(end + 1), Some(b'+' | b'-')));
@@ -197,6 +204,7 @@ mod tests {
         assert_eq!(parse_float("1e"), Some(1.0));
         assert_eq!(parse_float("abc"), None);
         assert_eq!(parse_float("."), None);
+        assert_eq!(parse_float("-Infinityx"), Some(f64::NEG_INFINITY));
         assert_eq!(parse_int("12abc"), Some(12));
         assert_eq!(parse_int("-3"), Some(-3));
         assert_eq!(parse_int("x1"), None);

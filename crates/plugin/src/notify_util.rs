@@ -1,14 +1,17 @@
 //! Shared helpers for notification providers. OWNER: notify-a agent.
 //! Port of upstream server/notification-providers/notification-provider.js helpers.
-#![expect(deprecated, reason = "liquid's ObjectView/ValueView traits are defined over its deprecated kstring aliases")]
+#![expect(
+    deprecated,
+    reason = "liquid's ObjectView/ValueView traits are defined over its deprecated kstring aliases"
+)]
 
 use std::fmt::Write as _;
 
 use kuma_core::{Heartbeat, JsonMap, Monitor, Status};
-use liquid::model::{DisplayCow, KString, KStringCow, State, Value as LValue, ValueView};
 use liquid::ObjectView;
+use liquid::model::{DisplayCow, KString, KStringCow, State, Value as LValue, ValueView};
 use reqwest::{RequestBuilder, Response};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::NotifyContext;
 
@@ -17,24 +20,41 @@ pub const SENT: &str = "Sent Successfully.";
 
 /// Upstream `extractAddress`: the human-readable target of a monitor.
 pub fn extract_address(monitor: Option<&Monitor>) -> String {
-    let Some(m) = monitor else { return String::new() };
-    let host = m.hostname.clone().unwrap_or_default();
-    match m.kind.as_str() {
-        "push" => "Heartbeat".into(),
-        "ping" | "dns" => host,
-        "port" | "gamedig" | "steam" => match m.port {
-            Some(p) if p != 0 => format!("{host}:{p}"),
-            _ => host,
+    monitor
+        .map(|m| extract_address_json(&monitor_json(m)))
+        .unwrap_or_default()
+}
+
+/// `extractAddress` over an upstream-shaped `monitorJSON` (`null` gives "").
+fn extract_address_json(m: &Value) -> String {
+    let s = |k: &str| match m.get(k) {
+        Some(Value::String(v)) => v.clone(),
+        None | Some(Value::Null) => String::new(),
+        Some(v) => v.to_string(),
+    };
+    match m.get("type").and_then(Value::as_str) {
+        None if m.is_null() => String::new(),
+        Some("push") => "Heartbeat".into(),
+        Some("ping" | "dns") => s("hostname"),
+        Some("port" | "gamedig" | "steam") => match m.get("port") {
+            Some(p) if !p.is_null() && p != &Value::from(0) && p != &Value::from("") => {
+                format!("{}:{}", s("hostname"), s("port"))
+            }
+            _ => s("hostname"),
         },
-        "globalping" => match m.config.get("subtype").and_then(|v| v.as_str()) {
-            Some("ping") | Some("dns") => host,
-            Some("http") => m.url.clone().unwrap_or_default(),
+        Some("globalping") => match m.get("subtype").and_then(Value::as_str) {
+            Some("ping" | "dns") => s("hostname"),
+            Some("http") => s("url"),
             _ => String::new(),
         },
-        _ => match m.url.as_deref() {
-            Some(u) if !["https://", "http://", ""].contains(&u) => u.to_string(),
-            _ => String::new(),
-        },
+        _ => {
+            let u = s("url");
+            if ["https://", "http://", ""].contains(&u.as_str()) {
+                String::new()
+            } else {
+                u
+            }
+        }
     }
 }
 
@@ -71,6 +91,8 @@ pub fn monitor_json(m: &Monitor) -> Value {
         "pushToken": m.push_token,
         "notificationIDList": m.notification_ids,
         "tags": tags,
+        "path": m.path_name.as_deref().map(|p| p.split(" / ").collect::<Vec<_>>()),
+        "pathName": m.path_name.clone().unwrap_or_else(|| m.name.clone()),
     });
     if let Value::Object(c) = common {
         o.extend(c);
@@ -78,11 +100,17 @@ pub fn monitor_json(m: &Monitor) -> Value {
     Value::Object(o)
 }
 
-/// Upstream `heartbeatJSON` shape as built by `Monitor.sendNotification`.
-/// shortcut: the server timezone is not in `NotifyContext`, so `localDateTime` is UTC; add a field when needed.
-pub fn heartbeat_json(h: &Heartbeat) -> Value {
-    let msg = if h.msg.is_empty() { "N/A" } else { h.msg.as_str() };
-    json!({
+/// Upstream `heartbeatJSON` shape as built by `Monitor.sendNotification`: times in `ctx.timezone`
+/// (unknown names fall back to UTC) and `lastDownTime` for UP beats when known.
+pub fn heartbeat_json(h: &Heartbeat, ctx: &NotifyContext) -> Value {
+    let msg = if h.msg.is_empty() {
+        "N/A"
+    } else {
+        h.msg.as_str()
+    };
+    let tz: chrono_tz::Tz = ctx.timezone.parse().unwrap_or(chrono_tz::UTC);
+    let local = h.time.with_timezone(&tz);
+    let mut v = json!({
         "monitorID": h.monitor_id,
         "status": i16::from(h.status),
         "time": h.time.format("%Y-%m-%d %H:%M:%S%.3f").to_string(),
@@ -92,20 +120,30 @@ pub fn heartbeat_json(h: &Heartbeat) -> Value {
         "duration": h.duration,
         "retries": h.retries,
         "down_count": h.down_count,
-        "timezone": "UTC",
-        "timezoneOffset": "+00:00",
-        "localDateTime": h.time.format("%Y-%m-%d %H:%M:%S").to_string(),
-    })
+        "timezone": tz.name(),
+        "timezoneOffset": local.format("%:z").to_string(),
+        "localDateTime": local.format("%Y-%m-%d %H:%M:%S").to_string(),
+    });
+    if let Some(t) = ctx.last_down_time.filter(|_| h.status == Status::Up) {
+        v["lastDownTime"] = t.format("%Y-%m-%d %H:%M:%S%.3f").to_string().into();
+    }
+    v
 }
 
 /// `monitorJSON` of the context, `null` for test sends.
 pub fn ctx_monitor_json(ctx: &NotifyContext) -> Value {
-    ctx.monitor.as_ref().map(monitor_json).unwrap_or(Value::Null)
+    ctx.monitor
+        .as_ref()
+        .map(monitor_json)
+        .unwrap_or(Value::Null)
 }
 
 /// `heartbeatJSON` of the context, `null` for test sends.
 pub fn ctx_heartbeat_json(ctx: &NotifyContext) -> Value {
-    ctx.heartbeat.as_ref().map(heartbeat_json).unwrap_or(Value::Null)
+    ctx.heartbeat
+        .as_ref()
+        .map(|h| heartbeat_json(h, ctx))
+        .unwrap_or(Value::Null)
 }
 
 /// Heartbeat status, `None` for test sends.
@@ -134,13 +172,41 @@ pub fn status_text(ctx: &NotifyContext) -> &'static str {
 
 /// Upstream `renderTemplate` (LiquidJS, non-strict: unknown variables and indexes render empty).
 pub fn render_template(template: &str, ctx: &NotifyContext) -> anyhow::Result<String> {
+    render_template_json(
+        template,
+        &ctx.msg,
+        ctx_monitor_json(ctx),
+        ctx_heartbeat_json(ctx),
+    )
+}
+
+/// `renderTemplate` with caller-built `monitorJSON` / `heartbeatJSON` (`null` for test sends),
+/// e.g. values escaped for the target markup.
+pub fn render_template_json(
+    template: &str,
+    msg: &str,
+    monitor_json: Value,
+    heartbeat_json: Value,
+) -> anyhow::Result<String> {
     let parser = liquid::ParserBuilder::with_stdlib().build()?;
     let tpl = parser.parse(template)?;
-    let (name, address) = match &ctx.monitor {
-        Some(m) => (m.name.clone(), extract_address(Some(m))),
-        None => ("Monitor Name not available".to_string(), "testing.hostname".to_string()),
+    let (name, address) = if monitor_json.is_null() {
+        (
+            "Monitor Name not available".to_string(),
+            "testing.hostname".to_string(),
+        )
+    } else {
+        let name = match monitor_json.get("name") {
+            Some(Value::String(n)) => n.clone(),
+            _ => String::new(),
+        };
+        (name, extract_address_json(&monitor_json))
     };
-    let st = status_text(ctx);
+    let st = match heartbeat_json.get("status") {
+        None => "⚠️ Test",
+        Some(s) if s == &Value::from(0) => "🔴 Down",
+        Some(_) => "✅ Up",
+    };
     let globals = Lax::from_json(json!({
         "STATUS": st,
         "NAME": name,
@@ -148,9 +214,9 @@ pub fn render_template(template: &str, ctx: &NotifyContext) -> anyhow::Result<St
         "status": st,
         "name": name,
         "hostnameOrURL": address,
-        "monitorJSON": ctx_monitor_json(ctx),
-        "heartbeatJSON": ctx_heartbeat_json(ctx),
-        "msg": ctx.msg,
+        "monitorJSON": monitor_json,
+        "heartbeatJSON": heartbeat_json,
+        "msg": msg,
     }))?;
     Ok(tpl.render(&globals)?)
 }
@@ -170,9 +236,11 @@ impl Lax {
     fn from_json(v: Value) -> anyhow::Result<Lax> {
         Ok(match v {
             Value::Null => Lax::Nil,
-            Value::Object(m) => {
-                Lax::Obj(m.into_iter().map(|(k, v)| Ok((KString::from(k), Lax::from_json(v)?))).collect::<anyhow::Result<_>>()?)
-            }
+            Value::Object(m) => Lax::Obj(
+                m.into_iter()
+                    .map(|(k, v)| Ok((KString::from(k), Lax::from_json(v)?)))
+                    .collect::<anyhow::Result<_>>()?,
+            ),
             other => Lax::Val(liquid::model::to_value(&other)?),
         })
     }
@@ -221,7 +289,9 @@ impl ValueView for Lax {
         match self {
             Lax::Nil => LValue::Nil,
             Lax::Val(v) => v.clone(),
-            Lax::Obj(o) => LValue::Object(o.iter().map(|(k, v)| (k.clone(), v.to_value())).collect()),
+            Lax::Obj(o) => {
+                LValue::Object(o.iter().map(|(k, v)| (k.clone(), v.to_value())).collect())
+            }
         }
     }
     fn as_scalar(&self) -> Option<liquid::model::ScalarCow<'_>> {
@@ -268,7 +338,11 @@ impl ObjectView for Lax {
         Box::new(self.entries().iter().map(|(_, v)| v as &dyn ValueView))
     }
     fn iter<'k>(&'k self) -> Box<dyn Iterator<Item = (KStringCow<'k>, &'k dyn ValueView)> + 'k> {
-        Box::new(self.entries().iter().map(|(k, v)| (k.as_ref().into(), v as &dyn ValueView)))
+        Box::new(
+            self.entries()
+                .iter()
+                .map(|(k, v)| (k.as_ref().into(), v as &dyn ValueView)),
+        )
     }
     fn contains_key(&self, _index: &str) -> bool {
         true
@@ -317,8 +391,16 @@ pub fn axios_error(e: &reqwest::Error) -> anyhow::Error {
 /// Upstream `throwGeneralAxiosError` for a non-2xx response, in axios' wording, e.g.
 /// `Request failed with status code 400 (code=ERR_BAD_REQUEST) (HTTP 400 Bad Request) {"error":"x"}`.
 pub fn http_status_error(status: reqwest::StatusCode, body: &str) -> anyhow::Error {
-    let code = if status.is_server_error() { "ERR_BAD_RESPONSE" } else { "ERR_BAD_REQUEST" };
-    let mut msg = format!("Request failed with status code {} (code={code}) (HTTP {}", status.as_u16(), status.as_u16());
+    let code = if status.is_server_error() {
+        "ERR_BAD_RESPONSE"
+    } else {
+        "ERR_BAD_REQUEST"
+    };
+    let mut msg = format!(
+        "Request failed with status code {} (code={code}) (HTTP {}",
+        status.as_u16(),
+        status.as_u16()
+    );
     if let Some(reason) = status.canonical_reason() {
         let _ = write!(msg, " {reason}");
     }
@@ -347,7 +429,11 @@ pub async fn send(req: RequestBuilder) -> anyhow::Result<Response> {
 }
 
 /// `axios.post(url, body)` with a JSON body.
-pub async fn post_json(http: &reqwest::Client, url: &str, body: &Value) -> anyhow::Result<Response> {
+pub async fn post_json(
+    http: &reqwest::Client,
+    url: &str,
+    body: &Value,
+) -> anyhow::Result<Response> {
     send(http.post(url).json(body)).await
 }
 
@@ -407,38 +493,75 @@ mod tests {
     use super::*;
 
     fn ctx(monitor: Option<Monitor>, heartbeat: Option<Heartbeat>) -> NotifyContext {
-        NotifyContext { msg: "hello".into(), monitor, heartbeat, http: reqwest::Client::new(), base_url: None }
+        NotifyContext {
+            msg: "hello".into(),
+            monitor,
+            heartbeat,
+            http: reqwest::Client::new(),
+            base_url: None,
+            timezone: "UTC".into(),
+            last_down_time: None,
+        }
     }
 
     #[test]
     fn template_test_send_is_lenient() {
         let c = ctx(None, None);
-        let out = render_template("{{status}} {{name}} {{hostnameOrURL}} {{msg}} [{{monitorJSON.name}}] [{{nope.x.y}}]", &c);
-        assert_eq!(out.ok().as_deref(), Some("⚠️ Test Monitor Name not available testing.hostname hello [] []"));
+        let out = render_template(
+            "{{status}} {{name}} {{hostnameOrURL}} {{msg}} [{{monitorJSON.name}}] [{{nope.x.y}}]",
+            &c,
+        );
+        assert_eq!(
+            out.ok().as_deref(),
+            Some("⚠️ Test Monitor Name not available testing.hostname hello [] []")
+        );
         let out = render_template("{% if monitorJSON %}m{% else %}none{% endif %}", &c);
         assert_eq!(out.ok().as_deref(), Some("none"));
     }
 
     #[test]
     fn template_with_monitor() {
-        let m = Monitor { name: "Site".into(), url: Some("https://x.test".into()), ..Default::default() };
-        let h = Heartbeat { status: Status::Down, msg: "boom".into(), ..Default::default() };
+        let m = Monitor {
+            name: "Site".into(),
+            url: Some("https://x.test".into()),
+            ..Default::default()
+        };
+        let h = Heartbeat {
+            status: Status::Down,
+            msg: "boom".into(),
+            ..Default::default()
+        };
         let c = ctx(Some(m), Some(h));
-        let out = render_template("{{STATUS}}|{{NAME}}|{{HOSTNAME_OR_URL}}|{{monitorJSON.type}}|{{heartbeatJSON.msg}}|{{heartbeatJSON.status}}", &c);
-        assert_eq!(out.ok().as_deref(), Some("🔴 Down|Site|https://x.test|http|boom|0"));
+        let out = render_template(
+            "{{STATUS}}|{{NAME}}|{{HOSTNAME_OR_URL}}|{{monitorJSON.type}}|{{heartbeatJSON.msg}}|{{heartbeatJSON.status}}",
+            &c,
+        );
+        assert_eq!(
+            out.ok().as_deref(),
+            Some("🔴 Down|Site|https://x.test|http|boom|0")
+        );
     }
 
     #[test]
     fn status_error_format() {
         let e = http_status_error(reqwest::StatusCode::BAD_REQUEST, r#"{"error": "bad"}"#);
-        assert_eq!(e.to_string(), r#"Request failed with status code 400 (code=ERR_BAD_REQUEST) (HTTP 400 Bad Request) {"error":"bad"}"#);
+        assert_eq!(
+            e.to_string(),
+            r#"Request failed with status code 400 (code=ERR_BAD_REQUEST) (HTTP 400 Bad Request) {"error":"bad"}"#
+        );
         let e = http_status_error(reqwest::StatusCode::BAD_GATEWAY, "");
-        assert_eq!(e.to_string(), "Request failed with status code 502 (code=ERR_BAD_RESPONSE) (HTTP 502 Bad Gateway)");
+        assert_eq!(
+            e.to_string(),
+            "Request failed with status code 502 (code=ERR_BAD_RESPONSE) (HTTP 502 Bad Gateway)"
+        );
     }
 
     #[tokio::test]
     async fn transport_error_hides_url_and_shows_cause() {
-        let e = send(reqwest::Client::new().get("http://127.0.0.1:1/message?token=SECRET")).await.err().map(|e| e.to_string());
+        let e = send(reqwest::Client::new().get("http://127.0.0.1:1/message?token=SECRET"))
+            .await
+            .err()
+            .map(|e| e.to_string());
         let e = e.unwrap_or_default();
         assert!(!e.contains("SECRET"), "{e}");
         assert!(e.contains(" - cause: "), "{e}");
@@ -446,22 +569,82 @@ mod tests {
 
     #[test]
     fn template_upstream_placeholders() {
-        let m = Monitor { name: "Site".into(), kind: "port".into(), hostname: Some("h".into()), port: Some(80), ..Default::default() };
-        let c = ctx(Some(m), Some(Heartbeat { status: Status::Up, ..Default::default() }));
-        let out = render_template("{{ monitorJSON['name'] }} {{ heartbeatJSON['msg'] }} {% if heartbeatJSON['status'] == 1 %}up{% endif %} {{ hostnameOrURL }}", &c);
+        let m = Monitor {
+            name: "Site".into(),
+            kind: "port".into(),
+            hostname: Some("h".into()),
+            port: Some(80),
+            ..Default::default()
+        };
+        let c = ctx(
+            Some(m),
+            Some(Heartbeat {
+                status: Status::Up,
+                ..Default::default()
+            }),
+        );
+        let out = render_template(
+            "{{ monitorJSON['name'] }} {{ heartbeatJSON['msg'] }} {% if heartbeatJSON['status'] == 1 %}up{% endif %} {{ hostnameOrURL }}",
+            &c,
+        );
         assert_eq!(out.ok().as_deref(), Some("Site N/A up h:80"));
     }
 
     #[test]
+    fn heartbeat_json_uses_timezone_and_last_down() {
+        let time = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap_or_default();
+        let h = Heartbeat {
+            status: Status::Up,
+            time,
+            ..Default::default()
+        };
+        let mut c = ctx(None, Some(h.clone()));
+        c.timezone = "Europe/Vienna".into();
+        c.last_down_time = Some(time);
+        let v = heartbeat_json(&h, &c);
+        assert_eq!(v["timezone"], "Europe/Vienna");
+        assert_eq!(v["timezoneOffset"], "+01:00");
+        assert_eq!(v["localDateTime"], "2023-11-14 23:13:20");
+        assert_eq!(v["time"], "2023-11-14 22:13:20.000");
+        assert_eq!(v["lastDownTime"], "2023-11-14 22:13:20.000");
+        c.timezone = "Not/AZone".into();
+        assert_eq!(heartbeat_json(&h, &c)["timezone"], "UTC");
+    }
+
+    #[test]
+    fn template_json_and_path_name() {
+        let out = render_template_json(
+            "{{name}}|{{hostnameOrURL}}|{{status}}",
+            "m",
+            json!({"name": "N", "type": "ping", "hostname": "h"}),
+            json!({"status": 0}),
+        );
+        assert_eq!(out.ok().as_deref(), Some("N|h|🔴 Down"));
+        let m = Monitor {
+            name: "C".into(),
+            path_name: Some("P / C".into()),
+            ..Default::default()
+        };
+        assert_eq!(monitor_json(&m)["pathName"], "P / C");
+        assert_eq!(monitor_json(&m)["path"], json!(["P", "C"]));
+    }
+
+    #[test]
     fn uri_component() {
-        assert_eq!(encode_uri_component("a@b.c d/é(x)"), "a%40b.c%20d%2F%C3%A9(x)");
+        assert_eq!(
+            encode_uri_component("a@b.c d/é(x)"),
+            "a%40b.c%20d%2F%C3%A9(x)"
+        );
     }
 
     #[test]
     fn config_access() {
-        let c: JsonMap = serde_json::from_value(json!({"a": "x", "n": 5, "b": "", "t": true})).unwrap_or_default();
+        let c: JsonMap = serde_json::from_value(json!({"a": "x", "n": 5, "b": "", "t": true}))
+            .unwrap_or_default();
         assert_eq!(cfg_str(&c, "n"), "5");
         assert_eq!(cfg_opt(&c, "b"), None);
-        assert!(cfg_bool(&c, "t") && cfg_bool(&c, "a") && !cfg_bool(&c, "b") && !cfg_bool(&c, "zz"));
+        assert!(
+            cfg_bool(&c, "t") && cfg_bool(&c, "a") && !cfg_bool(&c, "b") && !cfg_bool(&c, "zz")
+        );
     }
 }

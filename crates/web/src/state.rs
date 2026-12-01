@@ -2,12 +2,12 @@
 //!
 //! `app()` returns a `Copy` handle of signals usable anywhere (components, async tasks).
 //! Pages behind login call nothing: `components::layout::Layout` runs the auth guard and `ensure_loaded()`.
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 
 use kuma_core::{
-    AuthStatus, Heartbeat, JsonMap, LiveEvent, Me, Monitor, MonitorTypeInfo, Notification, ProviderInfo, ServerInfo,
-    Tag, UptimeSummary,
+    AuthStatus, Heartbeat, JsonMap, LiveEvent, Me, Monitor, MonitorTypeInfo, Notification,
+    ProviderInfo, ServerInfo, Tag, UptimeSummary,
 };
 use leptos::prelude::*;
 
@@ -58,6 +58,10 @@ thread_local! {
         ws_connected: RwSignal::new(false),
     };
     static STARTED: Cell<bool> = const { Cell::new(false) };
+    // Live events that arrive while a snapshot is loading; replayed after it is installed so the
+    // (possibly older) snapshot cannot overwrite them.
+    static RELOADING: Cell<u32> = const { Cell::new(0) };
+    static BUFFER: RefCell<Vec<LiveEvent>> = const { RefCell::new(Vec::new()) };
 }
 
 pub fn app() -> AppState {
@@ -67,16 +71,20 @@ pub fn app() -> AppState {
 impl AppState {
     /// Display name of a monitor id.
     pub fn monitor_name(&self, id: i64) -> String {
-        self.monitors.with(|m| m.get(&id).map(|m| m.name.clone())).unwrap_or_default()
+        self.monitors
+            .with(|m| m.get(&id).map(|m| m.name.clone()))
+            .unwrap_or_default()
     }
 
     /// Last beat of a monitor (reactive).
     pub fn last_beat(&self, id: i64) -> Option<Heartbeat> {
-        self.heartbeats.with(|h| h.get(&id).and_then(|v| v.last().cloned()))
+        self.heartbeats
+            .with(|h| h.get(&id).and_then(|v| v.last().cloned()))
     }
 
     pub fn type_info(&self, kind: &str) -> Option<MonitorTypeInfo> {
-        self.monitor_types.with(|t| t.iter().find(|t| t.id == kind).cloned())
+        self.monitor_types
+            .with(|t| t.iter().find(|t| t.id == kind).cloned())
     }
 }
 
@@ -93,6 +101,20 @@ pub fn ensure_loaded() {
 
 /// Fetch every snapshot the shared state holds. Errors are shown as toasts.
 pub async fn reload() {
+    RELOADING.with(|r| r.set(r.get() + 1));
+    install_snapshot().await;
+    let done = RELOADING.with(|r| {
+        r.set(r.get().saturating_sub(1));
+        r.get() == 0
+    });
+    if done {
+        for ev in BUFFER.with(|b| std::mem::take(&mut *b.borrow_mut())) {
+            apply(ev);
+        }
+    }
+}
+
+async fn install_snapshot() {
     let s = app();
     let (monitors, beats, uptime, types, providers) = futures::join!(
         api::get::<Vec<Monitor>>("/api/monitors"),
@@ -107,17 +129,24 @@ pub async fn reload() {
         api::get::<Vec<Tag>>("/api/tags"),
         api::get::<Vec<Notification>>("/api/notifications"),
     );
-    let report = |what: &str, e: String| crate::components::toast::toast_error(format!("{what}: {e}"));
+    let report =
+        |what: &str, e: String| crate::components::toast::toast_error(format!("{what}: {e}"));
     match monitors {
         Ok(v) => s.monitors.set(v.into_iter().map(|m| (m.id, m)).collect()),
         Err(e) => report("monitors", e),
     }
     match beats {
-        Ok(v) => s.heartbeats.set(v.into_iter().filter_map(|(k, b)| k.parse().ok().map(|k| (k, b))).collect()),
+        Ok(v) => s.heartbeats.set(
+            v.into_iter()
+                .filter_map(|(k, b)| k.parse().ok().map(|k| (k, b)))
+                .collect(),
+        ),
         Err(e) => report("heartbeats", e),
     }
     match uptime {
-        Ok(v) => s.uptime.set(v.into_iter().map(|u| (u.monitor_id, u)).collect()),
+        Ok(v) => s
+            .uptime
+            .set(v.into_iter().map(|u| (u.monitor_id, u)).collect()),
         Err(e) => report("uptime", e),
     }
     match types {
@@ -155,13 +184,18 @@ pub async fn reload_notifications() {
 
 /// Apply one live event to the state.
 pub fn apply(ev: LiveEvent) {
+    if RELOADING.with(|r| r.get() > 0) && !matches!(ev, LiveEvent::LoggedOut) {
+        BUFFER.with(|b| b.borrow_mut().push(ev));
+        return;
+    }
     let s = app();
     match ev {
         LiveEvent::Heartbeat(hb) => {
             if hb.important {
                 s.important_live.update(|v| v.push(hb.clone()));
             }
-            s.heartbeats.update(|h| push_beat(h.entry(hb.monitor_id).or_default(), hb));
+            s.heartbeats
+                .update(|h| push_beat(h.entry(hb.monitor_id).or_default(), hb));
         }
         LiveEvent::MonitorChanged(m) => s.monitors.update(|ms| {
             ms.insert(m.id, m);
@@ -187,6 +221,10 @@ pub fn apply(ev: LiveEvent) {
 }
 
 fn push_beat(list: &mut Vec<Heartbeat>, hb: Heartbeat) {
+    // Replayed events may already be part of the snapshot.
+    if hb.id != 0 && list.iter().rev().take(MAX_BEATS).any(|b| b.id == hb.id) {
+        return;
+    }
     list.push(hb);
     if list.len() > MAX_BEATS {
         let extra = list.len() - MAX_BEATS;
@@ -242,7 +280,12 @@ pub fn set_theme(choice: &str) {
 }
 
 pub fn apply_theme() {
-    let Some(el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.document_element()) else { return };
+    let Some(el) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.document_element())
+    else {
+        return;
+    };
     match theme().as_str() {
         t @ ("light" | "dark") => {
             let _ = el.set_attribute("data-theme", t);
@@ -261,9 +304,18 @@ mod tests {
     fn beats_are_capped() {
         let mut v = Vec::new();
         for i in 0..(MAX_BEATS as i64 + 5) {
-            push_beat(&mut v, Heartbeat { id: i, ..Default::default() });
+            push_beat(
+                &mut v,
+                Heartbeat {
+                    id: i,
+                    ..Default::default()
+                },
+            );
         }
         assert_eq!(v.len(), MAX_BEATS);
         assert_eq!(v.first().map(|b| b.id), Some(5));
+        let last = v.last().cloned().unwrap_or_default();
+        push_beat(&mut v, last);
+        assert_eq!(v.len(), MAX_BEATS);
     }
 }

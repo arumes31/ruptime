@@ -1,5 +1,6 @@
 //! Status page admin and incidents (upstream socket-handlers/status-page-socket-handler.js).
-use axum::extract::{Path, State};
+use crate::Path;
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
@@ -76,18 +77,18 @@ fn from_row(r: &PgRow) -> sqlx::Result<StatusPage> {
 }
 
 /// Full page with domains and groups.
-async fn load(db: &PgPool, row: &PgRow) -> Result<StatusPage> {
+async fn load(conn: &mut PgConnection, row: &PgRow) -> Result<StatusPage> {
     let mut sp = from_row(row)?;
     sp.domain_names = sqlx::query_scalar(
         "SELECT domain FROM status_page_domains WHERE status_page_id = $1 ORDER BY id",
     )
     .bind(sp.id)
-    .fetch_all(db)
+    .fetch_all(&mut *conn)
     .await?;
     let groups: Vec<(i64, String, i32)> =
         sqlx::query_as("SELECT id, name, weight FROM status_page_groups WHERE status_page_id = $1 ORDER BY weight, id")
             .bind(sp.id)
-            .fetch_all(db)
+            .fetch_all(&mut *conn)
             .await?;
     for (id, name, weight) in groups {
         let monitors: Vec<(i64, String, bool, Option<String>)> = sqlx::query_as(
@@ -95,7 +96,7 @@ async fn load(db: &PgPool, row: &PgRow) -> Result<StatusPage> {
              JOIN monitors m ON m.id = gm.monitor_id WHERE gm.group_id = $1 ORDER BY gm.weight, gm.id",
         )
         .bind(id)
-        .fetch_all(db)
+        .fetch_all(&mut *conn)
         .await?;
         let monitors = monitors
             .into_iter()
@@ -117,28 +118,28 @@ async fn load(db: &PgPool, row: &PgRow) -> Result<StatusPage> {
     Ok(sp)
 }
 
-pub(crate) async fn list(db: &PgPool) -> Result<Vec<StatusPage>> {
+pub(crate) async fn list(conn: &mut PgConnection) -> Result<Vec<StatusPage>> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLS} FROM status_pages ORDER BY title, id"
     )))
-    .fetch_all(db)
+    .fetch_all(&mut *conn)
     .await?;
     let mut out = Vec::with_capacity(rows.len());
     for r in &rows {
-        out.push(load(db, r).await?);
+        out.push(load(conn, r).await?);
     }
     Ok(out)
 }
 
-pub(crate) async fn get_by_slug(db: &PgPool, slug: &str) -> Result<StatusPage> {
+pub(crate) async fn get_by_slug(conn: &mut PgConnection, slug: &str) -> Result<StatusPage> {
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLS} FROM status_pages WHERE slug = $1"
     )))
     .bind(slug)
-    .fetch_optional(db)
+    .fetch_optional(&mut *conn)
     .await?
     .ok_or_else(|| not_found(NOT_FOUND))?;
-    load(db, &row).await
+    load(conn, &row).await
 }
 
 async fn slug_to_id(db: &PgPool, slug: &str) -> Result<i64> {
@@ -295,50 +296,51 @@ pub(crate) async fn save_content(conn: &mut PgConnection, id: i64, sp: &StatusPa
     Ok(())
 }
 
-async fn entry_page_is(db: &PgPool, slug: &str) -> Result<bool> {
-    let entry = kuma_state::get_setting(db, "entryPage").await?;
-    Ok(entry.as_ref().and_then(Value::as_str) == Some(format!("statusPage-{slug}").as_str()))
+/// Point the entry page setting at `to` if it currently shows status page `from` (upstream entryPage handling).
+async fn move_entry_page(conn: &mut PgConnection, from: &str, to: &str) -> Result<()> {
+    sqlx::query("UPDATE settings SET value = $2 WHERE key = 'entryPage' AND value = $1")
+        .bind(Value::String(format!("statusPage-{from}")))
+        .bind(Value::String(to.to_string()))
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
 }
 
 pub(crate) async fn update(s: &AppState, slug: &str, sp: StatusPage) -> Result<StatusPage> {
+    let mut tx = s.db.begin().await?;
     let id = sqlx::query_scalar::<_, i64>("SELECT id FROM status_pages WHERE slug = $1")
         .bind(slug)
-        .fetch_optional(&s.db)
+        .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(|| not_found(NOT_FOUND))?;
-    let mut tx = s.db.begin().await?;
     save_content(&mut tx, id, &sp).await?;
-    tx.commit().await?;
     let new_slug = sp.slug.trim();
-    // Keep the entry page pointing at this page when its slug changes.
-    if new_slug != slug && entry_page_is(&s.db, slug).await? {
-        kuma_state::set_setting(
-            &s.db,
-            "entryPage",
-            &Value::String(format!("statusPage-{new_slug}")),
-        )
-        .await?;
+    // The rename and the entry page follow-up commit together.
+    if new_slug != slug {
+        move_entry_page(&mut tx, slug, &format!("statusPage-{new_slug}")).await?;
     }
-    get_by_slug(&s.db, new_slug).await
+    let page = get_by_slug(&mut tx, new_slug).await?;
+    tx.commit().await?;
+    Ok(page)
 }
 
 pub(crate) async fn remove(s: &AppState, slug: &str) -> Result<()> {
-    if entry_page_is(&s.db, slug).await? {
-        kuma_state::set_setting(&s.db, "entryPage", &Value::String("dashboard".into())).await?;
-    }
+    let mut tx = s.db.begin().await?;
     // Domains, groups and incidents cascade.
     let res = sqlx::query("DELETE FROM status_pages WHERE slug = $1")
         .bind(slug)
-        .execute(&s.db)
+        .execute(&mut *tx)
         .await?;
     if res.rows_affected() == 0 {
         return Err(not_found(NOT_FOUND));
     }
+    move_entry_page(&mut tx, slug, "dashboard").await?;
+    tx.commit().await?;
     Ok(())
 }
 
 async fn list_h<A: Auth>(_: A, State(s): State<AppState>) -> Result<Json<Vec<StatusPage>>> {
-    Ok(Json(list(&s.db).await?))
+    Ok(Json(list(&mut *s.db.acquire().await?).await?))
 }
 
 #[derive(Deserialize, Default)]
@@ -355,8 +357,9 @@ async fn create_h<A: Auth>(
 ) -> Result<Json<StatusPage>> {
     let mut conn = s.db.acquire().await?;
     insert(&mut conn, &p.title, &p.slug).await?;
+    // Same connection: no second pool slot needed after the insert.
     Ok(Json(
-        get_by_slug(&s.db, &p.slug.trim().to_lowercase()).await?,
+        get_by_slug(&mut conn, &p.slug.trim().to_lowercase()).await?,
     ))
 }
 
@@ -365,7 +368,7 @@ async fn get_h<A: Auth>(
     State(s): State<AppState>,
     Path(slug): Path<String>,
 ) -> Result<Json<StatusPage>> {
-    Ok(Json(get_by_slug(&s.db, &slug).await?))
+    Ok(Json(get_by_slug(&mut *s.db.acquire().await?, &slug).await?))
 }
 
 async fn update_h<A: Auth>(

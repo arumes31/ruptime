@@ -1,24 +1,26 @@
 //! Settings > Security (upstream components/settings/Security.vue + TwoFADialog.vue). OWNER: web-admin agent.
 use super::common::{qr_svg, settings_ctx};
-use crate::components::toast::{toast_error, toast_success, toast_result};
-use crate::components::modal::{Modal};
 use crate::api;
+use crate::components::modal::Modal;
+use crate::components::toast::{toast_error, toast_result, toast_success};
+use crate::i18n::t;
 use crate::state::{go_login, logout};
 use kuma_core::{ChangePasswordRequest, Me, TwoFaSetup};
-use crate::i18n::t;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 #[component]
 pub fn SecuritySettings() -> impl IntoView {
     let ctx = settings_ctx();
     let me = RwSignal::new(Me::default());
-    let load_me = move || spawn_local(async move {
-        if let Ok(m) = api::get::<Me>("/api/auth/me").await {
-            me.set(m);
-        }
-    });
+    let load_me = move || {
+        spawn_local(async move {
+            if let Ok(m) = api::get::<Me>("/api/auth/me").await {
+                me.set(m);
+            }
+        })
+    };
     load_me();
     let auth_disabled = move || ctx.bool("disableAuth");
 
@@ -31,7 +33,10 @@ pub fn SecuritySettings() -> impl IntoView {
         if new_pw.get_untracked() != repeat.get_untracked() {
             return;
         }
-        let body = ChangePasswordRequest { current_password: current.get_untracked(), new_password: new_pw.get_untracked() };
+        let body = ChangePasswordRequest {
+            current_password: current.get_untracked(),
+            new_password: new_pw.get_untracked(),
+        };
         spawn_local(async move {
             let res = api::post::<_, ()>("/api/auth/password", &body).await;
             let res = toast_result(res, "Password has been updated successfully.");
@@ -43,10 +48,12 @@ pub fn SecuritySettings() -> impl IntoView {
         });
     };
     let logout = move |_| spawn_local(logout());
-    let logout_others = move |_| spawn_local(async move {
-        let res = api::post::<_, ()>("/api/auth/logout-others", &()).await;
-        let _ = toast_result(res, "Logged out other sessions.");
-    });
+    let logout_others = move |_| {
+        spawn_local(async move {
+            let res = api::post::<_, ()>("/api/auth/logout-others", &()).await;
+            let _ = toast_result(res, "Logged out other sessions.");
+        })
+    };
 
     let disable_open = RwSignal::new(false);
     let disable_pw = RwSignal::new(String::new());
@@ -158,7 +165,9 @@ fn TwoFa(me: RwSignal<Me>, load_me: impl Fn() + Copy + Send + Sync + 'static) ->
         let body = json!({ "token": token.get_untracked() });
         spawn_local(async move {
             match api::post::<_, Value>("/api/auth/2fa/verify", &body).await {
-                Ok(v) if v.get("valid").and_then(Value::as_bool) == Some(true) => toast_success("Token is valid."),
+                Ok(v) if v.get("valid").and_then(Value::as_bool) == Some(true) => {
+                    toast_success("Token is valid.")
+                }
                 Ok(_) => toast_error("Invalid token."),
                 Err(e) => toast_error(e),
             }
@@ -167,11 +176,22 @@ fn TwoFa(me: RwSignal<Me>, load_me: impl Fn() + Copy + Send + Sync + 'static) ->
     let finish = move |enable: bool| {
         processing.set(true);
         let body = json!({ "password": password.get_untracked(), "token": token.get_untracked() });
-        let url = if enable { "/api/auth/2fa/enable" } else { "/api/auth/2fa/disable" };
+        let url = if enable {
+            "/api/auth/2fa/enable"
+        } else {
+            "/api/auth/2fa/disable"
+        };
         spawn_local(async move {
             let res = api::post::<_, ()>(url, &body).await;
             processing.set(false);
-            let res = toast_result(res, if enable { "2FA enabled." } else { "2FA disabled." });
+            let res = toast_result(
+                res,
+                if enable {
+                    "2FA enabled."
+                } else {
+                    "2FA disabled."
+                },
+            );
             if res.is_ok() {
                 open.set(false);
                 reset();

@@ -12,7 +12,9 @@ pub struct SendGrid;
 const DEFAULT_SUBJECT: &str = "Notification from Your Uptime Kuma";
 
 fn emails(list: &str) -> Value {
-    list.split(',').map(|e| json!({"email": e.trim()})).collect()
+    list.split(',')
+        .map(|e| json!({"email": e.trim()}))
+        .collect()
 }
 
 #[async_trait]
@@ -31,7 +33,9 @@ impl Notifier for SendGrid {
             Field::text("sendgridToEmail", "To Email").required(),
             Field::text("sendgridCcEmail", "CC").help(sep),
             Field::text("sendgridBccEmail", "BCC").help(sep),
-            Field::text("sendgridSubject", "Subject:").default_value(DEFAULT_SUBJECT).help("leave blank for default subject"),
+            Field::text("sendgridSubject", "Subject:")
+                .default_value(DEFAULT_SUBJECT)
+                .help("leave blank for default subject"),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
@@ -66,9 +70,14 @@ mod tests {
     #[tokio::test]
     async fn sends_mail() {
         let m = mock(202, "").await;
-        let c = cfg(json!({"sendgridApiKey": "SG.x", "sendgridFromEmail": "a@b.c ", "sendgridToEmail": "t@b.c",
-            "sendgridCcEmail": "c1@b.c, c2@b.c", "sendgridSubject": "Hi"}));
-        assert_eq!(SendGrid.send(&c, &ctx_down()).await.ok().as_deref(), Some(SENT));
+        let c = cfg(
+            json!({"sendgridApiKey": "SG.x", "sendgridFromEmail": "a@b.c ", "sendgridToEmail": "t@b.c",
+            "sendgridCcEmail": "c1@b.c, c2@b.c", "sendgridSubject": "Hi"}),
+        );
+        assert_eq!(
+            SendGrid.send(&c, &ctx_down()).await.ok().as_deref(),
+            Some(SENT)
+        );
         let r = m.one();
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/v3/mail/send"));
         assert_eq!(r.header("authorization"), "Bearer SG.x");

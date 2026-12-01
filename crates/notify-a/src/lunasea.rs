@@ -27,8 +27,12 @@ async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::R
                 // upstream returns undefined (no request) for other statuses
                 _ => return Ok(String::new()),
             };
-            let hb = nu::heartbeat_json(h);
-            let name = ctx.monitor.as_ref().map(|m| m.name.as_str()).unwrap_or_default();
+            let hb = nu::heartbeat_json(h, ctx);
+            let name = ctx
+                .monitor
+                .as_ref()
+                .map(|m| m.name.as_str())
+                .unwrap_or_default();
             json!({
                 "title": format!("UptimeKuma Alert: {name}"),
                 "body": format!("{label} {}\nTime ({}): {}", hb["msg"].as_str().unwrap_or_default(),
@@ -36,7 +40,12 @@ async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::R
             })
         }
     };
-    nu::post_json(&ctx.http, &format!("{base}/v1/custom/{}", target(config)), &body).await?;
+    nu::post_json(
+        &ctx.http,
+        &format!("{base}/v1/custom/{}", target(config)),
+        &body,
+    )
+    .await?;
     Ok(nu::SENT.into())
 }
 
@@ -50,9 +59,13 @@ impl Notifier for Lunasea {
     }
     fn fields(&self) -> Vec<Field> {
         vec![
-            Field::select("lunaseaTarget", "Target", &[("device", "Device ID"), ("user", "User ID")])
-                .required()
-                .default_value("device"),
+            Field::select(
+                "lunaseaTarget",
+                "Target",
+                &[("device", "Device ID"), ("user", "User ID")],
+            )
+            .required()
+            .default_value("device"),
             Field::text("lunaseaDevice", "Device ID").help("Used when Target is Device ID"),
             Field::text("lunaseaUserID", "User ID").help("Used when Target is User ID"),
         ]
@@ -72,22 +85,42 @@ mod tests {
         let m = mock(200, "{}").await;
         let c = cfg(json!({"lunaseaTarget": "device", "lunaseaDevice": "dev1"}));
         for ctx in [test_ctx(), down_ctx(), up_ctx()] {
-            assert_eq!(send_to(&m.url, &c, &ctx).await.ok().as_deref(), Some("Sent Successfully."));
+            assert_eq!(
+                send_to(&m.url, &c, &ctx).await.ok().as_deref(),
+                Some("Sent Successfully.")
+            );
         }
         let r = m.requests();
-        assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/v1/custom/device/dev1"));
-        assert_eq!(r[0].json(), json!({"title": "Uptime Kuma Alert", "body": "Test message"}));
+        assert_eq!(
+            (r[0].method.as_str(), r[0].path()),
+            ("POST", "/v1/custom/device/dev1")
+        );
+        assert_eq!(
+            r[0].json(),
+            json!({"title": "Uptime Kuma Alert", "body": "Test message"})
+        );
         assert_eq!(
             r[1].json(),
             json!({"title": "UptimeKuma Alert: My Site", "body": "[🔴 Down] beat msg\nTime (UTC): 2023-11-14 22:13:20"})
         );
-        assert!(r[2].json()["body"].as_str().unwrap_or_default().starts_with("[✅ Up] beat msg"));
+        assert!(
+            r[2].json()["body"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("[✅ Up] beat msg")
+        );
     }
 
     #[tokio::test]
     async fn user_target() {
         let m = mock(200, "{}").await;
-        send_to(&m.url, &cfg(json!({"lunaseaTarget": "user", "lunaseaUserID": "u9"})), &test_ctx()).await.ok();
+        send_to(
+            &m.url,
+            &cfg(json!({"lunaseaTarget": "user", "lunaseaUserID": "u9"})),
+            &test_ctx(),
+        )
+        .await
+        .ok();
         assert_eq!(m.one().path(), "/v1/custom/user/u9");
     }
 }

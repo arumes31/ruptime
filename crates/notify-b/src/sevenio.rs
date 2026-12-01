@@ -31,9 +31,14 @@ impl Notifier for Sevenio {
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
         let mut data = JsonMap::new();
         copy_keys(&mut data, config, &[("to", "sevenioReceiver")]);
-        data.insert("from".into(), json!(cfg_opt(config, "sevenioSender").unwrap_or_else(|| "Uptime Kuma".into())));
+        data.insert(
+            "from".into(),
+            json!(cfg_opt(config, "sevenioSender").unwrap_or_else(|| "Uptime Kuma".into())),
+        );
         let mut text = ctx.msg.clone();
-        if let (Some(m), Some(hb), Some((tz, local))) = (&ctx.monitor, &ctx.heartbeat, local_time(ctx)) {
+        if let (Some(m), Some(hb), Some((tz, local))) =
+            (&ctx.monitor, &ctx.heartbeat, local_time(ctx))
+        {
             let mut address = extract_address(Some(m));
             if !address.is_empty() {
                 address = format!("({address}) ");
@@ -41,9 +46,17 @@ impl Notifier for Sevenio {
             let hb_msg = if hb.msg.is_empty() { "N/A" } else { &hb.msg };
             match status(ctx) {
                 Some(Status::Down) => {
-                    text = format!("Your service {} {address}went down at {local} ({tz}). Error: {hb_msg}", m.name)
+                    text = format!(
+                        "Your service {} {address}went down at {local} ({tz}). Error: {hb_msg}",
+                        m.name
+                    )
                 }
-                Some(Status::Up) => text = format!("Your service {} {address}went back up at {local} ({tz}).", m.name),
+                Some(Status::Up) => {
+                    text = format!(
+                        "Your service {} {address}went back up at {local} ({tz}).",
+                        m.name
+                    )
+                }
                 _ => {}
             }
         }
@@ -67,17 +80,26 @@ mod tests {
     async fn test_down_up() {
         let m = mock(200, "100").await;
         let c = cfg(json!({"sevenioApiKey": "k", "sevenioReceiver": 49170}));
-        assert_eq!(Sevenio.send(&c, &ctx_test()).await.ok().as_deref(), Some(SENT));
+        assert_eq!(
+            Sevenio.send(&c, &ctx_test()).await.ok().as_deref(),
+            Some(SENT)
+        );
         Sevenio.send(&c, &ctx_down()).await.ok();
         Sevenio.send(&c, &ctx_up()).await.ok();
         let r = m.reqs();
         assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/api/sms"));
         assert_eq!(r[0].header("x-api-key"), "k");
-        assert_eq!(r[0].json(), json!({"to": 49170, "from": "Uptime Kuma", "text": "Uptime Kuma Testing"}));
+        assert_eq!(
+            r[0].json(),
+            json!({"to": 49170, "from": "Uptime Kuma", "text": "Uptime Kuma Testing"})
+        );
         assert_eq!(
             r[1].json()["text"],
             "Your service My Site (https://example.com) went down at 2026-01-02 03:04:05 (UTC). Error: connection refused"
         );
-        assert_eq!(r[2].json()["text"], "Your service My Site (https://example.com) went back up at 2026-01-02 03:04:05 (UTC).");
+        assert_eq!(
+            r[2].json()["text"],
+            "Your service My Site (https://example.com) went back up at 2026-01-02 03:04:05 (UTC)."
+        );
     }
 }

@@ -22,7 +22,11 @@ impl Req {
         self.uri.split('?').next().unwrap_or_default()
     }
     pub fn header(&self, name: &str) -> String {
-        self.headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string()
+        self.headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string()
     }
     pub fn json(&self) -> Value {
         serde_json::from_slice(&self.body).unwrap_or(Value::Null)
@@ -32,11 +36,15 @@ impl Req {
     }
     /// Form-urlencoded body (or query string) as key/value pairs.
     pub fn form(&self) -> Vec<(String, String)> {
-        url::form_urlencoded::parse(&self.body).into_owned().collect()
+        url::form_urlencoded::parse(&self.body)
+            .into_owned()
+            .collect()
     }
     pub fn query(&self) -> Vec<(String, String)> {
         let q = self.uri.split_once('?').map(|(_, q)| q).unwrap_or_default();
-        url::form_urlencoded::parse(q.as_bytes()).into_owned().collect()
+        url::form_urlencoded::parse(q.as_bytes())
+            .into_owned()
+            .collect()
     }
 }
 
@@ -64,19 +72,39 @@ pub async fn mock(status: u16, body: &str) -> Mock {
     let reqs: Arc<Mutex<Vec<Req>>> = Arc::default();
     let rec = reqs.clone();
     let body = body.to_string();
-    let app = axum::Router::new().fallback(move |method: Method, uri: Uri, headers: HeaderMap, b: Bytes| {
-        let rec = rec.clone();
-        let body = body.clone();
-        async move {
-            let uri = uri.path_and_query().map(|p| p.to_string()).unwrap_or_default();
-            if let Ok(mut r) = rec.lock() {
-                r.push(Req { method, uri, headers, body: b });
+    let app = axum::Router::new().fallback(
+        move |method: Method, uri: Uri, headers: HeaderMap, b: Bytes| {
+            let rec = rec.clone();
+            let body = body.clone();
+            async move {
+                let uri = uri
+                    .path_and_query()
+                    .map(|p| p.to_string())
+                    .unwrap_or_default();
+                if let Ok(mut r) = rec.lock() {
+                    r.push(Req {
+                        method,
+                        uri,
+                        headers,
+                        body: b,
+                    });
+                }
+                let ct = if serde_json::from_str::<Value>(&body).is_ok() {
+                    "application/json"
+                } else {
+                    "text/plain"
+                };
+                (
+                    StatusCode::from_u16(status).unwrap_or(StatusCode::OK),
+                    [("content-type", ct)],
+                    body,
+                )
             }
-            let ct = if serde_json::from_str::<Value>(&body).is_ok() { "application/json" } else { "text/plain" };
-            (StatusCode::from_u16(status).unwrap_or(StatusCode::OK), [("content-type", ct)], body)
-        }
-    });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+        },
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock");
     let url = format!("http://{}", listener.local_addr().expect("addr"));
     tokio::spawn(async move { axum::serve(listener, app).await });
     crate::util::API_BASE.with(|b| *b.borrow_mut() = Some(url.clone()));
@@ -104,8 +132,15 @@ pub fn heartbeat(status: Status) -> Heartbeat {
     Heartbeat {
         monitor_id: 7,
         status,
-        msg: if status == Status::Down { "connection refused".into() } else { "200 - OK".into() },
-        time: chrono::Utc.with_ymd_and_hms(2026, 1, 2, 3, 4, 5).single().unwrap_or_default(),
+        msg: if status == Status::Down {
+            "connection refused".into()
+        } else {
+            "200 - OK".into()
+        },
+        time: chrono::Utc
+            .with_ymd_and_hms(2026, 1, 2, 3, 4, 5)
+            .single()
+            .unwrap_or_default(),
         important: true,
         ..Default::default()
     }
@@ -119,6 +154,8 @@ pub fn ctx_test() -> NotifyContext {
         heartbeat: None,
         http: reqwest::Client::new(),
         base_url: None,
+        timezone: "UTC".into(),
+        last_down_time: None,
     }
 }
 
@@ -134,6 +171,8 @@ pub fn ctx_status(status: Status) -> NotifyContext {
         heartbeat: Some(heartbeat(status)),
         http: reqwest::Client::new(),
         base_url: Some("https://kuma.example".into()),
+        timezone: "UTC".into(),
+        last_down_time: None,
     }
 }
 

@@ -1,5 +1,6 @@
 //! Public status page routes (upstream status-page-router.js, model/status_page.js, api-router.js entry page).
-//! Unpublished pages answer like missing ones (404) on every route here; upstream serves them anyway.
+//! Unpublished pages answer like missing ones: 404 on the JSON, heartbeat, manifest and RSS routes, and an N/A
+//! badge (upstream's answer for a missing page). Upstream serves unpublished pages anyway.
 use std::collections::BTreeMap;
 
 use axum::Json;

@@ -3,14 +3,16 @@ use kuma_plugin::async_trait::async_trait;
 use kuma_plugin::kuma_core::{Field, JsonMap};
 use kuma_plugin::notify_util::{self as nu, cfg_opt, cfg_str};
 use kuma_plugin::{Notifier, NotifyContext};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub struct Brevo;
 
 const BASE: &str = "https://api.brevo.com";
 
 fn emails(list: &str) -> Value {
-    list.split(',').map(|e| json!({"email": e.trim()})).collect()
+    list.split(',')
+        .map(|e| json!({"email": e.trim()}))
+        .collect()
 }
 
 async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
@@ -60,7 +62,8 @@ impl Notifier for Brevo {
             Field::text("brevoToEmail", "To Email").required(),
             Field::text("brevoCcEmail", "CC Email"),
             Field::text("brevoBccEmail", "BCC Email"),
-            Field::text("brevoSubject", "Subject").default_value("Notification from Your Uptime Kuma"),
+            Field::text("brevoSubject", "Subject")
+                .default_value("Notification from Your Uptime Kuma"),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
@@ -76,12 +79,20 @@ mod tests {
     #[tokio::test]
     async fn sends_email() {
         let m = mock(201, r#"{"messageId":"x"}"#).await;
-        let c = cfg(json!({"brevoApiKey": "k", "brevoFromEmail": " a@x.test ", "brevoToEmail": "b@x.test", "brevoCcEmail": "c@x.test, d@x.test"}));
+        let c = cfg(
+            json!({"brevoApiKey": "k", "brevoFromEmail": " a@x.test ", "brevoToEmail": "b@x.test", "brevoCcEmail": "c@x.test, d@x.test"}),
+        );
         for ctx in [test_ctx(), down_ctx()] {
-            assert_eq!(send_to(&m.url, &c, &ctx).await.ok().as_deref(), Some("Sent Successfully."));
+            assert_eq!(
+                send_to(&m.url, &c, &ctx).await.ok().as_deref(),
+                Some("Sent Successfully.")
+            );
         }
         let r = m.requests();
-        assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/v3/smtp/email"));
+        assert_eq!(
+            (r[0].method.as_str(), r[0].path()),
+            ("POST", "/v3/smtp/email")
+        );
         assert_eq!(r[0].header("api-key"), "k");
         assert_eq!(
             r[0].json(),
@@ -90,14 +101,20 @@ mod tests {
                 "htmlContent": "<html><head></head><body><p>Test message</p></body></html>",
                 "cc": [{"email": "c@x.test"}, {"email": "d@x.test"}]})
         );
-        assert_eq!(r[1].json()["htmlContent"], "<html><head></head><body><p>[My Site] [🔴 Down] beat msg</p></body></html>");
+        assert_eq!(
+            r[1].json()["htmlContent"],
+            "<html><head></head><body><p>[My Site] [🔴 Down] beat msg</p></body></html>"
+        );
     }
 
     #[tokio::test]
     async fn non_201_fails() {
         let m = mock(200, "{}").await;
         let c = cfg(json!({"brevoFromEmail": "a@x.test"}));
-        let e = send_to(&m.url, &c, &test_ctx()).await.err().map(|e| e.to_string());
+        let e = send_to(&m.url, &c, &test_ctx())
+            .await
+            .err()
+            .map(|e| e.to_string());
         assert_eq!(e.as_deref(), Some("Unexpected status code: 200"));
     }
 }

@@ -4,7 +4,7 @@ use crate::components::admin::*;
 use crate::components::layout::Layout;
 use crate::i18n::t;
 use leptos::prelude::*;
-use leptos_router::components::{Redirect, A};
+use leptos_router::components::{A, Redirect};
 use leptos_router::hooks::use_params_map;
 
 const MENU: &[(&str, &str)] = &[
@@ -39,7 +39,11 @@ fn SettingsPage() -> impl IntoView {
         if page.is_empty() {
             return view! { <Redirect path="/settings/general"/> }.into_any();
         }
-        let title = MENU.iter().find(|(k, _)| *k == page).map(|(_, t)| *t).unwrap_or_default();
+        let title = MENU
+            .iter()
+            .find(|(k, _)| *k == page)
+            .map(|(_, t)| *t)
+            .unwrap_or_default();
         view! {
             <div class="settings-content-header">{move || t(title)}</div>
             // Sub-pages read settings once they are loaded.
@@ -75,7 +79,9 @@ fn sub_page(page: &str) -> AnyView {
         "tags" => view! { <settings_tags::TagsSettings/> }.into_any(),
         "monitor-history" => view! { <settings_history::MonitorHistorySettings/> }.into_any(),
         "docker-hosts" => view! { <settings_docker::DockerSettings/> }.into_any(),
-        "remote-browsers" => view! { <settings_remote_browsers::RemoteBrowsersSettings/> }.into_any(),
+        "remote-browsers" => {
+            view! { <settings_remote_browsers::RemoteBrowsersSettings/> }.into_any()
+        }
         "security" => view! { <settings_security::SecuritySettings/> }.into_any(),
         "api-keys" => view! { <settings_api_keys::ApiKeysSettings/> }.into_any(),
         "proxies" => view! { <settings_proxies::ProxiesSettings/> }.into_any(),

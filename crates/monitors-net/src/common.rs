@@ -198,8 +198,8 @@ pub fn headers_field() -> Field {
 pub fn auth_fields(methods: &[(&str, &str)]) -> Vec<Field> {
     let mut f = vec![
         Field::select("authMethod", "Authentication Method", methods).default_value(""),
-        Field::text("basic_auth_user", "Username").help("authMethod: basic, ntlm"),
-        Field::password("basic_auth_pass", "Password").help("authMethod: basic, ntlm"),
+        Field::text("basic_auth_user", "Username").help("authMethod: basic"),
+        Field::password("basic_auth_pass", "Password").help("authMethod: basic"),
         Field::password("bearer_token", "Bearer Token").help("authMethod: bearer"),
         Field::select(
             "oauth_auth_method",
@@ -232,7 +232,6 @@ pub const HTTP_AUTH_METHODS: &[(&str, &str)] = &[
     ("basic", "HTTP Basic Auth"),
     ("bearer", "Bearer Token"),
     ("oauth2-cc", "OAuth2: Client Credentials"),
-    ("ntlm", "NTLM"),
     ("mtls", "mTLS"),
 ];
 
@@ -300,11 +299,15 @@ pub async fn oauth_token(
     let secret = cfg_str(cfg, "oauth_client_secret").unwrap_or("");
     let scope = cfg_str(cfg, "oauth_scopes");
     let audience = cfg_str(cfg, "oauth_audience");
+    // the secret is part of the identity (hashed, in memory only) so changed credentials refetch
+    let mut h = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(&(secret, cfg_str(cfg, "oauth_auth_method")), &mut h);
     let key = format!(
-        "{}|{url}|{client_id}|{}|{}",
+        "{}|{url}|{client_id}|{}|{}|{:x}",
         m.id,
         scope.unwrap_or(""),
-        audience.unwrap_or("")
+        audience.unwrap_or(""),
+        std::hash::Hasher::finish(&h)
     );
     if !force
         && let Ok(cache) = TOKENS.lock()

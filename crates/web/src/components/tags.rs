@@ -26,7 +26,11 @@ pub fn TagBadge(
     #[prop(into)] color: String,
     #[prop(optional, into)] value: String,
 ) -> impl IntoView {
-    let text = if value.is_empty() { name } else { format!("{name}:{value}") };
+    let text = if value.is_empty() {
+        name
+    } else {
+        format!("{name}:{value}")
+    };
     view! { <span class="tag" style=format!("background-color:{color}")>{text}</span> }
 }
 
@@ -45,13 +49,20 @@ pub fn TagPicker(value: RwSignal<Vec<MonitorTag>>) -> impl IntoView {
         let val = tag_value.get_untracked().trim().to_string();
         let pick = choice.get_untracked();
         let push = move |tag: Tag| {
-            let dup = value.with_untracked(|v| v.iter().any(|m| m.tag_id == tag.id && m.value == val));
+            let dup =
+                value.with_untracked(|v| v.iter().any(|m| m.tag_id == tag.id && m.value == val));
             if dup {
                 toast_error(t("Tag with this name already exist."));
                 return;
             }
             value.update(|v| {
-                v.push(MonitorTag { tag_id: tag.id, name: tag.name, color: tag.color, value: val.clone(), ..Default::default() })
+                v.push(MonitorTag {
+                    tag_id: tag.id,
+                    name: tag.name,
+                    color: tag.color,
+                    value: val.clone(),
+                    ..Default::default()
+                })
             });
             tag_value.set(String::new());
         };
@@ -60,12 +71,18 @@ pub fn TagPicker(value: RwSignal<Vec<MonitorTag>>) -> impl IntoView {
             if name.is_empty() {
                 return;
             }
-            if s.tags.with_untracked(|tags| tags.iter().any(|t| t.name == name)) {
+            if s.tags
+                .with_untracked(|tags| tags.iter().any(|t| t.name == name))
+            {
                 toast_error(t("Tag with this name already exist."));
                 return;
             }
             busy.set(true);
-            let body = Tag { name, color: new_color.get_untracked(), ..Default::default() };
+            let body = Tag {
+                name,
+                color: new_color.get_untracked(),
+                ..Default::default()
+            };
             leptos::task::spawn_local(async move {
                 match api::post::<_, Tag>("/api/tags", &body).await {
                     Ok(tag) => {
@@ -79,7 +96,9 @@ pub fn TagPicker(value: RwSignal<Vec<MonitorTag>>) -> impl IntoView {
                 busy.set(false);
             });
         } else if let Ok(id) = pick.parse::<i64>()
-            && let Some(tag) = s.tags.with_untracked(|tags| tags.iter().find(|t| t.id == id).cloned())
+            && let Some(tag) = s
+                .tags
+                .with_untracked(|tags| tags.iter().find(|t| t.id == id).cloned())
         {
             push(tag);
         }

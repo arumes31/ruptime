@@ -17,9 +17,9 @@ impl Notifier for Max {
     }
     fn fields(&self) -> Vec<Field> {
         vec![
-            Field::password("maxBotToken", "Bot Token")
-                .required()
-                .help("You can get a MAX bot token and other details from https://dev.max.ru/docs."),
+            Field::password("maxBotToken", "Bot Token").required().help(
+                "You can get a MAX bot token and other details from https://dev.max.ru/docs.",
+            ),
             Field::text("maxApiUrl", "API URL")
                 .required()
                 .default_value("https://platform-api.max.ru")
@@ -29,17 +29,28 @@ impl Notifier for Max {
                 .help("Specify the chat identifier in MAX where messages should be delivered."),
             Field::bool("maxUseTemplate", "Use custom message template")
                 .help("If enabled, the message will be sent using a custom template."),
-            Field::select("maxTemplateFormat", "Message Format", &[("plain", "Plain Text"), ("markdown", "Markdown"), ("html", "HTML")])
-                .default_value("plain")
-                .help("MAX messenger supports plain text, Markdown and HTML formatting."),
+            Field::select(
+                "maxTemplateFormat",
+                "Message Format",
+                &[
+                    ("plain", "Plain Text"),
+                    ("markdown", "Markdown"),
+                    ("html", "HTML"),
+                ],
+            )
+            .default_value("plain")
+            .help("MAX messenger supports plain text, Markdown and HTML formatting."),
             Field::textarea("maxTemplate", "Message Template"),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
-        let base = cfg_opt(config, "maxApiUrl").unwrap_or_else(|| "https://platform-api.max.ru".into());
+        let base =
+            cfg_opt(config, "maxApiUrl").unwrap_or_else(|| "https://platform-api.max.ru".into());
         let base = base.strip_suffix('/').unwrap_or(&base);
         let mut body = json!({"text": ctx.msg});
-        if let Some(tpl) = cfg_opt(config, "maxTemplate").filter(|_| cfg_bool(config, "maxUseTemplate")) {
+        if let Some(tpl) =
+            cfg_opt(config, "maxTemplate").filter(|_| cfg_bool(config, "maxUseTemplate"))
+        {
             body["text"] = nu::render_template(&tpl, ctx)?.into();
             if let Some(fmt) = cfg_opt(config, "maxTemplateFormat").filter(|f| f != "plain") {
                 body["format"] = fmt.into();
@@ -64,15 +75,26 @@ mod tests {
     #[tokio::test]
     async fn plain_and_template() {
         let m = mock(200, "{}").await;
-        let c = cfg(json!({"maxBotToken": "tok", "maxApiUrl": format!("{}/", m.url), "maxChatID": "-123"}));
-        assert_eq!(Max.send(&c, &test_ctx()).await.ok().as_deref(), Some("Sent Successfully."));
+        let c = cfg(
+            json!({"maxBotToken": "tok", "maxApiUrl": format!("{}/", m.url), "maxChatID": "-123"}),
+        );
+        assert_eq!(
+            Max.send(&c, &test_ctx()).await.ok().as_deref(),
+            Some("Sent Successfully.")
+        );
         let mut t = c.clone();
         t.extend(cfg(json!({"maxUseTemplate": true, "maxTemplate": "{{status}} {{name}}", "maxTemplateFormat": "markdown"})));
         Max.send(&t, &down_ctx()).await.ok();
         let r = m.requests();
-        assert_eq!((r[0].method.as_str(), r[0].uri.as_str()), ("POST", "/messages?chat_id=-123"));
+        assert_eq!(
+            (r[0].method.as_str(), r[0].uri.as_str()),
+            ("POST", "/messages?chat_id=-123")
+        );
         assert_eq!(r[0].header("authorization"), "tok");
         assert_eq!(r[0].json(), json!({"text": "Test message"}));
-        assert_eq!(r[1].json(), json!({"text": "🔴 Down My Site", "format": "markdown"}));
+        assert_eq!(
+            r[1].json(),
+            json!({"text": "🔴 Down My Site", "format": "markdown"})
+        );
     }
 }

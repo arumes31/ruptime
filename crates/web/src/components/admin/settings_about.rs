@@ -1,8 +1,8 @@
 //! Settings > About (upstream components/settings/About.vue). OWNER: web-admin agent.
-use crate::components::toast::toast_error;
 use crate::api;
-use kuma_core::ServerInfo;
+use crate::components::toast::toast_error;
 use crate::i18n::t;
+use kuma_core::ServerInfo;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 

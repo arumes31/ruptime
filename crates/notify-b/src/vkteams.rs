@@ -1,7 +1,9 @@
 //! Notification provider `VKTeams`. Upstream: server/notification-providers/vkteams.js
 use kuma_plugin::async_trait::async_trait;
 use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{SENT, cfg_bool, cfg_opt, cfg_str, json_body, render_template, send};
+use kuma_plugin::notify_util::{
+    SENT, cfg_bool, cfg_opt, cfg_str, json_body, render_template, send,
+};
 use kuma_plugin::{Notifier, NotifyContext};
 use serde_json::Value;
 
@@ -40,7 +42,8 @@ impl Notifier for Vkteams {
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
-        let base = cfg_opt(config, "vkteamsBaseUrl").unwrap_or_else(|| api("https://myteam.mail.ru"));
+        let base =
+            cfg_opt(config, "vkteamsBaseUrl").unwrap_or_else(|| api("https://myteam.mail.ru"));
         let base = base.strip_suffix('/').unwrap_or(&base);
         let mut params = vec![
             ("token", cfg_str(config, "vkteamsBotToken")),
@@ -55,7 +58,12 @@ impl Notifier for Vkteams {
                 params.push(("parseMode", fmt));
             }
         }
-        let resp = send(ctx.http.get(format!("{base}/bot/v1/messages/sendText")).query(&params)).await?;
+        let resp = send(
+            ctx.http
+                .get(format!("{base}/bot/v1/messages/sendText"))
+                .query(&params),
+        )
+        .await?;
         let data = json_body(resp).await?;
         if data.get("ok") == Some(&Value::Bool(false)) {
             let desc = match data.get("description") {
@@ -78,21 +86,35 @@ mod tests {
     #[tokio::test]
     async fn plain_message() {
         let m = mock(200, r#"{"ok": true}"#).await;
-        let c = cfg(json!({"vkteamsBotToken": "t", "vkteamsChatId": "a@b", "vkteamsBaseUrl": format!("{}/", m.url)}));
-        assert_eq!(Vkteams.send(&c, &ctx_test()).await.ok().as_deref(), Some(SENT));
+        let c = cfg(
+            json!({"vkteamsBotToken": "t", "vkteamsChatId": "a@b", "vkteamsBaseUrl": format!("{}/", m.url)}),
+        );
+        assert_eq!(
+            Vkteams.send(&c, &ctx_test()).await.ok().as_deref(),
+            Some(SENT)
+        );
         let r = m.one();
-        assert_eq!((r.method.as_str(), r.path()), ("GET", "/bot/v1/messages/sendText"));
+        assert_eq!(
+            (r.method.as_str(), r.path()),
+            ("GET", "/bot/v1/messages/sendText")
+        );
         assert_eq!(
             r.query(),
-            vec![("token".into(), "t".into()), ("chatId".into(), "a@b".into()), ("text".into(), "Uptime Kuma Testing".into())]
+            vec![
+                ("token".into(), "t".into()),
+                ("chatId".into(), "a@b".into()),
+                ("text".into(), "Uptime Kuma Testing".into())
+            ]
         );
     }
 
     #[tokio::test]
     async fn template_with_parse_mode_default_url() {
         let m = mock(200, r#"{"ok": true}"#).await;
-        let c = cfg(json!({"vkteamsBotToken": "t", "vkteamsChatId": "a@b", "vkteamsUseTemplate": true,
-            "vkteamsTemplate": "*{{ name }}*", "vkteamsTemplateFormat": "MarkdownV2"}));
+        let c = cfg(
+            json!({"vkteamsBotToken": "t", "vkteamsChatId": "a@b", "vkteamsUseTemplate": true,
+            "vkteamsTemplate": "*{{ name }}*", "vkteamsTemplateFormat": "MarkdownV2"}),
+        );
         Vkteams.send(&c, &ctx_down()).await.ok();
         let q = m.one().query();
         assert_eq!(q[2], ("text".into(), "*My Site*".into()));
@@ -103,7 +125,14 @@ mod tests {
     async fn api_error() {
         let m = mock(200, r#"{"ok": false, "description": "Invalid token"}"#).await;
         let c = cfg(json!({"vkteamsBaseUrl": m.url}));
-        let e = Vkteams.send(&c, &ctx_test()).await.err().map(|e| e.to_string());
-        assert_eq!(e.as_deref(), Some("VKTeams API returned error: Invalid token"));
+        let e = Vkteams
+            .send(&c, &ctx_test())
+            .await
+            .err()
+            .map(|e| e.to_string());
+        assert_eq!(
+            e.as_deref(),
+            Some("VKTeams API returned error: Invalid token")
+        );
     }
 }

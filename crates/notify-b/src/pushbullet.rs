@@ -21,13 +21,31 @@ impl Notifier for Pushbullet {
         vec![Field::password("pushbulletAccessToken", "Access Token").required()]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
-        let name = ctx.monitor.as_ref().map(|m| m.name.as_str()).unwrap_or("undefined");
-        let hb_msg = ctx.heartbeat.as_ref().map(|h| if h.msg.is_empty() { "N/A" } else { h.msg.as_str() }).unwrap_or_default();
+        let name = ctx
+            .monitor
+            .as_ref()
+            .map(|m| m.name.as_str())
+            .unwrap_or("undefined");
+        let hb_msg = ctx
+            .heartbeat
+            .as_ref()
+            .map(|h| {
+                if h.msg.is_empty() {
+                    "N/A"
+                } else {
+                    h.msg.as_str()
+                }
+            })
+            .unwrap_or_default();
         let (tz, local) = local_time(ctx).unwrap_or_default();
         let data = match status(ctx) {
             None => json!({"type": "note", "title": "Uptime Kuma Alert", "body": ctx.msg}),
             Some(s @ (Status::Down | Status::Up)) => {
-                let tag = if s == Status::Down { "[🔴 Down] " } else { "[✅ Up] " };
+                let tag = if s == Status::Down {
+                    "[🔴 Down] "
+                } else {
+                    "[✅ Up] "
+                };
                 json!({"type": "note", "title": format!("UptimeKuma Alert: {name}"),
                     "body": format!("{tag}{hb_msg}\nTime ({tz}): {local}")})
             }
@@ -54,18 +72,27 @@ mod tests {
     async fn test_down_up() {
         let m = mock(200, "{}").await;
         let c = cfg(json!({"pushbulletAccessToken": "tok"}));
-        assert_eq!(Pushbullet.send(&c, &ctx_test()).await.ok().as_deref(), Some(SENT));
+        assert_eq!(
+            Pushbullet.send(&c, &ctx_test()).await.ok().as_deref(),
+            Some(SENT)
+        );
         Pushbullet.send(&c, &ctx_down()).await.ok();
         Pushbullet.send(&c, &ctx_up()).await.ok();
         let r = m.reqs();
         assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/v2/pushes"));
         assert_eq!(r[0].header("access-token"), "tok");
-        assert_eq!(r[0].json(), json!({"type": "note", "title": "Uptime Kuma Alert", "body": "Uptime Kuma Testing"}));
+        assert_eq!(
+            r[0].json(),
+            json!({"type": "note", "title": "Uptime Kuma Alert", "body": "Uptime Kuma Testing"})
+        );
         assert_eq!(
             r[1].json(),
             json!({"type": "note", "title": "UptimeKuma Alert: My Site",
                 "body": "[🔴 Down] connection refused\nTime (UTC): 2026-01-02 03:04:05"})
         );
-        assert_eq!(r[2].json()["body"], "[✅ Up] 200 - OK\nTime (UTC): 2026-01-02 03:04:05");
+        assert_eq!(
+            r[2].json()["body"],
+            "[✅ Up] 200 - OK\nTime (UTC): 2026-01-02 03:04:05"
+        );
     }
 }

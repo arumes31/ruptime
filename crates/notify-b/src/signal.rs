@@ -51,7 +51,12 @@ impl Notifier for Signal {
         data.insert("message".into(), json!(message));
         copy_keys(&mut data, config, &[("number", "signalNumber")]);
         data.insert("recipients".into(), json!(recipients));
-        post_json(&ctx.http, &cfg_str(config, "signalURL"), &Value::Object(data)).await?;
+        post_json(
+            &ctx.http,
+            &cfg_str(config, "signalURL"),
+            &Value::Object(data),
+        )
+        .await?;
         Ok(SENT.into())
     }
 }
@@ -64,19 +69,29 @@ mod tests {
     #[tokio::test]
     async fn test_message() {
         let m = mock(201, "").await;
-        let c = cfg(json!({"signalURL": format!("{}/v2/send", m.url), "signalNumber": "+491",
-            "signalRecipients": "+492, +493\n"}));
-        assert_eq!(Signal.send(&c, &ctx_test()).await.ok().as_deref(), Some(SENT));
+        let c = cfg(
+            json!({"signalURL": format!("{}/v2/send", m.url), "signalNumber": "+491",
+            "signalRecipients": "+492, +493\n"}),
+        );
+        assert_eq!(
+            Signal.send(&c, &ctx_test()).await.ok().as_deref(),
+            Some(SENT)
+        );
         let r = m.one();
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/v2/send"));
-        assert_eq!(r.json(), json!({"message": "Uptime Kuma Testing", "number": "+491", "recipients": ["+492", "+493"]}));
+        assert_eq!(
+            r.json(),
+            json!({"message": "Uptime Kuma Testing", "number": "+491", "recipients": ["+492", "+493"]})
+        );
     }
 
     #[tokio::test]
     async fn template_down() {
         let m = mock(201, "").await;
-        let c = cfg(json!({"signalURL": format!("{}/v2/send", m.url), "signalNumber": "+491",
-            "signalRecipients": "group.abc", "signalUseTemplate": true, "signalTemplate": "{{ status }} {{ name }}"}));
+        let c = cfg(
+            json!({"signalURL": format!("{}/v2/send", m.url), "signalNumber": "+491",
+            "signalRecipients": "group.abc", "signalUseTemplate": true, "signalTemplate": "{{ status }} {{ name }}"}),
+        );
         Signal.send(&c, &ctx_down()).await.ok();
         assert_eq!(m.one().json()["message"], "🔴 Down My Site");
     }

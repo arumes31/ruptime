@@ -21,8 +21,12 @@ use crate::{api, state};
 
 /// Hide the password part of `scheme://user:pass@host` (upstream filterPassword).
 pub fn filter_password(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else { return url.to_string() };
-    let Some((auth, host)) = rest.split_once('@').filter(|(a, _)| !a.contains('/')) else { return url.to_string() };
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    let Some((auth, host)) = rest.split_once('@').filter(|(a, _)| !a.contains('/')) else {
+        return url.to_string();
+    };
     match auth.split_once(':') {
         Some((user, _)) => format!("{scheme}://{user}:****@{host}"),
         None => url.to_string(),
@@ -31,19 +35,32 @@ pub fn filter_password(url: &str) -> String {
 
 /// Human-readable seconds, e.g. 90 -> "1m 30s" (upstream secondsToHumanReadableFormat).
 pub fn human_secs(secs: i32) -> String {
-    let (d, h, m, s) = (secs / 86400, secs % 86400 / 3600, secs % 3600 / 60, secs % 60);
+    let (d, h, m, s) = (
+        secs / 86400,
+        secs % 86400 / 3600,
+        secs % 3600 / 60,
+        secs % 60,
+    );
     let parts: Vec<String> = [(d, "d"), (h, "h"), (m, "m"), (s, "s")]
         .iter()
         .filter(|(v, _)| *v > 0)
         .map(|(v, u)| format!("{v}{u}"))
         .collect();
-    if parts.is_empty() { "0s".into() } else { parts.join(" ") }
+    if parts.is_empty() {
+        "0s".into()
+    } else {
+        parts.join(" ")
+    }
 }
 
 #[component]
 pub fn MonitorDetail() -> impl IntoView {
     let params = use_params_map();
-    let id = Memo::new(move |_| params.with(|p| p.get("id").and_then(|v| v.parse::<i64>().ok())).unwrap_or(0));
+    let id = Memo::new(move |_| {
+        params
+            .with(|p| p.get("id").and_then(|v| v.parse::<i64>().ok()))
+            .unwrap_or(0)
+    });
     view! {
         <DashboardShell>
             {move || { let id = id.get(); view! { <Details id=id/> } }}
@@ -56,7 +73,10 @@ fn Details(id: i64) -> impl IntoView {
     let s = state::app();
     let navigate = use_navigate();
     let monitor = Memo::new(move |_| s.monitors.with(|m| m.get(&id).cloned()));
-    let beats = Signal::derive(move || s.heartbeats.with(|h| h.get(&id).cloned().unwrap_or_default()));
+    let beats = Signal::derive(move || {
+        s.heartbeats
+            .with(|h| h.get(&id).cloned().unwrap_or_default())
+    });
     let last = Memo::new(move |_| s.last_beat(id));
     let uptime = Memo::new(move |_| s.uptime.with(|u| u.get(&id).cloned()));
     // Refresh this monitor's summary when opened (live Uptime events keep it current after that).
@@ -75,9 +95,11 @@ fn Details(id: i64) -> impl IntoView {
         events_rev.track();
         s.important_live.with(Vec::len); // refetch when a new important beat arrives
         async move {
-            api::get::<Page<Heartbeat>>(&format!("/api/monitors/{id}/important-heartbeats?page={p}&per_page={PER_PAGE}"))
-                .await
-                .unwrap_or_default()
+            api::get::<Page<Heartbeat>>(&format!(
+                "/api/monitors/{id}/important-heartbeats?page={p}&per_page={PER_PAGE}"
+            ))
+            .await
+            .unwrap_or_default()
         }
     });
 
@@ -85,7 +107,10 @@ fn Details(id: i64) -> impl IntoView {
         Some(m) if !m.active => ("secondary", t("Paused")),
         _ => {
             let st = last.get().map(|b| b.status);
-            (status_class(st), crate::components::status_badge::status_text(st))
+            (
+                status_class(st),
+                crate::components::status_badge::status_text(st),
+            )
         }
     };
 
@@ -112,9 +137,14 @@ fn Details(id: i64) -> impl IntoView {
         let navigate = navigate.clone();
         move |_| {
             let navigate = navigate.clone();
-            let is_group = monitor.with_untracked(|m| m.as_ref().is_some_and(|m| m.kind == "group"));
+            let is_group =
+                monitor.with_untracked(|m| m.as_ref().is_some_and(|m| m.kind == "group"));
             leptos::task::spawn_local(async move {
-                let msg = if is_group { t("deleteGroupMsg") } else { t("deleteMonitorMsg") };
+                let msg = if is_group {
+                    t("deleteGroupMsg")
+                } else {
+                    t("deleteMonitorMsg")
+                };
                 if !confirm(msg).await {
                     return;
                 }
@@ -132,7 +162,11 @@ fn Details(id: i64) -> impl IntoView {
 
     let clear = move |what: &'static str| {
         leptos::task::spawn_local(async move {
-            let msg = if what == "events" { t("clearEventsMsg") } else { t("clearHeartbeatsMsg") };
+            let msg = if what == "events" {
+                t("clearEventsMsg")
+            } else {
+                t("clearHeartbeatsMsg")
+            };
             if !confirm(msg).await {
                 return;
             }
@@ -143,7 +177,8 @@ fn Details(id: i64) -> impl IntoView {
                             h.remove(&id);
                         });
                     }
-                    s.important_live.update(|v| v.retain(|b| b.monitor_id != id));
+                    s.important_live
+                        .update(|v| v.retain(|b| b.monitor_id != id));
                     events_rev.update(|r| *r += 1);
                 }
                 Err(e) => toast_error(e),
@@ -167,7 +202,10 @@ fn Details(id: i64) -> impl IntoView {
                 .into_any();
         };
         let is_group = m.kind == "group";
-        let parent = m.parent_id.and_then(|p| s.monitors.with_untracked(|ms| ms.get(&p).map(|g| (g.id, g.name.clone()))));
+        let parent = m.parent_id.and_then(|p| {
+            s.monitors
+                .with_untracked(|ms| ms.get(&p).map(|g| (g.id, g.name.clone())))
+        });
         let url_line = match m.kind.as_str() {
             "http" | "keyword" | "json-query" | "real-browser" | "websocket-upgrade" => m.url.clone().map(|u| {
                 view! { <a href=u.clone() target="_blank" rel="noopener noreferrer">{filter_password(&u)}</a> }.into_any()
@@ -177,7 +215,12 @@ fn Details(id: i64) -> impl IntoView {
             "push" => None,
             _ => m.hostname.clone().map(|h| h.into_any()),
         };
-        let keyword = m.config.get("keyword").and_then(|v| v.as_str()).filter(|_| m.kind == "keyword").map(str::to_string);
+        let keyword = m
+            .config
+            .get("keyword")
+            .and_then(|v| v.as_str())
+            .filter(|_| m.kind == "keyword")
+            .map(str::to_string);
         let active = m.active;
         let delete = delete.clone();
         view! {
@@ -206,7 +249,7 @@ fn Details(id: i64) -> impl IntoView {
 
                 <div class="shadow-box detail-bar">
                     <div class="detail-bar-beats">
-                        <HeartbeatBar beats=beats/>
+                        <HeartbeatBar beats=beats interval=m.interval/>
                         <span class="word">{tf("checkEverySecond", &[&m.interval.to_string()])}" ("{human_secs(m.interval)}")"</span>
                     </div>
                     <span class=move || format!("badge rounded-pill big-badge bg-{}", header_status().0)>{move || header_status().1}</span>
@@ -258,8 +301,14 @@ mod tests {
 
     #[test]
     fn password_is_hidden() {
-        assert_eq!(filter_password("https://bob:secret@example.com/x"), "https://bob:****@example.com/x");
-        assert_eq!(filter_password("https://example.com/a@b"), "https://example.com/a@b");
+        assert_eq!(
+            filter_password("https://bob:secret@example.com/x"),
+            "https://bob:****@example.com/x"
+        );
+        assert_eq!(
+            filter_password("https://example.com/a@b"),
+            "https://example.com/a@b"
+        );
         assert_eq!(filter_password("plain"), "plain");
         assert_eq!(filter_password("https://h:8080/a@b"), "https://h:8080/a@b");
     }

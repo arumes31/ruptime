@@ -28,7 +28,8 @@ impl Notifier for Whapi {
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
-        let base = cfg_opt(config, "whapiApiUrl").unwrap_or_else(|| api("https://gate.whapi.cloud/"));
+        let base =
+            cfg_opt(config, "whapiApiUrl").unwrap_or_else(|| api("https://gate.whapi.cloud/"));
         let data = json!({"to": config.get("whapiRecipient"), "body": ctx.msg});
         let req = ctx
             .http
@@ -50,10 +51,16 @@ mod tests {
     async fn sends_text_default_url() {
         let m = mock(200, "{}").await;
         let c = cfg(json!({"whapiAuthToken": "tok", "whapiRecipient": "123"}));
-        assert_eq!(Whapi.send(&c, &ctx_test()).await.ok().as_deref(), Some(SENT));
+        assert_eq!(
+            Whapi.send(&c, &ctx_test()).await.ok().as_deref(),
+            Some(SENT)
+        );
         let r = m.one();
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/messages/text"));
         assert_eq!(r.header("authorization"), "Bearer tok");
-        assert_eq!(r.json(), json!({"to": "123", "body": "Uptime Kuma Testing"}));
+        assert_eq!(
+            r.json(),
+            json!({"to": "123", "body": "Uptime Kuma Testing"})
+        );
     }
 }

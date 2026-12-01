@@ -1,7 +1,9 @@
 //! Notification provider `squadcast`. Upstream: server/notification-providers/squadcast.js
 use kuma_plugin::async_trait::async_trait;
 use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{SENT, cfg_str, ctx_heartbeat_json, extract_address, is_down, post_json};
+use kuma_plugin::notify_util::{
+    SENT, cfg_str, ctx_heartbeat_json, extract_address, is_down, post_json,
+};
 use kuma_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
@@ -43,7 +45,12 @@ impl Notifier for Squadcast {
             }
             data.insert("tags".into(), Value::Object(tags));
         }
-        post_json(&ctx.http, &cfg_str(config, "squadcastWebhookURL"), &Value::Object(data)).await?;
+        post_json(
+            &ctx.http,
+            &cfg_str(config, "squadcastWebhookURL"),
+            &Value::Object(data),
+        )
+        .await?;
         Ok(SENT.into())
     }
 }
@@ -58,7 +65,10 @@ mod tests {
     async fn test_message() {
         let m = mock(200, "{}").await;
         let c = cfg(json!({"squadcastWebhookURL": format!("{}/sq", m.url)}));
-        assert_eq!(Squadcast.send(&c, &ctx_test()).await.ok().as_deref(), Some(SENT));
+        assert_eq!(
+            Squadcast.send(&c, &ctx_test()).await.ok().as_deref(),
+            Some(SENT)
+        );
         let r = m.one();
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/sq"));
         assert_eq!(
@@ -73,7 +83,12 @@ mod tests {
         let c = cfg(json!({"squadcastWebhookURL": format!("{}/sq", m.url)}));
         let mut ctx = ctx_down();
         if let Some(mon) = ctx.monitor.as_mut() {
-            mon.tags = vec![MonitorTag { name: "env".into(), value: "prod".into(), color: "#fff".into(), ..Default::default() }];
+            mon.tags = vec![MonitorTag {
+                name: "env".into(),
+                value: "prod".into(),
+                color: "#fff".into(),
+                ..Default::default()
+            }];
         }
         Squadcast.send(&c, &ctx).await.ok();
         Squadcast.send(&c, &ctx_up()).await.ok();
@@ -83,8 +98,14 @@ mod tests {
         assert_eq!(d["status"], "trigger");
         assert_eq!(d["description"], "connection refused");
         assert_eq!(d["event_id"], 7);
-        assert_eq!(d["tags"], json!({"AlertAddress": "https://example.com", "env": {"value": "prod", "color": "#fff"}}));
+        assert_eq!(
+            d["tags"],
+            json!({"AlertAddress": "https://example.com", "env": {"value": "prod", "color": "#fff"}})
+        );
         let u = r[1].json();
-        assert_eq!((u["message"].as_str(), u["status"].as_str()), (Some("My Site is UP"), Some("resolve")));
+        assert_eq!(
+            (u["message"].as_str(), u["status"].as_str()),
+            (Some("My Site is UP"), Some("resolve"))
+        );
     }
 }

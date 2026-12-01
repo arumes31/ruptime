@@ -32,7 +32,10 @@ impl Notifier for Pinglet {
         send(
             ctx.http
                 .post(url)
-                .header("Authorization", format!("Bearer {}", cfg_str(config, "pingletApiKey")))
+                .header(
+                    "Authorization",
+                    format!("Bearer {}", cfg_str(config, "pingletApiKey")),
+                )
                 .query(&[("rewrite", "uptimekuma")])
                 .json(&data),
         )
@@ -49,10 +52,18 @@ mod tests {
     #[tokio::test]
     async fn down() {
         let m = mock(200, "{}").await;
-        let c = cfg(json!({"pingletPublishUrl": format!("{}/ns/alerts/", m.url), "pingletApiKey": "k"}));
-        assert_eq!(Pinglet.send(&c, &ctx_down()).await.ok().as_deref(), Some(SENT));
+        let c = cfg(
+            json!({"pingletPublishUrl": format!("{}/ns/alerts/", m.url), "pingletApiKey": "k"}),
+        );
+        assert_eq!(
+            Pinglet.send(&c, &ctx_down()).await.ok().as_deref(),
+            Some(SENT)
+        );
         let r = m.one();
-        assert_eq!((r.method.as_str(), r.uri.as_str()), ("POST", "/ns/alerts?rewrite=uptimekuma"));
+        assert_eq!(
+            (r.method.as_str(), r.uri.as_str()),
+            ("POST", "/ns/alerts?rewrite=uptimekuma")
+        );
         assert_eq!(r.header("authorization"), "Bearer k");
         assert_eq!(r.json()["heartbeat"]["status"], 0);
         assert_eq!(r.json()["monitor"]["name"], "My Site");
@@ -63,6 +74,9 @@ mod tests {
         let m = mock(200, "{}").await;
         let c = cfg(json!({"pingletPublishUrl": format!("{}/t", m.url), "pingletApiKey": "k"}));
         Pinglet.send(&c, &ctx_test()).await.ok();
-        assert_eq!(m.one().json(), json!({"heartbeat": null, "monitor": null, "msg": "Uptime Kuma Testing"}));
+        assert_eq!(
+            m.one().json(),
+            json!({"heartbeat": null, "monitor": null, "msg": "Uptime Kuma Testing"})
+        );
     }
 }

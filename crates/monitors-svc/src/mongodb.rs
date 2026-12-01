@@ -11,7 +11,9 @@ pub struct Mongodb;
 
 async fn run_command(conn: &str, command: Document) -> anyhow::Result<Value> {
     let client = mongodb::Client::with_uri_str(conn).await?;
-    let db = client.default_database().unwrap_or_else(|| client.database("test"));
+    let db = client
+        .default_database()
+        .unwrap_or_else(|| client.database("test"));
     let res = db.run_command(command).await;
     client.shutdown().await;
     Ok(Bson::Document(res?).into_relaxed_extjson())
@@ -36,7 +38,9 @@ fn evaluate(mut result: Value, json_path: &str, expected: &str) -> anyhow::Resul
         if js_string(&result) == expected {
             msg = "Command executed successfully and expected value was found";
         } else {
-            anyhow::bail!("Query executed, but value is not equal to expected value, value was: [{result}]");
+            anyhow::bail!(
+                "Query executed, but value is not equal to expected value, value was: [{result}]"
+            );
         }
     }
     Ok(msg.into())
@@ -59,7 +63,8 @@ impl MonitorType for Mongodb {
             Field::textarea("databaseQuery", "Command")
                 .placeholder("Example: { \"ping\": 1 }")
                 .help("A MongoDB database command, see the MongoDB documentation."),
-            Field::text("jsonPath", "Json Query").help("JSONata expression applied to the command result."),
+            Field::text("jsonPath", "Json Query")
+                .help("JSONata expression applied to the command result."),
             Field::text("expectedValue", "Expected Value"),
         ]
     }
@@ -69,8 +74,8 @@ impl MonitorType for Mongodb {
         let command = if query.is_empty() {
             doc! { "ping": 1 }
         } else {
-            let v: Value =
-                serde_json::from_str(&query).map_err(|e| anyhow::anyhow!("Invalid JSON in database query: {e}"))?;
+            let v: Value = serde_json::from_str(&query)
+                .map_err(|e| anyhow::anyhow!("Invalid JSON in database query: {e}"))?;
             match Bson::try_from(v)? {
                 Bson::Document(d) => d,
                 _ => anyhow::bail!("Invalid JSON in database query: not an object"),
@@ -79,7 +84,11 @@ impl MonitorType for Mongodb {
         let start = std::time::Instant::now();
         let result = run_command(&cfg_str(m, "databaseConnectionString"), command).await?;
         let ping = Some(crate::util::elapsed_ms(start));
-        let msg = evaluate(result, &cfg_str(m, "jsonPath"), &cfg_str(m, "expectedValue"))?;
+        let msg = evaluate(
+            result,
+            &cfg_str(m, "jsonPath"),
+            &cfg_str(m, "expectedValue"),
+        )?;
         Ok(CheckResult::up(msg, ping))
     }
 }
@@ -91,12 +100,29 @@ mod tests {
 
     #[test]
     fn evaluate_messages() {
-        assert_eq!(evaluate(json!({"ok": 1.0}), "", "").unwrap(), "Command executed successfully");
-        assert_eq!(evaluate(json!({"ok": 0}), "", "").unwrap_err().to_string(), "MongoDB command failed");
+        assert_eq!(
+            evaluate(json!({"ok": 1.0}), "", "").unwrap(),
+            "Command executed successfully"
+        );
+        assert_eq!(
+            evaluate(json!({"ok": 0}), "", "").unwrap_err().to_string(),
+            "MongoDB command failed"
+        );
         let r = json!({"ok": 1, "version": "7.0.1"});
-        assert!(evaluate(r.clone(), "version", "").unwrap().contains("jsonata expression produces a result"));
-        assert_eq!(evaluate(r.clone(), "missing", "").unwrap_err().to_string(), "Queried value not found.");
-        assert!(evaluate(r.clone(), "version", "7.0.1").unwrap().contains("expected value was found"));
+        assert!(
+            evaluate(r.clone(), "version", "")
+                .unwrap()
+                .contains("jsonata expression produces a result")
+        );
+        assert_eq!(
+            evaluate(r.clone(), "missing", "").unwrap_err().to_string(),
+            "Queried value not found."
+        );
+        assert!(
+            evaluate(r.clone(), "version", "7.0.1")
+                .unwrap()
+                .contains("expected value was found")
+        );
         assert_eq!(
             evaluate(r, "version", "6").unwrap_err().to_string(),
             "Query executed, but value is not equal to expected value, value was: [\"7.0.1\"]"

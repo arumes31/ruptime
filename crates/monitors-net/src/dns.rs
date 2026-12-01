@@ -1,20 +1,20 @@
-//! Monitor type `dns`. Upstream: `server/monitor-types/dns.js` (node `dns.Resolver`), here via
-//! hickory-resolver against the configured resolver servers.
+//! Monitor type `dns`. Upstream: `server/monitor-types/dns.js` (node `dns.Resolver`): a direct
+//! query to the configured resolver servers, built with hickory-proto.
 //!
-//! Gaps: upstream stores the message in `monitor.dns_last_result` (no DB handle here; the
-//! heartbeat message carries the same text). Conditions run per record upstream ("any record
-//! matches"); the engine evaluates one `vars` map, so `vars.record` is the first record.
-use std::net::IpAddr;
+//! `dns_last_result` is returned as `CheckResult.state` when it changed; `vars.record` holds every
+//! record so the engine can pass conditions when any record matches, as upstream.
+use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
-use hickory_resolver::Resolver;
-use hickory_resolver::config::{NameServerConfig, ResolveHosts, ResolverConfig};
-use hickory_resolver::net::runtime::TokioRuntimeProvider;
+use hickory_resolver::proto::op::{Message, Query, ResponseCode};
+use hickory_resolver::proto::rr::Name;
 use hickory_resolver::proto::rr::{RData, RecordType};
 use kuma_plugin::async_trait::async_trait;
 use kuma_plugin::kuma_core::{ConditionVariable, Field};
 use kuma_plugin::{CheckContext, CheckResult, MonitorType};
 use serde_json::Value;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpStream, UdpSocket};
 
 use crate::common::{self, cfg_str};
 
@@ -190,6 +190,47 @@ pub fn format_records(rtype: &str, data: &[&RData]) -> (String, Vec<Value>) {
     (msg, values)
 }
 
+/// Node's error code for a failed DNS answer, e.g. "queryMx ENOTFOUND example.com".
+fn dns_error(rtype: &str, code: &str, host: &str) -> anyhow::Error {
+    let (first, rest) = rtype.split_at(rtype.chars().next().map_or(0, char::len_utf8));
+    anyhow::anyhow!("query{first}{} {code} {host}", rest.to_lowercase())
+}
+
+/// One query to one server: UDP, then TCP when the answer is truncated.
+async fn query_server(server: SocketAddr, request: &[u8], id: u16) -> anyhow::Result<Message> {
+    let sock = UdpSocket::bind(if server.is_ipv6() {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    })
+    .await?;
+    sock.connect(server).await?;
+    sock.send(request).await?;
+    let mut buf = vec![0u8; 65535];
+    let msg = loop {
+        let n = sock.recv(&mut buf).await?;
+        if let Ok(m) = Message::from_vec(&buf[..n])
+            && m.metadata.id == id
+        {
+            break m;
+        }
+    };
+    if !msg.metadata.truncation {
+        return Ok(msg);
+    }
+    let mut tcp = TcpStream::connect(server).await?;
+    let len = u16::try_from(request.len())?;
+    tcp.write_all(&len.to_be_bytes()).await?;
+    tcp.write_all(request).await?;
+    let mut len = [0u8; 2];
+    tcp.read_exact(&mut len).await?;
+    let mut body = vec![0u8; usize::from(u16::from_be_bytes(len))];
+    tcp.read_exact(&mut body).await?;
+    Ok(Message::from_vec(&body)?)
+}
+
+/// Direct query to the configured servers (in order), like node's `Resolver`. A stub resolver
+/// is not used because hickory answers localhost/loopback names itself without asking.
 async fn lookup(
     host: &str,
     servers: &[IpAddr],
@@ -200,42 +241,57 @@ async fn lookup(
     let record_type: RecordType = rtype
         .parse()
         .map_err(|_| anyhow::anyhow!("Unsupported record type {rtype}"))?;
-    let name_servers = servers
-        .iter()
-        .map(|ip| {
-            let mut ns = NameServerConfig::udp_and_tcp(*ip);
-            for c in &mut ns.connections {
-                c.port = port;
-            }
-            ns
-        })
-        .collect();
-    let mut builder = Resolver::builder_with_config(
-        ResolverConfig::from_name_servers(name_servers),
-        TokioRuntimeProvider::default(),
-    );
-    let opts = builder.options_mut();
-    opts.cache_size = 0;
-    opts.use_hosts_file = ResolveHosts::Never;
-    opts.timeout = timeout;
-    opts.attempts = 1;
-    let resolver = builder.build()?;
-    let lookup = if record_type == RecordType::PTR {
+    let name = if record_type == RecordType::PTR {
         let ip: IpAddr = host
             .parse()
             .map_err(|_| anyhow::anyhow!("getHostByAddr EINVAL {host}"))?;
-        resolver
-            .lookup(hickory_resolver::proto::rr::Name::from(ip), RecordType::PTR)
-            .await
+        Name::from(ip)
     } else {
-        resolver.lookup(host, record_type).await
+        Name::from_utf8(host).map_err(|_| dns_error(rtype, "EBADNAME", host))?
+    };
+    let id: u16 = rand::random();
+    let mut msg = Message::query();
+    msg.metadata.id = id;
+    msg.metadata.recursion_desired = true;
+    msg.add_query(Query::query(name, record_type));
+    let request = msg.to_vec()?;
+    let mut last = dns_error(rtype, "ETIMEOUT", host);
+    for ip in servers {
+        let res = tokio::time::timeout(
+            timeout,
+            query_server(SocketAddr::new(*ip, port), &request, id),
+        )
+        .await;
+        let res = match res {
+            Ok(Ok(m)) => m,
+            Ok(Err(_)) => {
+                last = dns_error(rtype, "ECONNREFUSED", host);
+                continue;
+            }
+            Err(_) => continue,
+        };
+        match res.metadata.response_code {
+            ResponseCode::NoError => {}
+            ResponseCode::NXDomain => return Err(dns_error(rtype, "ENOTFOUND", host)),
+            ResponseCode::Refused => return Err(dns_error(rtype, "EREFUSED", host)),
+            ResponseCode::ServFail => {
+                last = dns_error(rtype, "ESERVFAIL", host);
+                continue;
+            }
+            other => return Err(dns_error(rtype, &other.to_string().to_uppercase(), host)),
+        }
+        let data: Vec<RData> = res
+            .answers
+            .iter()
+            .filter(|r| r.data.record_type() == record_type)
+            .map(|r| r.data.clone())
+            .collect();
+        if data.is_empty() {
+            return Err(dns_error(rtype, "ENODATA", host));
+        }
+        return Ok(data);
     }
-    // node names the failed call like "queryMx"
-    .map_err(|e| {
-        let (first, rest) = rtype.split_at(rtype.chars().next().map_or(0, char::len_utf8));
-        anyhow::anyhow!("query{first}{} {host}: {e}", rest.to_lowercase())
-    })?;
-    Ok(lookup.answers().iter().map(|r| r.data.clone()).collect())
+    Err(last)
 }
 
 #[async_trait]
@@ -294,11 +350,13 @@ impl MonitorType for Dns {
         let ping = common::elapsed_ms(start);
         let refs: Vec<&RData> = records.iter().collect();
         let (msg, values) = format_records(rtype, &refs);
-        let mut result = CheckResult::up(msg, Some(ping));
-        result.vars.insert(
-            "record".into(),
-            values.into_iter().next().unwrap_or(Value::Null),
-        );
+        let mut result = CheckResult::up(msg.clone(), Some(ping));
+        // every record; the engine passes the conditions when any element matches
+        result.vars.insert("record".into(), Value::Array(values));
+        // upstream writes dns_last_result only when it changed
+        if ctx.state.as_ref().and_then(Value::as_str) != Some(msg.as_str()) {
+            result.state = Some(Value::String(msg));
+        }
         Ok(result)
     }
 }
@@ -354,7 +412,34 @@ mod tests {
         .await;
         let r = Dns.check(&dns_ctx(port, "A")).await.unwrap();
         assert_eq!(r.msg, "Records: 1.2.3.4 | 5.6.7.8");
-        assert_eq!(r.vars.get("record"), Some(&Value::String("1.2.3.4".into())));
+        assert_eq!(
+            r.vars.get("record"),
+            Some(&serde_json::json!(["1.2.3.4", "5.6.7.8"]))
+        );
+        assert_eq!(r.state, Some(Value::String(r.msg.clone())));
+        // unchanged result: nothing to persist
+        let mut c = dns_ctx(port, "A");
+        c.state = Some(Value::String(r.msg.clone()));
+        assert_eq!(Dns.check(&c).await.unwrap().state, None);
+    }
+
+    #[tokio::test]
+    async fn loopback_ptr_asks_the_configured_resolver() {
+        // nothing listens there: hickory's built-in loopback answer must not make this UP
+        let sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let port = sock.local_addr().unwrap().port();
+        drop(sock);
+        let mut c = dns_ctx(port, "PTR");
+        c.monitor.hostname = Some("127.0.0.1".into());
+        c.monitor.timeout = 1.0;
+        assert!(Dns.check(&c).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn no_records_is_enodata() {
+        let port = dns_server(vec![]).await;
+        let err = Dns.check(&dns_ctx(port, "MX")).await.unwrap_err();
+        assert_eq!(err.to_string(), "queryMx ENODATA example.com");
     }
 
     #[tokio::test]

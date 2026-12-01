@@ -5,27 +5,25 @@ use kuma_plugin::MonitorType;
 
 mod util;
 
-pub mod postgres;
-pub mod mysql;
-pub mod sqlserver;
-pub mod mongodb;
-pub mod redis;
-pub mod mqtt;
-pub mod rabbitmq;
-pub mod kafka_producer;
-pub mod sftp;
 pub mod docker;
-pub mod pm2;
-pub mod system_service;
-pub mod steam;
 pub mod gamedig;
-pub mod real_browser;
+pub mod kafka_producer;
+pub mod mongodb;
+pub mod mqtt;
+pub mod mysql;
 pub mod oracledb;
+pub mod pm2;
+pub mod postgres;
+pub mod rabbitmq;
 pub mod radius;
+pub mod real_browser;
+pub mod redis;
+pub mod sftp;
+pub mod sqlserver;
+pub mod steam;
+pub mod system_service;
 
-/// Also installs the process-wide rustls crypto provider the TLS drivers need (see `util`).
 pub fn all() -> Vec<Arc<dyn MonitorType>> {
-    util::install_crypto_provider();
     vec![
         Arc::new(postgres::Postgres),
         Arc::new(mysql::Mysql),

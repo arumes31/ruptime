@@ -1,7 +1,7 @@
 //! Settings > Appearance (upstream components/settings/Appearance.vue). Client-side preferences kept in
 //! localStorage under upstream's keys. OWNER: web-admin agent.
 use super::common::options;
-use crate::i18n::{locale, set_locale, t, LANGUAGES};
+use crate::i18n::{LANGUAGES, locale, set_locale, t};
 use crate::state::{local_get, local_set, set_theme, theme};
 use leptos::prelude::*;
 

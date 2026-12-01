@@ -56,3 +56,16 @@ locally; no external CDNs. Icon-only buttons get a `title` tooltip.
 Status: accepted (2026-12-01)
 Decision: Checkpoint after the parallel build round (all crates compile, clippy clean, tests green against Postgres in
 Docker) and after the review/fix round. Commits go on branch `rust-rewrite`; nothing is pushed without the user's approval.
+
+## ADR-010: Fix upstream bugs found in review, as deliberate differences
+Status: accepted (2026-12-01)
+Context: The review round (CodeRabbit + orchestrator) found bugs that upstream itself has. Porting them faithfully would ship known crashes, security holes or notifications that never reach anyone.
+Decision: Fix security, crash, resource-leak and "feature can never work" bugs even where upstream has them; keep upstream behaviour everywhere else (deliberate choices, retired endpoints, ASCII-only SMS, ...). Each fix is listed here:
+- auth: rate limit keys on the last X-Forwarded-For entry (proxy-added), across repeated header lines.
+- public: internal error text is not returned to anonymous callers; /metrics limits failed Basic-auth attempts (60/min/IP).
+- api: /api/ws never broadcasts LoggedOut; sockets re-validate their own session.
+- monitors-net: DNS queries always go to the configured resolver (no local loopback/localhost short-circuit); NTLM removed from the HTTP auth choices (never worked); OAuth token cache keyed by credentials.
+- monitors-svc: real-browser gets a fresh profile per launch and always closes its tab; chromeExecutable must be on upstream's allow-list; RADIUS verifies the Response Authenticator; MQTT reports a rejected SUBACK; `systemctl is-active -- <name>`; Kafka honours disabled auto-topic-creation.
+- notify-a: Apprise errors omit the command line (credentials); Aliyun SMS over HTTPS; AlertNow and GoAlert use a stable per-monitor id so recoveries close incidents; DingDing mentions are sent; Mattermost honours the channel for test/cert messages; Octopush v1 falls back to the shared keys.
+- notify-b: Telegram MarkdownV2 escapes backticks; SMSEagle APIv1 honours unicode/priority; SMSC URL-encodes credentials; SMS Gateway continues after one recipient fails; YZJ keeps existing query strings; SMTP drops a user-supplied Content-Transfer-Encoding header (lettre would panic).
+Consequences: Replays against the original can differ on exactly these paths; nowhere else on purpose.

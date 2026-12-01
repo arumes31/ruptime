@@ -1,17 +1,20 @@
 //! Notification provider `telegram`. Upstream: server/notification-providers/telegram.js
 use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap, Monitor};
-use kuma_plugin::notify_util::{SENT, cfg_bool, cfg_str, post_json, render_template};
+use kuma_plugin::kuma_core::{Field, JsonMap};
+use kuma_plugin::notify_util::{
+    SENT, cfg_bool, cfg_str, ctx_heartbeat_json, ctx_monitor_json, post_json, render_template,
+    render_template_json,
+};
 use kuma_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 pub struct Telegram;
 
-/// Upstream `escapeMarkdownV2`.
+/// Upstream `escapeMarkdownV2`, plus the backtick Telegram also requires (upstream misses it).
 fn escape_md(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        if "_*[]()~>#+-=|{}.!\\".contains(c) {
+        if "_*[]()~>#+-=|{}.!\\`".contains(c) {
             out.push('\\');
         }
         out.push(c);
@@ -24,46 +27,32 @@ fn escape_value(v: &Value) -> Value {
     match v {
         Value::String(s) => Value::String(escape_md(s)),
         Value::Array(a) => Value::Array(a.iter().map(escape_value).collect()),
-        Value::Object(o) => Value::Object(o.iter().map(|(k, v)| (k.clone(), escape_value(v))).collect()),
+        Value::Object(o) => Value::Object(
+            o.iter()
+                .map(|(k, v)| (k.clone(), escape_value(v)))
+                .collect(),
+        ),
         v => v.clone(),
     }
 }
 
-/// Context whose monitor/heartbeat strings are MarkdownV2-escaped, like upstream's escaped JSON copies.
-/// shortcut: escaping happens on the structs, so values derived at render time (heartbeat `time`,
-/// `localDateTime`, `timezone`) stay unescaped; needs a notify_util render variant taking JSON to fix.
-fn escaped_ctx(ctx: &NotifyContext) -> NotifyContext {
-    let esc = |o: &Option<String>| o.as_deref().map(escape_md);
-    let monitor = match &ctx.monitor {
-        Some(m) => {
-            let mut m = m.clone();
-            m.name = escape_md(&m.name);
-            m.description = esc(&m.description);
-            m.url = esc(&m.url);
-            m.hostname = esc(&m.hostname);
-            m.kind = escape_md(&m.kind);
-            m.config = m.config.iter().map(|(k, v)| (k.clone(), escape_value(v))).collect();
-            for t in &mut m.tags {
-                t.name = escape_md(&t.name);
-                t.value = escape_md(&t.value);
-                t.color = escape_md(&t.color);
-            }
-            m
-        }
-        // for test sends upstream renders against escaped placeholder values
-        None => Monitor {
-            name: escape_md("Monitor Name not available"),
-            hostname: Some(escape_md("testing.hostname")),
-            url: Some(escape_md("testing.hostname")),
-            kind: String::new(),
-            ..Default::default()
-        },
+/// Upstream MarkdownV2 path: escape `msg`, `monitorJSON` and `heartbeatJSON` recursively, then render.
+/// Test sends render against escaped placeholder values, like upstream.
+fn render_markdown_v2(template: &str, ctx: &NotifyContext) -> anyhow::Result<String> {
+    let monitor = match ctx_monitor_json(ctx) {
+        Value::Null => json!({
+            "name": escape_md("Monitor Name not available"),
+            "hostname": escape_md("testing.hostname"),
+            "url": escape_md("testing.hostname"),
+        }),
+        m => escape_value(&m),
     };
-    let heartbeat = ctx.heartbeat.clone().map(|mut h| {
-        h.msg = escape_md(&h.msg);
-        h
-    });
-    NotifyContext { msg: escape_md(&ctx.msg), monitor: Some(monitor), heartbeat, ..ctx.clone() }
+    render_template_json(
+        template,
+        &escape_md(&ctx.msg),
+        monitor,
+        escape_value(&ctx_heartbeat_json(ctx)),
+    )
 }
 
 #[async_trait]
@@ -102,24 +91,40 @@ impl Notifier for Telegram {
         // `??`: only a missing/null value falls back
         let present = |k: &str| config.get(k).filter(|v| !v.is_null()).cloned();
         let url = present("telegramServerUrl").map(|_| cfg_str(config, "telegramServerUrl"));
-        let url = url.unwrap_or_else(|| crate::util::api("https://api.telegram.org").trim_end_matches('/').to_string());
+        let url = url.unwrap_or_else(|| {
+            crate::util::api("https://api.telegram.org")
+                .trim_end_matches('/')
+                .to_string()
+        });
 
         let mut params = JsonMap::new();
         if let Some(v) = config.get("telegramChatID") {
             params.insert("chat_id".into(), v.clone());
         }
         params.insert("text".into(), json!(ctx.msg));
-        params.insert("disable_notification".into(), present("telegramSendSilently").unwrap_or(json!(false)));
-        params.insert("protect_content".into(), present("telegramProtectContent").unwrap_or(json!(false)));
+        params.insert(
+            "disable_notification".into(),
+            present("telegramSendSilently").unwrap_or(json!(false)),
+        );
+        params.insert(
+            "protect_content".into(),
+            present("telegramProtectContent").unwrap_or(json!(false)),
+        );
         params.insert("link_preview_options".into(), json!({"is_disabled": true}));
         if cfg_bool(config, "telegramMessageThreadID") {
-            params.insert("message_thread_id".into(), config.get("telegramMessageThreadID").cloned().unwrap_or_default());
+            params.insert(
+                "message_thread_id".into(),
+                config
+                    .get("telegramMessageThreadID")
+                    .cloned()
+                    .unwrap_or_default(),
+            );
         }
         if cfg_bool(config, "telegramUseTemplate") {
             let mode = cfg_str(config, "telegramTemplateParseMode");
             let template = cfg_str(config, "telegramTemplate");
             let text = if mode == "MarkdownV2" {
-                render_template(&template, &escaped_ctx(ctx))?
+                render_markdown_v2(&template, ctx)?
             } else {
                 render_template(&template, ctx)?
             };
@@ -130,7 +135,10 @@ impl Notifier for Telegram {
                 params.insert("parse_mode".into(), v);
             }
         }
-        let endpoint = format!("{url}/bot{}/sendMessage", cfg_str(config, "telegramBotToken"));
+        let endpoint = format!(
+            "{url}/bot{}/sendMessage",
+            cfg_str(config, "telegramBotToken")
+        );
         post_json(&ctx.http, &endpoint, &Value::Object(params)).await?;
         Ok(SENT.into())
     }
@@ -143,16 +151,26 @@ mod tests {
 
     #[test]
     fn escapes_markdown_v2() {
-        assert_eq!(escape_md("a_b*c[d](e)~f>g#h+i-j=k|l{m}n.o!p\\"), "a\\_b\\*c\\[d\\]\\(e\\)\\~f\\>g\\#h\\+i\\-j\\=k\\|l\\{m\\}n\\.o\\!p\\\\");
+        assert_eq!(
+            escape_md("a_b*c[d](e)~f>g#h+i-j=k|l{m}n.o!p\\"),
+            "a\\_b\\*c\\[d\\]\\(e\\)\\~f\\>g\\#h\\+i\\-j\\=k\\|l\\{m\\}n\\.o\\!p\\\\"
+        );
+        assert_eq!(escape_md("db`primary"), "db\\`primary");
     }
 
     #[tokio::test]
     async fn test_message_default_server() {
         let m = mock(200, r#"{"ok":true}"#).await;
         let c = cfg(json!({"telegramBotToken": "123:abc", "telegramChatID": "-100"}));
-        assert_eq!(Telegram.send(&c, &ctx_test()).await.ok().as_deref(), Some(SENT));
+        assert_eq!(
+            Telegram.send(&c, &ctx_test()).await.ok().as_deref(),
+            Some(SENT)
+        );
         let r = m.one();
-        assert_eq!((r.method.as_str(), r.path()), ("POST", "/bot123:abc/sendMessage"));
+        assert_eq!(
+            (r.method.as_str(), r.path()),
+            ("POST", "/bot123:abc/sendMessage")
+        );
         assert_eq!(
             r.json(),
             json!({"chat_id": "-100", "text": "Uptime Kuma Testing", "disable_notification": false,
@@ -163,12 +181,17 @@ mod tests {
     #[tokio::test]
     async fn custom_server_thread_and_html_template() {
         let m = mock(200, r#"{"ok":true}"#).await;
-        let c = cfg(json!({"telegramBotToken": "t", "telegramChatID": 5, "telegramServerUrl": m.url,
+        let c = cfg(
+            json!({"telegramBotToken": "t", "telegramChatID": 5, "telegramServerUrl": m.url,
             "telegramMessageThreadID": "9", "telegramSendSilently": true, "telegramUseTemplate": true,
-            "telegramTemplateParseMode": "HTML", "telegramTemplate": "<b>{{ name }}</b> {{ msg }}"}));
+            "telegramTemplateParseMode": "HTML", "telegramTemplate": "<b>{{ name }}</b> {{ msg }}"}),
+        );
         Telegram.send(&c, &ctx_down()).await.ok();
         let j = m.one().json();
-        assert_eq!(j["text"], "<b>My Site</b> [My Site] [🔴 Down] connection refused");
+        assert_eq!(
+            j["text"],
+            "<b>My Site</b> [My Site] [🔴 Down] connection refused"
+        );
         assert_eq!(j["parse_mode"], "HTML");
         assert_eq!(j["message_thread_id"], "9");
         assert_eq!(j["disable_notification"], true);
@@ -178,30 +201,68 @@ mod tests {
     #[tokio::test]
     async fn markdown_v2_escapes_values() {
         let m = mock(200, r#"{"ok":true}"#).await;
-        let c = cfg(json!({"telegramBotToken": "t", "telegramChatID": "1", "telegramServerUrl": m.url,
+        let c = cfg(
+            json!({"telegramBotToken": "t", "telegramChatID": "1", "telegramServerUrl": m.url,
             "telegramUseTemplate": true, "telegramTemplateParseMode": "MarkdownV2",
-            "telegramTemplate": "*{{ monitorJSON.name }}* {{ hostnameOrURL }} {{ heartbeatJSON.msg }}"}));
+            "telegramTemplate": "*{{ monitorJSON.name }}* {{ hostnameOrURL }} {{ heartbeatJSON.msg }}"}),
+        );
         let mut ctx = ctx_up();
         if let Some(mon) = ctx.monitor.as_mut() {
             mon.name = "my-site.v2".into();
         }
         Telegram.send(&c, &ctx).await.ok();
-        assert_eq!(m.one().json()["text"], "*my\\-site\\.v2* https://example\\.com 200 \\- OK");
+        assert_eq!(
+            m.one().json()["text"],
+            "*my\\-site\\.v2* https://example\\.com 200 \\- OK"
+        );
         // test send: escaped placeholders, plain mode sends no parse_mode
-        let c2 = cfg(json!({"telegramBotToken": "t", "telegramChatID": "1", "telegramServerUrl": m.url,
-            "telegramUseTemplate": true, "telegramTemplateParseMode": "MarkdownV2", "telegramTemplate": "{{ name }} {{ hostnameOrURL }}"}));
+        let c2 = cfg(
+            json!({"telegramBotToken": "t", "telegramChatID": "1", "telegramServerUrl": m.url,
+            "telegramUseTemplate": true, "telegramTemplateParseMode": "MarkdownV2", "telegramTemplate": "{{ name }} {{ hostnameOrURL }}"}),
+        );
         Telegram.send(&c2, &ctx_test()).await.ok();
-        assert_eq!(m.reqs()[1].json()["text"], "Monitor Name not available testing\\.hostname");
+        assert_eq!(
+            m.reqs()[1].json()["text"],
+            "Monitor Name not available testing\\.hostname"
+        );
     }
 
     #[tokio::test]
     async fn plain_template_has_no_parse_mode() {
         let m = mock(200, r#"{"ok":true}"#).await;
-        let c = cfg(json!({"telegramBotToken": "t", "telegramChatID": "1", "telegramServerUrl": m.url,
-            "telegramUseTemplate": true, "telegramTemplateParseMode": "plain", "telegramTemplate": "x"}));
+        let c = cfg(
+            json!({"telegramBotToken": "t", "telegramChatID": "1", "telegramServerUrl": m.url,
+            "telegramUseTemplate": true, "telegramTemplateParseMode": "plain", "telegramTemplate": "x"}),
+        );
         Telegram.send(&c, &ctx_test()).await.ok();
         let j = m.one().json();
         assert_eq!(j["text"], "x");
         assert!(j.get("parse_mode").is_none());
+    }
+}
+
+#[cfg(test)]
+mod markdown_time_tests {
+    use super::*;
+    use crate::testutil::*;
+
+    #[test]
+    fn derived_times_are_escaped_too() {
+        let ctx = NotifyContext {
+            timezone: "Europe/Vienna".into(),
+            ..ctx_down()
+        };
+        let out = render_markdown_v2(
+            "{{ heartbeatJSON.localDateTime }} ({{ heartbeatJSON.timezone }})",
+            &ctx,
+        );
+        assert_eq!(
+            out.ok().as_deref(),
+            Some(r"2026\-01\-02 04:04:05 (Europe/Vienna)")
+        );
+        assert_eq!(
+            crate::util::local_time(&ctx),
+            Some(("Europe/Vienna".into(), "2026-01-02 04:04:05".into()))
+        );
     }
 }

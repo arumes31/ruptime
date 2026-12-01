@@ -13,7 +13,9 @@ const DEFAULT_DB: &str = "postgres://postgres:kuma@localhost:55432/agent_public"
 
 async fn state() -> AppState {
     let url = std::env::var("DATABASE_URL").unwrap_or_else(|_| DEFAULT_DB.into());
-    let db = kuma_state::connect(&url).await.expect("connect + migrate");
+    let db = kuma_state::connect(&url)
+        .await
+        .unwrap_or_else(|e| panic!("connect + migrate: {e:?}"));
     let (events, _) = tokio::sync::broadcast::channel(16);
     let (engine, _) = tokio::sync::mpsc::unbounded_channel();
     AppState {
@@ -36,11 +38,15 @@ async fn state() -> AppState {
 
 /// Unique suffix so parallel tests sharing one database never collide.
 fn unique(prefix: &str) -> String {
+    // Process id + start time tell runs apart (rows stay in the database); the counter tells calls apart.
+    static RUN: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let start = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_micros());
+        format!("{}-{start}", std::process::id())
+    });
     static N: AtomicU32 = AtomicU32::new(0);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    format!("{prefix}-{nanos}-{}", N.fetch_add(1, Ordering::Relaxed))
+    format!("{prefix}-{}-{}", *RUN, N.fetch_add(1, Ordering::Relaxed))
 }
 
 struct Res {
@@ -92,7 +98,7 @@ async fn monitor(db: &sqlx::PgPool, kind: &str, active: bool, token: Option<&str
         .bind(token)
         .fetch_one(db)
         .await
-        .expect("insert monitor")
+        .unwrap_or_else(|e| panic!("insert monitor: {e:?}"))
 }
 
 async fn beat(db: &sqlx::PgPool, monitor_id: i64, status: i16, ping: Option<f64>) {
@@ -102,7 +108,7 @@ async fn beat(db: &sqlx::PgPool, monitor_id: i64, status: i16, ping: Option<f64>
         .bind(ping)
         .execute(db)
         .await
-        .expect("insert beat");
+        .unwrap_or_else(|e| panic!("insert beat: {e:?}"));
 }
 
 /// Page with one public group (monitor with send_url + custom_url) and one private group.
@@ -113,7 +119,7 @@ async fn page(db: &sqlx::PgPool, published: bool, monitor_id: i64, private_monit
         .bind(published)
         .fetch_one(db)
         .await
-        .expect("page");
+        .unwrap_or_else(|e| panic!("page: {e:?}"));
     for (public, mid) in [(true, monitor_id), (false, private_monitor)] {
         let group: i64 = sqlx::query_scalar(
             "INSERT INTO status_page_groups (status_page_id, name, public) VALUES ($1, 'G', $2) RETURNING id",
@@ -122,13 +128,13 @@ async fn page(db: &sqlx::PgPool, published: bool, monitor_id: i64, private_monit
         .bind(public)
         .fetch_one(db)
         .await
-        .expect("group");
+        .unwrap_or_else(|e| panic!("group: {e:?}"));
         sqlx::query("INSERT INTO status_page_group_monitors (group_id, monitor_id, send_url, custom_url) VALUES ($1, $2, TRUE, 'https://custom')")
             .bind(group)
             .bind(mid)
             .execute(db)
             .await
-            .expect("group monitor");
+            .unwrap_or_else(|e| panic!("group monitor: {e:?}"));
     }
     sqlx::query(
         "INSERT INTO incidents (status_page_id, title, content) VALUES ($1, 'Outage', 'details')",
@@ -136,7 +142,7 @@ async fn page(db: &sqlx::PgPool, published: bool, monitor_id: i64, private_monit
     .bind(page_id)
     .execute(db)
     .await
-    .expect("incident");
+    .unwrap_or_else(|e| panic!("incident: {e:?}"));
     slug
 }
 
@@ -145,7 +151,7 @@ async fn latest(db: &sqlx::PgPool, monitor_id: i64) -> (i16, String, Option<f64>
         .bind(monitor_id)
         .fetch_one(db)
         .await
-        .expect("latest beat")
+        .unwrap_or_else(|e| panic!("latest beat: {e:?}"))
 }
 
 #[tokio::test]
@@ -341,20 +347,20 @@ async fn metrics_gate_auth_and_format() {
         sqlx::query_scalar("INSERT INTO tags (name, color) VALUES ('env', '#fff') RETURNING id")
             .fetch_one(&s.db)
             .await
-            .expect("tag");
+            .unwrap_or_else(|e| panic!("tag: {e:?}"));
     sqlx::query("INSERT INTO monitor_tags (monitor_id, tag_id, value) VALUES ($1, $2, 'prod')")
         .bind(id)
         .bind(tag)
         .execute(&s.db)
         .await
-        .expect("monitor tag");
+        .unwrap_or_else(|e| panic!("monitor tag: {e:?}"));
     beat(&s.db, id, 1, None).await;
     let set = |k: &'static str, v: bool| {
         let db = s.db.clone();
         async move {
             kuma_state::set_setting(&db, k, &Value::Bool(v))
                 .await
-                .expect("setting")
+                .unwrap_or_else(|e| panic!("setting: {e:?}"))
         }
     };
 
@@ -386,7 +392,7 @@ async fn metrics_gate_auth_and_format() {
             .bind(id)
             .fetch_one(&s.db)
             .await
-            .expect("name")
+            .unwrap_or_else(|e| panic!("name: {e:?}"))
     );
     assert!(
         r.body.contains(&format!("monitor_status{{{labels}}} 1\n")),

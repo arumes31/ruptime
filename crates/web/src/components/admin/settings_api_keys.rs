@@ -1,14 +1,14 @@
 //! Settings > API Keys (upstream components/settings/APIKeys.vue + APIKeyDialog.vue). OWNER: web-admin agent.
-use super::common::{settings_ctx, DATETIME_LOCAL};
-use crate::components::confirm::{confirm};
-use crate::components::format::{fmt_datetime};
-use crate::components::toast::{toast_error, toast_result};
-use crate::components::modal::{Modal};
+use super::common::{DATETIME_LOCAL, settings_ctx};
 use crate::api;
+use crate::components::confirm::confirm;
+use crate::components::format::fmt_datetime;
+use crate::components::icons::Icon;
+use crate::components::modal::Modal;
+use crate::components::toast::{toast_error, toast_result};
+use crate::i18n::t;
 use chrono::{NaiveDateTime, Utc};
 use kuma_core::ApiKey;
-use crate::i18n::t;
-use crate::components::icons::Icon;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
@@ -26,12 +26,14 @@ fn key_status(k: &ApiKey) -> (&'static str, &'static str) {
 pub fn ApiKeysSettings() -> impl IntoView {
     let ctx = settings_ctx();
     let keys = RwSignal::new(Vec::<ApiKey>::new());
-    let load = move || spawn_local(async move {
-        match api::get::<Vec<ApiKey>>("/api/api-keys").await {
-            Ok(k) => keys.set(k),
-            Err(e) => toast_error(e),
-        }
-    });
+    let load = move || {
+        spawn_local(async move {
+            match api::get::<Vec<ApiKey>>("/api/api-keys").await {
+                Ok(k) => keys.set(k),
+                Err(e) => toast_error(e),
+            }
+        })
+    };
     load();
     let open = RwSignal::new(false);
     let name = RwSignal::new(String::new());
@@ -40,7 +42,11 @@ pub fn ApiKeysSettings() -> impl IntoView {
     let created = RwSignal::new(None::<String>);
     let show = move |_| {
         name.set(String::new());
-        expires.set((chrono::Local::now() + chrono::Duration::days(7)).format(DATETIME_LOCAL).to_string());
+        expires.set(
+            (chrono::Local::now() + chrono::Duration::days(7))
+                .format(DATETIME_LOCAL)
+                .to_string(),
+        );
         never.set(false);
         created.set(None);
         open.set(true);
@@ -52,14 +58,22 @@ pub fn ApiKeysSettings() -> impl IntoView {
         } else {
             // datetime-local is the browser's wall time.
             match NaiveDateTime::parse_from_str(&expires.get_untracked(), DATETIME_LOCAL) {
-                Ok(w) => w.and_local_timezone(chrono::Local).earliest().map(|d| d.with_timezone(&Utc)),
+                Ok(w) => w
+                    .and_local_timezone(chrono::Local)
+                    .earliest()
+                    .map(|d| d.with_timezone(&Utc)),
                 Err(_) => {
                     toast_error("Invalid expiry date");
                     return;
                 }
             }
         };
-        let body = ApiKey { name: name.get_untracked(), expires: exp, active: true, ..Default::default() };
+        let body = ApiKey {
+            name: name.get_untracked(),
+            expires: exp,
+            active: true,
+            ..Default::default()
+        };
         spawn_local(async move {
             match api::post::<_, ApiKey>("/api/api-keys", &body).await {
                 Ok(k) => {

@@ -60,14 +60,6 @@ pub fn stats(monitors: &BTreeMap<i64, Monitor>, last: impl Fn(i64) -> Option<Sta
     s
 }
 
-/// Merge fetched and live important beats, newest first, without duplicates.
-fn merge(mut fetched: Vec<Heartbeat>, live: &[Heartbeat]) -> Vec<Heartbeat> {
-    fetched.extend(live.iter().cloned());
-    fetched.sort_by(|a, b| b.time.cmp(&a.time).then(b.id.cmp(&a.id)));
-    fetched.dedup_by(|a, b| a.id == b.id && a.monitor_id == b.monitor_id);
-    fetched
-}
-
 #[component]
 pub fn Dashboard() -> impl IntoView {
     view! { <DashboardShell><DashboardHome/></DashboardShell> }
@@ -77,31 +69,38 @@ pub fn Dashboard() -> impl IntoView {
 fn DashboardHome() -> impl IntoView {
     let s = state::app();
     let page = RwSignal::new(1usize);
-    let fetched = RwSignal::new(Vec::<Heartbeat>::new());
     let reload = RwSignal::new(0u32);
-    // shortcut: no global important-events route in API.md, so we fetch page 1 per monitor and merge;
-    // older events beyond each monitor's first 100 are not shown. Upgrade when a paginated global route exists.
-    Effect::new(move |_| {
+    // Refetches on page change, after clearing, and when a new important beat arrives.
+    // Stale responses are dropped by LocalResource (only the latest run is applied).
+    let events = LocalResource::new(move || {
+        let p = page.get();
         reload.track();
-        if !s.loaded.get() {
-            return;
+        s.important_live.with(Vec::len);
+        async move {
+            api::get::<Page<Heartbeat>>(&format!(
+                "/api/important-heartbeats?page={p}&per_page={PER_PAGE}"
+            ))
+            .await
         }
-        let ids: Vec<i64> = s.monitors.with_untracked(|m| m.keys().copied().collect());
-        leptos::task::spawn_local(async move {
-            let reqs = ids.into_iter().map(|id| async move {
-                api::get::<Page<Heartbeat>>(&format!("/api/monitors/{id}/important-heartbeats?page=1&per_page=100")).await
-            });
-            let all: Vec<Heartbeat> =
-                futures::future::join_all(reqs).await.into_iter().filter_map(Result::ok).flat_map(|p| p.items).collect();
-            fetched.set(all);
-        });
     });
-    let events = Memo::new(move |_| s.important_live.with(|live| merge(fetched.get(), live)));
     let shown = Signal::derive(move || {
-        let p = page.get().max(1);
-        events.with(|e| e.iter().skip((p - 1) * PER_PAGE).take(PER_PAGE).cloned().collect::<Vec<_>>())
+        events
+            .get()
+            .and_then(Result::ok)
+            .map(|p| p.items)
+            .unwrap_or_default()
     });
-    let st = Memo::new(move |_| s.monitors.with(|m| stats(m, |id| s.last_beat(id).map(|b| b.status))));
+    let total = Signal::derive(move || {
+        events
+            .get()
+            .and_then(Result::ok)
+            .map(|p| p.total.max(0) as usize)
+            .unwrap_or(0)
+    });
+    let st = Memo::new(move |_| {
+        s.monitors
+            .with(|m| stats(m, |id| s.last_beat(id).map(|b| b.status)))
+    });
     let clearing = RwSignal::new(false);
     let clear_all = move |_| {
         leptos::task::spawn_local(async move {
@@ -149,7 +148,7 @@ fn DashboardHome() -> impl IntoView {
                     </button>
                 </div>
                 <EventsTable beats=shown show_name=true/>
-                <Pager page=page total=Signal::derive(move || events.with(Vec::len))/>
+                <Pager page=page total=total/>
             </div>
         </div>
     }
@@ -163,7 +162,14 @@ mod tests {
     fn stats_like_upstream() {
         let mut ms = BTreeMap::new();
         for (id, active) in [(1, true), (2, true), (3, false), (4, true)] {
-            ms.insert(id, Monitor { id, active, ..Default::default() });
+            ms.insert(
+                id,
+                Monitor {
+                    id,
+                    active,
+                    ..Default::default()
+                },
+            );
         }
         let s = stats(&ms, |id| match id {
             1 => Some(Status::Up),
@@ -171,18 +177,15 @@ mod tests {
             3 => Some(Status::Up),
             _ => None,
         });
-        assert_eq!(s, Stats { up: 1, down: 1, pause: 1, unknown: 1, ..Default::default() });
-    }
-
-    #[test]
-    fn merge_dedups_and_sorts() {
-        let hb = |id, secs| Heartbeat {
-            id,
-            monitor_id: 1,
-            time: chrono::DateTime::from_timestamp(secs, 0).unwrap_or_default(),
-            ..Default::default()
-        };
-        let m = merge(vec![hb(1, 10), hb(2, 20)], &[hb(2, 20), hb(3, 30)]);
-        assert_eq!(m.iter().map(|b| b.id).collect::<Vec<_>>(), vec![3, 2, 1]);
+        assert_eq!(
+            s,
+            Stats {
+                up: 1,
+                down: 1,
+                pause: 1,
+                unknown: 1,
+                ..Default::default()
+            }
+        );
     }
 }

@@ -12,11 +12,20 @@ use crate::util::{cfg_str, interval_deadline};
 pub struct Docker;
 
 /// HTTP/1.0 GET over an already connected stream; returns (status, body).
-async fn raw_get<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, path: &str) -> anyhow::Result<(u16, Vec<u8>)> {
-    s.write_all(format!("GET {path} HTTP/1.0\r\nHost: localhost\r\nAccept: */*\r\n\r\n").as_bytes()).await?;
+async fn raw_get<S: AsyncRead + AsyncWrite + Unpin>(
+    mut s: S,
+    path: &str,
+) -> anyhow::Result<(u16, Vec<u8>)> {
+    s.write_all(
+        format!("GET {path} HTTP/1.0\r\nHost: localhost\r\nAccept: */*\r\n\r\n").as_bytes(),
+    )
+    .await?;
     let mut buf = Vec::new();
     s.read_to_end(&mut buf).await?;
-    let split = buf.windows(4).position(|w| w == b"\r\n\r\n").ok_or_else(|| anyhow::anyhow!("Invalid HTTP response"))?;
+    let split = buf
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| anyhow::anyhow!("Invalid HTTP response"))?;
     let head = String::from_utf8_lossy(&buf[..split]);
     let status = head
         .split_whitespace()
@@ -35,9 +44,16 @@ async fn socket_get(path: &str, req: &str) -> anyhow::Result<(u16, Vec<u8>)> {
 #[cfg(windows)]
 async fn socket_get(path: &str, req: &str) -> anyhow::Result<(u16, Vec<u8>)> {
     // Accept both `\\.\pipe\docker_engine` and Docker's `npipe:////./pipe/docker_engine` spelling.
-    let pipe = path.strip_prefix("npipe://").unwrap_or(path).replace('/', "\\");
+    let pipe = path
+        .strip_prefix("npipe://")
+        .unwrap_or(path)
+        .replace('/', "\\");
     let pipe = format!("\\\\{}", pipe.trim_start_matches('\\'));
-    raw_get(tokio::net::windows::named_pipe::ClientOptions::new().open(pipe)?, req).await
+    raw_get(
+        tokio::net::windows::named_pipe::ClientOptions::new().open(pipe)?,
+        req,
+    )
+    .await
 }
 
 /// Upstream `DockerHost.patchDockerURL`.
@@ -46,14 +62,25 @@ fn patch_docker_url(url: &str) -> String {
 }
 
 /// GET a Docker Engine API path on the configured host; non-2xx is an error like axios'.
-async fn docker_get(host: &DockerHost, path: &str, timeout: Duration, ignore_tls: bool) -> anyhow::Result<Value> {
+async fn docker_get(
+    host: &DockerHost,
+    path: &str,
+    timeout: Duration,
+    ignore_tls: bool,
+) -> anyhow::Result<Value> {
     let fut = async {
         match host.docker_type.as_str() {
             "socket" => socket_get(&host.docker_daemon, path).await,
             "tcp" => {
                 let base = patch_docker_url(&host.docker_daemon);
-                let client = reqwest::Client::builder().danger_accept_invalid_certs(ignore_tls).build()?;
-                let res = client.get(format!("{}{path}", base.trim_end_matches('/'))).header("Accept", "*/*").send().await?;
+                let client = reqwest::Client::builder()
+                    .danger_accept_invalid_certs(ignore_tls)
+                    .build()?;
+                let res = client
+                    .get(format!("{}{path}", base.trim_end_matches('/')))
+                    .header("Accept", "*/*")
+                    .send()
+                    .await?;
                 Ok((res.status().as_u16(), res.bytes().await?.to_vec()))
             }
             other => anyhow::bail!("Unknown docker host type: {other}"),
@@ -70,7 +97,13 @@ async fn docker_get(host: &DockerHost, path: &str, timeout: Duration, ignore_tls
 
 /// Upstream `DockerHost.testDockerHost`: number of containers on the host.
 pub async fn test_docker_host(host: &DockerHost) -> anyhow::Result<usize> {
-    let data = docker_get(host, "/containers/json?all=true", Duration::from_secs(5), false).await?;
+    let data = docker_get(
+        host,
+        "/containers/json?all=true",
+        Duration::from_secs(5),
+        false,
+    )
+    .await?;
     containers_count(&data)
 }
 
@@ -83,18 +116,30 @@ fn containers_count(data: &Value) -> anyhow::Result<usize> {
 
 /// Map `GET /containers/{id}/json` to a check result (upstream docker branch).
 fn evaluate(data: &Value) -> anyhow::Result<CheckResult> {
-    let state = data.get("State").filter(|s| s.is_object()).ok_or_else(|| anyhow::anyhow!("Container state is not available"))?;
+    let state = data
+        .get("State")
+        .filter(|s| s.is_object())
+        .ok_or_else(|| anyhow::anyhow!("Container state is not available"))?;
     let flag = |k: &str| state.get(k).and_then(Value::as_bool).unwrap_or(false);
-    let status = state.get("Status").map(crate::util::js_string).unwrap_or_else(|| "undefined".into());
+    let status = state
+        .get("Status")
+        .map(crate::util::js_string)
+        .unwrap_or_else(|| "undefined".into());
     if !flag("Running") {
         anyhow::bail!("Container State is {status}");
     }
     if flag("Paused") {
         anyhow::bail!("Container is in a paused state");
     }
-    let pending = |msg: String| CheckResult { status: Status::Pending, msg, ..Default::default() };
+    let pending = |msg: String| CheckResult {
+        status: Status::Pending,
+        msg,
+        ..Default::default()
+    };
     if flag("Restarting") {
-        return Ok(pending("Container is reporting it is currently restarting".into()));
+        return Ok(pending(
+            "Container is reporting it is currently restarting".into(),
+        ));
     }
     match state.pointer("/Health/Status").and_then(Value::as_str) {
         Some("none") | None => Ok(CheckResult::up(
@@ -104,7 +149,9 @@ fn evaluate(data: &Value) -> anyhow::Result<CheckResult> {
             None,
         )),
         Some("healthy") => Ok(CheckResult::up("healthy", None)),
-        Some("unhealthy") => anyhow::bail!("Container State is unhealthy according to its healthcheck"),
+        Some("unhealthy") => {
+            anyhow::bail!("Container State is unhealthy according to its healthcheck")
+        }
         Some(other) => Ok(pending(other.into())),
     }
 }
@@ -117,15 +164,30 @@ impl MonitorType for Docker {
     fn name(&self) -> &'static str {
         "Docker Container"
     }
+    fn common(&self) -> &'static [&'static str] {
+        &["docker_host"]
+    }
     fn fields(&self) -> Vec<Field> {
         vec![Field::text("docker_container", "Container Name / ID").required()]
     }
     async fn check(&self, ctx: &CheckContext) -> anyhow::Result<CheckResult> {
-        let host = ctx.docker_host.as_ref().ok_or_else(|| anyhow::anyhow!("Failed to load docker host config"))?;
+        let host = ctx
+            .docker_host
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Failed to load docker host config"))?;
         let container = cfg_str(&ctx.monitor, "docker_container");
         let start = std::time::Instant::now();
-        let path = format!("/containers/{}/json", url::form_urlencoded::byte_serialize(container.as_bytes()).collect::<String>());
-        let data = docker_get(host, &path, interval_deadline(&ctx.monitor), ctx.monitor.ignore_tls).await?;
+        let path = format!(
+            "/containers/{}/json",
+            url::form_urlencoded::byte_serialize(container.as_bytes()).collect::<String>()
+        );
+        let data = docker_get(
+            host,
+            &path,
+            interval_deadline(&ctx.monitor),
+            ctx.monitor.ignore_tls,
+        )
+        .await?;
         let mut r = evaluate(&data)?;
         r.ping = Some(crate::util::elapsed_ms(start));
         Ok(r)
@@ -141,17 +203,28 @@ mod tests {
     fn container_states() {
         let r = evaluate(&json!({"State": {"Running": true, "Status": "running"}})).unwrap();
         assert_eq!(r.status, Status::Up);
-        assert!(r.msg.starts_with("Container has not reported health and is currently running."));
-        let r = evaluate(&json!({"State": {"Running": true, "Health": {"Status": "healthy"}}})).unwrap();
+        assert!(
+            r.msg
+                .starts_with("Container has not reported health and is currently running.")
+        );
+        let r = evaluate(&json!({"State": {"Running": true, "Health": {"Status": "healthy"}}}))
+            .unwrap();
         assert_eq!((r.status, r.msg.as_str()), (Status::Up, "healthy"));
-        let r = evaluate(&json!({"State": {"Running": true, "Health": {"Status": "starting"}}})).unwrap();
+        let r = evaluate(&json!({"State": {"Running": true, "Health": {"Status": "starting"}}}))
+            .unwrap();
         assert_eq!((r.status, r.msg.as_str()), (Status::Pending, "starting"));
         let r = evaluate(&json!({"State": {"Running": true, "Restarting": true}})).unwrap();
         assert_eq!(r.status, Status::Pending);
         let e = |v| evaluate(&v).unwrap_err().to_string();
         assert_eq!(e(json!({})), "Container state is not available");
-        assert_eq!(e(json!({"State": {"Running": false, "Status": "exited"}})), "Container State is exited");
-        assert_eq!(e(json!({"State": {"Running": true, "Paused": true}})), "Container is in a paused state");
+        assert_eq!(
+            e(json!({"State": {"Running": false, "Status": "exited"}})),
+            "Container State is exited"
+        );
+        assert_eq!(
+            e(json!({"State": {"Running": true, "Paused": true}})),
+            "Container is in a paused state"
+        );
         assert_eq!(
             e(json!({"State": {"Running": true, "Health": {"Status": "unhealthy"}}})),
             "Container State is unhealthy according to its healthcheck"
@@ -160,10 +233,18 @@ mod tests {
 
     #[test]
     fn test_docker_host_responses() {
-        assert_eq!(containers_count(&json!([{"ImageID": "a"}, {"ImageID": "b"}])).unwrap(), 2);
+        assert_eq!(
+            containers_count(&json!([{"ImageID": "a"}, {"ImageID": "b"}])).unwrap(),
+            2
+        );
         assert_eq!(containers_count(&json!([])).unwrap(), 0);
         assert!(containers_count(&json!({"message": "x"})).is_err());
-        assert!(containers_count(&json!([{"Id": "a"}])).unwrap_err().to_string().contains("is it Docker really a daemon"));
+        assert!(
+            containers_count(&json!([{"Id": "a"}]))
+                .unwrap_err()
+                .to_string()
+                .contains("is it Docker really a daemon")
+        );
         assert_eq!(patch_docker_url("tcp://host:2375"), "http://host:2375");
     }
 
@@ -173,7 +254,9 @@ mod tests {
         let srv = tokio::spawn(async move {
             let mut buf = [0u8; 256];
             let _ = a.read(&mut buf).await;
-            a.write_all(b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n[]").await.unwrap();
+            a.write_all(b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n[]")
+                .await
+                .unwrap();
         });
         let (status, body) = raw_get(b, "/containers/json").await.unwrap();
         srv.await.unwrap();

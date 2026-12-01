@@ -21,7 +21,11 @@ impl Notifier for Pushplus {
         vec![Field::password("pushPlusSendKey", "SendKey").required()]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
-        let name = ctx.monitor.as_ref().map(|m| m.name.as_str()).unwrap_or("undefined");
+        let name = ctx
+            .monitor
+            .as_ref()
+            .map(|m| m.name.as_str())
+            .unwrap_or("undefined");
         let title = match status(ctx) {
             Some(Status::Up) => format!("UptimeKuma Monitor Up {name}"),
             Some(Status::Down) => format!("UptimeKuma Monitor Down {name}"),
@@ -32,7 +36,12 @@ impl Notifier for Pushplus {
         data.insert("title".into(), json!(title));
         data.insert("content".into(), json!(ctx.msg));
         data.insert("template".into(), json!("html"));
-        post_json(&ctx.http, &api("https://www.pushplus.plus/send"), &Value::Object(data)).await?;
+        post_json(
+            &ctx.http,
+            &api("https://www.pushplus.plus/send"),
+            &Value::Object(data),
+        )
+        .await?;
         Ok(SENT.into())
     }
 }
@@ -46,7 +55,10 @@ mod tests {
     async fn test_and_down() {
         let m = mock(200, r#"{"code":200}"#).await;
         let c = cfg(json!({"pushPlusSendKey": "k"}));
-        assert_eq!(Pushplus.send(&c, &ctx_test()).await.ok().as_deref(), Some(SENT));
+        assert_eq!(
+            Pushplus.send(&c, &ctx_test()).await.ok().as_deref(),
+            Some(SENT)
+        );
         Pushplus.send(&c, &ctx_down()).await.ok();
         let r = m.reqs();
         assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/send"));

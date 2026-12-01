@@ -63,7 +63,12 @@ pub fn command_args(p: Platform, target: &str, v6: bool, o: &PingOptions) -> Vec
                 };
                 a.extend(["-W".into(), w.to_string()]);
             }
-            let deadline_flag = if p == Platform::Mac { "-t" } else { "-w" };
+            // macOS ping6 takes its deadline as -X (-t there lists node types)
+            let deadline_flag = match (p, v6) {
+                (Platform::Mac, true) => "-X",
+                (Platform::Mac, false) => "-t",
+                _ => "-w",
+            };
             a.extend([
                 deadline_flag.into(),
                 o.deadline.to_string(),
@@ -201,13 +206,26 @@ fn normalize_host(host: &str) -> String {
         .unwrap_or_else(|| host.to_string())
 }
 
+/// The ping executable, as upstream's builder factory picks it.
+fn executable(p: Platform, v6: bool) -> String {
+    match p {
+        Platform::Mac if v6 => "/sbin/ping6".into(),
+        Platform::Mac => "/sbin/ping".into(),
+        Platform::Windows => std::env::var("SystemRoot")
+            .map(|root| format!(r"{root}\system32\ping.exe"))
+            .unwrap_or_else(|_| "ping".into()),
+        // iputils/busybox ping handles IPv6 itself
+        Platform::Linux => "ping".into(),
+    }
+}
+
 /// Ping and return the first reply time in ms.
 pub async fn ping(host: &str, o: &PingOptions) -> anyhow::Result<f64> {
     let target = normalize_host(host);
     let target = common::safe_cli_host(&target)?;
     let platform = Platform::current();
     let v6 = target.parse::<std::net::Ipv6Addr>().is_ok();
-    let mut cmd = tokio::process::Command::new("ping");
+    let mut cmd = tokio::process::Command::new(executable(platform, v6));
     cmd.args(command_args(platform, target, v6, o))
         .env("LANG", "C")
         .stdin(Stdio::null())
@@ -409,7 +427,9 @@ Ping statistics for ::1:";
         // GNU inetutils ping6 rejects -W
         assert!(!command_args(Platform::Linux, "::1", true, &o).contains(&"-W".to_string()));
         let mac = command_args(Platform::Mac, "::1", true, &o);
-        assert_eq!(mac[mac.iter().position(|a| a == "-t").unwrap() + 1], "10");
+        assert_eq!(mac[mac.iter().position(|a| a == "-X").unwrap() + 1], "10");
+        let mac4 = command_args(Platform::Mac, "1.1.1.1", false, &o);
+        assert_eq!(mac4[mac4.iter().position(|a| a == "-t").unwrap() + 1], "10");
         let win = command_args(Platform::Windows, "host", false, &o);
         assert_eq!(win, ["-w", "2000", "-n", "1", "-l", "56", "host"]);
     }

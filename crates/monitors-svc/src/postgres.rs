@@ -15,7 +15,9 @@ pub struct Postgres;
 /// node-postgres refuses an explicitly empty password (`user:@host`).
 fn has_empty_password(conn: &str) -> bool {
     url::Url::parse(conn).is_ok_and(|u| {
-        !u.username().is_empty() && u.password().is_none() && conn.contains(&format!("{}:@", u.username()))
+        !u.username().is_empty()
+            && u.password().is_none()
+            && conn.contains(&format!("{}:@", u.username()))
     })
 }
 
@@ -45,7 +47,9 @@ impl MonitorType for Postgres {
         }
         let opts = PgConnectOptions::from_str(&conn)?;
         let mut c = PgConnection::connect_with(&opts).await?;
-        let res = sqlx::raw_sql(sqlx::AssertSqlSafe(query.to_string())).execute(&mut c).await;
+        let res = sqlx::raw_sql(sqlx::AssertSqlSafe(query.to_string()))
+            .execute(&mut c)
+            .await;
         // Closing errors are irrelevant once the query has run.
         let _ = c.close().await;
         res?;

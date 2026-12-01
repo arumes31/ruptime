@@ -22,7 +22,10 @@ pub(crate) fn additional_headers(raw: &str, what: &str) -> anyhow::Result<Header
             Value::String(s) => s,
             v => v.to_string(),
         };
-        out.insert(HeaderName::from_bytes(k.as_bytes())?, HeaderValue::from_str(&v)?);
+        out.insert(
+            HeaderName::from_bytes(k.as_bytes())?,
+            HeaderValue::from_str(&v)?,
+        );
     }
     Ok(out)
 }
@@ -59,7 +62,9 @@ impl Notifier for Webhook {
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
         let url = cfg_str(config, "webhookURL");
-        let method = cfg_opt(config, "httpMethod").map(|m| m.to_lowercase()).unwrap_or_else(|| "post".into());
+        let method = cfg_opt(config, "httpMethod")
+            .map(|m| m.to_lowercase())
+            .unwrap_or_else(|| "post".into());
         let (monitor, heartbeat) = (ctx_monitor_json(ctx), ctx_heartbeat_json(ctx));
         let data = json!({"heartbeat": heartbeat, "monitor": monitor, "msg": ctx.msg});
         let headers = match cfg_opt(config, "webhookAdditionalHeaders") {
@@ -83,7 +88,10 @@ impl Notifier for Webhook {
                     .post(&url)
                     .multipart(reqwest::multipart::Form::new().text("data", data.to_string())),
                 "custom" => {
-                    let r = ctx.http.post(&url).body(render_template(&cfg_str(config, "webhookCustomBody"), ctx)?);
+                    let r = ctx
+                        .http
+                        .post(&url)
+                        .body(render_template(&cfg_str(config, "webhookCustomBody"), ctx)?);
                     // axios' default content type for string bodies
                     r.header("content-type", "application/x-www-form-urlencoded")
                 }
@@ -103,9 +111,14 @@ mod tests {
     #[tokio::test]
     async fn json_down() {
         let m = mock(200, "OK").await;
-        let c = cfg(json!({"webhookURL": format!("{}/hook", m.url), "webhookContentType": "json",
-            "webhookAdditionalHeaders": "{\"Authorization\": \"Bearer x\"}"}));
-        assert_eq!(Webhook.send(&c, &ctx_down()).await.ok().as_deref(), Some(SENT));
+        let c = cfg(
+            json!({"webhookURL": format!("{}/hook", m.url), "webhookContentType": "json",
+            "webhookAdditionalHeaders": "{\"Authorization\": \"Bearer x\"}"}),
+        );
+        assert_eq!(
+            Webhook.send(&c, &ctx_down()).await.ok().as_deref(),
+            Some(SENT)
+        );
         let r = m.one();
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/hook"));
         assert_eq!(r.header("authorization"), "Bearer x");
@@ -120,7 +133,10 @@ mod tests {
         let m = mock(200, "OK").await;
         let c = cfg(json!({"webhookURL": format!("{}/hook", m.url)}));
         Webhook.send(&c, &ctx_test()).await.ok();
-        assert_eq!(m.one().json(), json!({"heartbeat": null, "monitor": null, "msg": "Uptime Kuma Testing"}));
+        assert_eq!(
+            m.one().json(),
+            json!({"heartbeat": null, "monitor": null, "msg": "Uptime Kuma Testing"})
+        );
     }
 
     #[tokio::test]
@@ -139,10 +155,15 @@ mod tests {
     #[tokio::test]
     async fn form_data() {
         let m = mock(200, "OK").await;
-        let c = cfg(json!({"webhookURL": format!("{}/hook", m.url), "webhookContentType": "form-data"}));
+        let c = cfg(
+            json!({"webhookURL": format!("{}/hook", m.url), "webhookContentType": "form-data"}),
+        );
         Webhook.send(&c, &ctx_test()).await.ok();
         let r = m.one();
-        assert!(r.header("content-type").starts_with("multipart/form-data; boundary="));
+        assert!(
+            r.header("content-type")
+                .starts_with("multipart/form-data; boundary=")
+        );
         assert!(r.text().contains("name=\"data\""));
         assert!(r.text().contains("\"msg\":\"Uptime Kuma Testing\""));
     }
@@ -150,13 +171,18 @@ mod tests {
     #[tokio::test]
     async fn custom_body() {
         let m = mock(200, "OK").await;
-        let c = cfg(json!({"webhookURL": format!("{}/hook", m.url), "webhookContentType": "custom",
+        let c = cfg(
+            json!({"webhookURL": format!("{}/hook", m.url), "webhookContentType": "custom",
             "webhookCustomBody": "{\"t\": \"{{ name }}\", \"b\": \"{{ msg }}\"}",
-            "webhookAdditionalHeaders": "{\"Content-Type\": \"application/json\"}"}));
+            "webhookAdditionalHeaders": "{\"Content-Type\": \"application/json\"}"}),
+        );
         Webhook.send(&c, &ctx_down()).await.ok();
         let r = m.one();
         assert_eq!(r.header("content-type"), "application/json");
-        assert_eq!(r.json(), json!({"t": "My Site", "b": "[My Site] [🔴 Down] connection refused"}));
+        assert_eq!(
+            r.json(),
+            json!({"t": "My Site", "b": "[My Site] [🔴 Down] connection refused"})
+        );
     }
 
     #[tokio::test]
@@ -172,8 +198,13 @@ mod tests {
 
     #[tokio::test]
     async fn bad_headers() {
-        let c = cfg(json!({"webhookURL": "http://127.0.0.1:1/", "webhookAdditionalHeaders": "nope"}));
-        let e = Webhook.send(&c, &ctx_test()).await.err().map(|e| e.to_string());
+        let c =
+            cfg(json!({"webhookURL": "http://127.0.0.1:1/", "webhookAdditionalHeaders": "nope"}));
+        let e = Webhook
+            .send(&c, &ctx_test())
+            .await
+            .err()
+            .map(|e| e.to_string());
         assert_eq!(e.as_deref(), Some("Additional Headers is not a valid JSON"));
     }
 }

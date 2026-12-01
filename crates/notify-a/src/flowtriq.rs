@@ -3,7 +3,7 @@ use kuma_plugin::async_trait::async_trait;
 use kuma_plugin::kuma_core::{Field, JsonMap, Status};
 use kuma_plugin::notify_util::{self as nu, cfg_opt, cfg_str};
 use kuma_plugin::{Notifier, NotifyContext};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub struct Flowtriq;
 
@@ -17,7 +17,9 @@ impl Notifier for Flowtriq {
     }
     fn fields(&self) -> Vec<Field> {
         vec![
-            Field::url("flowtriqWebhookUrl", "Webhook URL").required().placeholder("https://app.flowtriq.com/api/webhooks/..."),
+            Field::url("flowtriqWebhookUrl", "Webhook URL")
+                .required()
+                .placeholder("https://app.flowtriq.com/api/webhooks/..."),
             Field::password("flowtriqApiKey", "API Key").placeholder("Optional"),
         ]
     }
@@ -27,11 +29,17 @@ impl Notifier for Flowtriq {
             Some(Status::Up) => "up",
             _ => "info",
         };
-        let name = ctx.monitor.as_ref().map(|m| m.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| "Unknown".into());
-        let mut data = json!({"source": "uptime-kuma", "status": status, "monitor": name, "msg": ctx.msg});
+        let name = ctx
+            .monitor
+            .as_ref()
+            .map(|m| m.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "Unknown".into());
+        let mut data =
+            json!({"source": "uptime-kuma", "status": status, "monitor": name, "msg": ctx.msg});
         if let Value::Object(o) = &mut data {
             if let Some(h) = &ctx.heartbeat {
-                let hb = nu::heartbeat_json(h);
+                let hb = nu::heartbeat_json(h, ctx);
                 o.insert(
                     "heartbeat".into(),
                     json!({"status": hb["status"], "time": hb["time"], "ping": hb["ping"], "msg": hb["msg"], "timezone": hb["timezone"]}),
@@ -45,7 +53,10 @@ impl Notifier for Flowtriq {
                 );
             }
         }
-        let mut req = ctx.http.post(cfg_str(config, "flowtriqWebhookUrl")).json(&data);
+        let mut req = ctx
+            .http
+            .post(cfg_str(config, "flowtriqWebhookUrl"))
+            .json(&data);
         if let Some(key) = cfg_opt(config, "flowtriqApiKey") {
             req = req.header("X-API-Key", key);
         }
@@ -62,13 +73,24 @@ mod tests {
     #[tokio::test]
     async fn test_and_down() {
         let m = mock(200, "{}").await;
-        let c = cfg(json!({"flowtriqWebhookUrl": format!("{}/api/webhooks/1", m.url), "flowtriqApiKey": "k"}));
-        assert_eq!(Flowtriq.send(&c, &test_ctx()).await.ok().as_deref(), Some("Sent Successfully."));
+        let c = cfg(
+            json!({"flowtriqWebhookUrl": format!("{}/api/webhooks/1", m.url), "flowtriqApiKey": "k"}),
+        );
+        assert_eq!(
+            Flowtriq.send(&c, &test_ctx()).await.ok().as_deref(),
+            Some("Sent Successfully.")
+        );
         Flowtriq.send(&c, &down_ctx()).await.ok();
         let r = m.requests();
-        assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/api/webhooks/1"));
+        assert_eq!(
+            (r[0].method.as_str(), r[0].path()),
+            ("POST", "/api/webhooks/1")
+        );
         assert_eq!(r[0].header("x-api-key"), "k");
-        assert_eq!(r[0].json(), json!({"source": "uptime-kuma", "status": "info", "monitor": "Unknown", "msg": "Test message"}));
+        assert_eq!(
+            r[0].json(),
+            json!({"source": "uptime-kuma", "status": "info", "monitor": "Unknown", "msg": "Test message"})
+        );
         let b = r[1].json();
         assert_eq!(b["status"], "down");
         assert_eq!(b["monitor"], "My Site");

@@ -11,11 +11,15 @@ use crate::util::{cfg_str, truncate_output};
 pub struct SystemService;
 
 fn valid_linux_name(s: &str) -> bool {
-    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "._-@".contains(c))
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-@".contains(c))
 }
 
 fn valid_windows_name(s: &str) -> bool {
-    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
 struct Output {
@@ -25,16 +29,23 @@ struct Output {
 }
 
 async fn exec(cmd: &str, args: &[&str]) -> anyhow::Result<Output> {
-    let out = tokio::time::timeout(Duration::from_secs(5), Command::new(cmd).args(args).kill_on_drop(true).output())
-        .await
-        .map_err(|_| anyhow::anyhow!("Command timed out"))?;
+    let out = tokio::time::timeout(
+        Duration::from_secs(5),
+        Command::new(cmd).args(args).kill_on_drop(true).output(),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("Command timed out"))?;
     Ok(match out {
         Ok(o) => Output {
             ok: o.status.success(),
             stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
         },
-        Err(e) => Output { ok: false, stdout: String::new(), stderr: e.to_string() },
+        Err(e) => Output {
+            ok: false,
+            stdout: String::new(),
+            stderr: e.to_string(),
+        },
     })
 }
 
@@ -42,20 +53,37 @@ async fn check_linux(name: &str) -> anyhow::Result<String> {
     if !valid_linux_name(name) {
         anyhow::bail!("Invalid service name. Please use the internal Service Name (no spaces).");
     }
-    let out = exec("systemctl", &["is-active", name]).await?;
+    let out = exec("systemctl", &["is-active", "--", name]).await?;
     if !out.ok {
-        let text = truncate_output(if out.stderr.trim().is_empty() { &out.stdout } else { &out.stderr });
-        anyhow::bail!("{}", if text.is_empty() { format!("Service '{name}' is not running.") } else { text });
+        let text = truncate_output(if out.stderr.trim().is_empty() {
+            &out.stdout
+        } else {
+            &out.stderr
+        });
+        anyhow::bail!(
+            "{}",
+            if text.is_empty() {
+                format!("Service '{name}' is not running.")
+            } else {
+                text
+            }
+        );
     }
     Ok(format!("Service '{name}' is running."))
 }
 
 async fn check_windows(name: &str) -> anyhow::Result<String> {
     if !valid_windows_name(name) {
-        anyhow::bail!("Invalid service name. Only alphanumeric characters and '.', '_', '-' are allowed.");
+        anyhow::bail!(
+            "Invalid service name. Only alphanumeric characters and '.', '_', '-' are allowed."
+        );
     }
     let script = format!("(Get-Service -Name '{}').Status", name.replace('\'', "''"));
-    let out = exec("powershell", &["-NoProfile", "-NonInteractive", "-Command", &script]).await?;
+    let out = exec(
+        "powershell",
+        &["-NoProfile", "-NonInteractive", "-Command", &script],
+    )
+    .await?;
     if !out.ok || !out.stderr.trim().is_empty() {
         anyhow::bail!("Service '{name}' is not running/found.");
     }
@@ -106,7 +134,9 @@ impl MonitorType for SystemService {
         ]
     }
     async fn check(&self, ctx: &CheckContext) -> anyhow::Result<CheckResult> {
-        let name = cfg_str(&ctx.monitor, "systemServiceName").trim().to_string();
+        let name = cfg_str(&ctx.monitor, "systemServiceName")
+            .trim()
+            .to_string();
         let start = std::time::Instant::now();
         let msg = check_service(&name, std::env::consts::OS).await?;
         Ok(CheckResult::up(msg, Some(crate::util::elapsed_ms(start))))
@@ -127,19 +157,32 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_characters_fail_on_linux() {
-        let e = check_service("invalid&service;name", "linux").await.unwrap_err().to_string();
+        let e = check_service("invalid&service;name", "linux")
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(e.starts_with("Invalid service name"));
     }
 
     #[tokio::test]
     async fn unsupported_platform() {
-        let e = check_service("test-service", "macos").await.unwrap_err().to_string();
+        let e = check_service("test-service", "macos")
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("not supported on darwin"));
-        assert_eq!(check_service("", "linux").await.unwrap_err().to_string(), "Service Name is required.");
+        assert_eq!(
+            check_service("", "linux").await.unwrap_err().to_string(),
+            "Service Name is required."
+        );
     }
 
     #[tokio::test]
     async fn missing_service_is_down() {
-        assert!(check_service("non-existent-service-12345", std::env::consts::OS).await.is_err());
+        assert!(
+            check_service("non-existent-service-12345", std::env::consts::OS)
+                .await
+                .is_err()
+        );
     }
 }

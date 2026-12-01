@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use futures::channel::oneshot;
 use leptos::prelude::*;
 
+use super::modal::DialogBox;
 use crate::i18n::t;
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -37,7 +38,12 @@ pub(crate) fn init() {
 
 /// Ask a yes/no question with a red "Yes" button. Resolves to `true` on Yes.
 pub async fn confirm(message: impl Into<String>) -> bool {
-    confirm_with(ConfirmOpts { message: message.into(), danger: true, ..Default::default() }).await
+    confirm_with(ConfirmOpts {
+        message: message.into(),
+        danger: true,
+        ..Default::default()
+    })
+    .await
 }
 
 pub async fn confirm_with(opts: ConfirmOpts) -> bool {
@@ -64,18 +70,15 @@ pub fn ConfirmHost() -> impl IntoView {
             let title = if o.title.is_empty() { t("Confirm") } else { o.title.clone() };
             let yes = if o.yes.is_empty() { t("Yes") } else { o.yes.clone() };
             view! {
-                <div class="modal-backdrop" on:click=move |_| answer(false)>
-                    <div class="modal" role="dialog" aria-modal="true" on:click=|e| e.stop_propagation()
-                        on:keydown=|e| if e.key() == "Escape" { answer(false) }>
-                        <div class="modal-header"><h5>{title}</h5></div>
-                        <div class="modal-body">{o.message.clone()}</div>
-                        <div class="modal-footer">
-                            <button type="button" class="btn" class:btn-danger=o.danger class:btn-primary=!o.danger
-                                autofocus on:click=move |_| answer(true)>{yes}</button>
-                            <button type="button" class="btn btn-secondary" on:click=move |_| answer(false)>{t("No")}</button>
-                        </div>
+                <DialogBox on_close=move || answer(false)>
+                    <div class="modal-header"><h5>{title}</h5></div>
+                    <div class="modal-body">{o.message.clone()}</div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn" class:btn-danger=o.danger class:btn-primary=!o.danger
+                            autofocus on:click=move |_| answer(true)>{yes}</button>
+                        <button type="button" class="btn btn-secondary" on:click=move |_| answer(false)>{t("No")}</button>
                     </div>
-                </div>
+                </DialogBox>
             }
         })
     }

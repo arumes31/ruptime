@@ -2,20 +2,23 @@
 use std::net::SocketAddr;
 use std::sync::LazyLock;
 
-use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use argon2::Argon2;
+use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use axum::extract::{ConnectInfo, FromRequestParts, State};
 use axum::http::request::Parts;
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use axum_extra::extract::CookieJar;
 use base64::Engine;
-use kuma_core::{ApiError, AuthStatus, ChangePasswordRequest, LoginRequest, LoginResponse, Me, SetupRequest, TwoFaSetup};
+use kuma_core::{
+    ApiError, AuthStatus, ChangePasswordRequest, LoginRequest, LoginResponse, Me, SetupRequest,
+    TwoFaSetup,
+};
 use kuma_state::AppState;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
@@ -44,11 +47,17 @@ pub fn router() -> Router<AppState> {
         .route("/api/auth/2fa/enable", post(twofa_enable))
         .route("/api/auth/2fa/disable", post(twofa_disable))
         .route("/api/auth/2fa/verify", post(twofa_verify))
-        .route("/api/settings", get(settings::get_settings).put(settings::put_settings))
+        .route(
+            "/api/settings",
+            get(settings::get_settings).put(settings::put_settings),
+        )
         .route("/api/api-keys", get(api_keys::list).post(api_keys::create))
         .route("/api/api-keys/{id}/enable", post(api_keys::enable))
         .route("/api/api-keys/{id}/disable", post(api_keys::disable))
-        .route("/api/api-keys/{id}", axum::routing::delete(api_keys::delete))
+        .route(
+            "/api/api-keys/{id}",
+            axum::routing::delete(api_keys::delete),
+        )
 }
 
 /// Logged-in user. Rejects with 401 when there is no valid session (unless auth is disabled).
@@ -60,7 +69,10 @@ pub struct AuthUser {
 
 impl FromRequestParts<AppState> for AuthUser {
     type Rejection = StatusCode;
-    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
         let internal = |e: sqlx::Error| {
             tracing::error!("auth lookup failed: {e}");
             StatusCode::INTERNAL_SERVER_ERROR
@@ -79,10 +91,12 @@ impl FromRequestParts<AppState> for AuthUser {
             }
         }
         if auth_disabled(&state.db).await.map_err(internal)? {
-            let first = sqlx::query_as::<_, (i64, String)>("SELECT id, username FROM users ORDER BY id LIMIT 1")
-                .fetch_optional(&state.db)
-                .await
-                .map_err(internal)?;
+            let first = sqlx::query_as::<_, (i64, String)>(
+                "SELECT id, username FROM users ORDER BY id LIMIT 1",
+            )
+            .fetch_optional(&state.db)
+            .await
+            .map_err(internal)?;
             if let Some((id, username)) = first {
                 return Ok(AuthUser { id, username });
             }
@@ -122,11 +136,16 @@ pub(crate) async fn auth_disabled(db: &PgPool) -> sqlx::Result<bool> {
 }
 
 fn sha256_hex(s: &str) -> String {
-    Sha256::digest(s.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(s.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn session_hash(headers: &HeaderMap) -> Option<String> {
-    CookieJar::from_headers(headers).get(COOKIE).map(|c| sha256_hex(c.value()))
+    CookieJar::from_headers(headers)
+        .get(COOKIE)
+        .map(|c| sha256_hex(c.value()))
 }
 
 pub(crate) fn random_token() -> String {
@@ -134,15 +153,32 @@ pub(crate) fn random_token() -> String {
 }
 
 pub(crate) async fn hash_secret(secret: String) -> Result<String> {
-    tokio::task::spawn_blocking(move || Argon2::default().hash_password(secret.as_bytes()).map(|h| h.to_string()))
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("hashing failed: {e}")))?
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("hashing failed: {e}")))
+    tokio::task::spawn_blocking(move || {
+        Argon2::default()
+            .hash_password(secret.as_bytes())
+            .map(|h| h.to_string())
+    })
+    .await
+    .map_err(|e| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("hashing failed: {e}"),
+        )
+    })?
+    .map_err(|e| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("hashing failed: {e}"),
+        )
+    })
 }
 
 /// A real hash to verify against when the user/key does not exist, so timing does not reveal it.
 static DUMMY_HASH: LazyLock<String> = LazyLock::new(|| {
-    Argon2::default().hash_password(b"kuma-dummy-password").map(|h| h.to_string()).unwrap_or_default()
+    Argon2::default()
+        .hash_password(b"kuma-dummy-password")
+        .map(|h| h.to_string())
+        .unwrap_or_default()
 });
 
 /// Argon2 verify (constant-time compare inside). `hash = None` burns the same time and returns false.
@@ -150,7 +186,10 @@ pub(crate) async fn verify_secret(secret: String, hash: Option<String>) -> bool 
     tokio::task::spawn_blocking(move || {
         let ok_hash = hash.is_some();
         let hash = hash.unwrap_or_else(|| DUMMY_HASH.clone());
-        Argon2::default().verify_password(secret.as_bytes(), hash.as_str()).is_ok() && ok_hash
+        Argon2::default()
+            .verify_password(secret.as_bytes(), hash.as_str())
+            .is_ok()
+            && ok_hash
     })
     .await
     .unwrap_or(false)
@@ -183,11 +222,16 @@ struct ClientIp(String);
 
 impl FromRequestParts<AppState> for ClientIp {
     type Rejection = Error;
-    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
         if settings::trust_proxy(&state.db).await?
             && let Some(ip) = parts
                 .headers
-                .get("x-forwarded-for")
+                .get_all("x-forwarded-for")
+                .iter()
+                .next_back()
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.rsplit(',').next())
                 .map(str::trim)
@@ -195,21 +239,30 @@ impl FromRequestParts<AppState> for ClientIp {
         {
             return Ok(ClientIp(ip.to_string()));
         }
-        // shortcut: without ConnectInfo (server not using into_make_service_with_connect_info) all clients share one bucket.
-        let ip = parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip().to_string());
+        // Without ConnectInfo (e.g. in tests) all clients share one bucket.
+        let ip = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|c| c.0.ip().to_string());
         Ok(ClientIp(ip.unwrap_or_else(|| "unknown".into())))
     }
 }
 
 async fn load_me(db: &PgPool, id: i64) -> Result<Me> {
-    let (id, username, twofa_enabled, timezone) = sqlx::query_as::<_, (i64, String, bool, Option<String>)>(
-        "SELECT id, username, twofa_enabled, timezone FROM users WHERE id = $1",
-    )
-    .bind(id)
-    .fetch_optional(db)
-    .await?
-    .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "Unauthorized"))?;
-    Ok(Me { id, username, twofa_enabled, timezone })
+    let (id, username, twofa_enabled, timezone) =
+        sqlx::query_as::<_, (i64, String, bool, Option<String>)>(
+            "SELECT id, username, twofa_enabled, timezone FROM users WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+        .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "Unauthorized"))?;
+    Ok(Me {
+        id,
+        username,
+        twofa_enabled,
+        timezone,
+    })
 }
 
 fn cookie_header(state: &AppState, value: &str, max_age: Option<i64>) -> Result<HeaderValue> {
@@ -224,11 +277,25 @@ fn cookie_header(state: &AppState, value: &str, max_age: Option<i64>) -> Result<
 }
 
 /// Creates a session row and returns the Set-Cookie value.
-async fn create_session(state: &AppState, user_id: i64, remember: bool, headers: &HeaderMap, ip: &str) -> Result<HeaderValue> {
+async fn create_session(
+    state: &AppState,
+    user_id: i64,
+    remember: bool,
+    headers: &HeaderMap,
+    ip: &str,
+) -> Result<HeaderValue> {
     let token = random_token();
-    let secs = if remember { REMEMBER_SECS } else { SESSION_SECS };
-    let ua = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok());
-    sqlx::query("DELETE FROM sessions WHERE expires_at < now()").execute(&state.db).await?;
+    let secs = if remember {
+        REMEMBER_SECS
+    } else {
+        SESSION_SECS
+    };
+    let ua = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok());
+    sqlx::query("DELETE FROM sessions WHERE expires_at < now()")
+        .execute(&state.db)
+        .await?;
     sqlx::query(
         "INSERT INTO sessions (token_hash, user_id, expires_at, user_agent, ip) \
          VALUES ($1, $2, now() + make_interval(secs => $3), $4, $5)",
@@ -251,9 +318,12 @@ fn totp(secret_b32: &str, account: Option<&str>) -> Result<totp_rs::Totp> {
     let mut b = totp_rs::Builder::new().with_secret(secret);
     if let Some(a) = account {
         // totp-rs rejects ':' in labels; the label only affects how authenticator apps display it.
-        b = b.with_account_name(a.replace(':', "_")).with_issuer(Some(TOTP_ISSUER));
+        b = b
+            .with_account_name(a.replace(':', "_"))
+            .with_issuer(Some(TOTP_ISSUER));
     }
-    b.build().map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("2FA error: {e}")))
+    b.build()
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("2FA error: {e}")))
 }
 
 /// Valid code (±1 step, like upstream notp window 1) that is not the last one used for login.
@@ -271,22 +341,38 @@ struct TwoFa {
 }
 
 async fn load_twofa(db: &PgPool, id: i64) -> Result<TwoFa> {
-    Ok(sqlx::query_as::<_, TwoFa>("SELECT twofa_secret, twofa_enabled, twofa_last_token FROM users WHERE id = $1")
-        .bind(id)
-        .fetch_one(db)
-        .await?)
+    Ok(sqlx::query_as::<_, TwoFa>(
+        "SELECT twofa_secret, twofa_enabled, twofa_last_token FROM users WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(db)
+    .await?)
 }
 
 // ---------- handlers ----------
 
-async fn status(State(state): State<AppState>, user: Result<AuthUser, StatusCode>) -> Result<Json<AuthStatus>> {
-    let users: i64 = sqlx::query_scalar("SELECT count(*) FROM users").fetch_one(&state.db).await?;
+async fn status(
+    State(state): State<AppState>,
+    user: Result<AuthUser, StatusCode>,
+) -> Result<Json<AuthStatus>> {
+    let users: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+        .fetch_one(&state.db)
+        .await?;
     let me = match user {
         Ok(u) => Some(load_me(&state.db, u.id).await?),
         Err(StatusCode::UNAUTHORIZED) => None,
-        Err(_) => return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")),
+        Err(_) => {
+            return Err(err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Internal server error",
+            ));
+        }
     };
-    Ok(Json(AuthStatus { setup_required: users == 0, logged_in: me.is_some(), me }))
+    Ok(Json(AuthStatus {
+        setup_required: users == 0,
+        logged_in: me.is_some(),
+        me,
+    }))
 }
 
 async fn setup(
@@ -304,23 +390,33 @@ async fn setup(
 
     let mut tx = state.db.begin().await?;
     // Serializes concurrent setups (upstream: processingSetup flag).
-    sqlx::query("LOCK TABLE users IN EXCLUSIVE MODE").execute(&mut *tx).await?;
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users)").fetch_one(&mut *tx).await?;
+    sqlx::query("LOCK TABLE users IN EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await?;
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users)")
+        .fetch_one(&mut *tx)
+        .await?;
     if exists {
         return Err(err(
             StatusCode::CONFLICT,
             "Uptime Kuma has been initialized. If you want to run setup again, please delete the database.",
         ));
     }
-    let id: i64 = sqlx::query_scalar("INSERT INTO users (username, password_hash) VALUES ($1, $2) RETURNING id")
-        .bind(username)
-        .bind(hash)
-        .fetch_one(&mut *tx)
-        .await?;
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO users (username, password_hash) VALUES ($1, $2) RETURNING id",
+    )
+    .bind(username)
+    .bind(hash)
+    .fetch_one(&mut *tx)
+    .await?;
     tx.commit().await?;
 
     let cookie = create_session(&state, id, false, &headers, &ip).await?;
-    Ok(([(header::SET_COOKIE, cookie)], Json(load_me(&state.db, id).await?)).into_response())
+    Ok((
+        [(header::SET_COOKIE, cookie)],
+        Json(load_me(&state.db, id).await?),
+    )
+        .into_response())
 }
 
 async fn login(
@@ -350,12 +446,23 @@ async fn login(
     .await?;
     let ok = verify_secret(req.password, row.as_ref().map(|r| r.password_hash.clone())).await;
     let Some(user) = row.filter(|_| ok) else {
-        tracing::warn!("Incorrect username or password for user {:?} from {ip}", req.username);
-        return Err(err(StatusCode::UNAUTHORIZED, "Incorrect username or password."));
+        tracing::warn!(
+            "Incorrect username or password for user {:?} from {ip}",
+            req.username
+        );
+        return Err(err(
+            StatusCode::UNAUTHORIZED,
+            "Incorrect username or password.",
+        ));
     };
 
     if user.twofa_enabled {
-        let Some(token) = req.token.as_deref().map(str::trim).filter(|t| !t.is_empty()) else {
+        let Some(token) = req
+            .token
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        else {
             return Ok(Json(LoginResponse::TwoFactorRequired).into_response());
         };
         let secret = user.twofa_secret.as_deref().unwrap_or_default();
@@ -375,12 +482,19 @@ async fn login(
 
     let cookie = create_session(&state, user.id, req.remember, &headers, &ip).await?;
     let me = load_me(&state.db, user.id).await?;
-    Ok(([(header::SET_COOKIE, cookie)], Json(LoginResponse::Ok { me })).into_response())
+    Ok((
+        [(header::SET_COOKIE, cookie)],
+        Json(LoginResponse::Ok { me }),
+    )
+        .into_response())
 }
 
 async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<Response> {
     if let Some(hash) = session_hash(&headers) {
-        sqlx::query("DELETE FROM sessions WHERE token_hash = $1").bind(hash).execute(&state.db).await?;
+        sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
+            .bind(hash)
+            .execute(&state.db)
+            .await?;
     }
     let cookie = cookie_header(&state, "", Some(0))?;
     Ok((StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response())
@@ -417,7 +531,11 @@ async fn change_password(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn logout_others(State(state): State<AppState>, user: AuthUser, headers: HeaderMap) -> Result<StatusCode> {
+async fn logout_others(
+    State(state): State<AppState>,
+    user: AuthUser,
+    headers: HeaderMap,
+) -> Result<StatusCode> {
     revoke_other_sessions(&state.db, user.id, &headers).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -460,7 +578,11 @@ async fn twofa_prepare(
 }
 
 /// Password + current code against the stored secret.
-async fn check_password_and_token(db: &PgPool, user_id: i64, body: &PasswordTokenBody) -> Result<TwoFa> {
+async fn check_password_and_token(
+    db: &PgPool,
+    user_id: i64,
+    body: &PasswordTokenBody,
+) -> Result<TwoFa> {
     check_password(db, user_id, &body.password).await?;
     let t = load_twofa(db, user_id).await?;
     let Some(secret) = t.twofa_secret.as_deref() else {
@@ -477,10 +599,16 @@ async fn twofa_enable(
     user: AuthUser,
     Json(body): Json<PasswordTokenBody>,
 ) -> Result<StatusCode> {
-    if check_password_and_token(&state.db, user.id, &body).await?.twofa_enabled {
+    if check_password_and_token(&state.db, user.id, &body)
+        .await?
+        .twofa_enabled
+    {
         return Err(err(StatusCode::BAD_REQUEST, "2FA is already enabled."));
     }
-    sqlx::query("UPDATE users SET twofa_enabled = TRUE WHERE id = $1").bind(user.id).execute(&state.db).await?;
+    sqlx::query("UPDATE users SET twofa_enabled = TRUE WHERE id = $1")
+        .bind(user.id)
+        .execute(&state.db)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

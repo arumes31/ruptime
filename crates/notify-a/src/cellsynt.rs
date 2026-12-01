@@ -16,7 +16,15 @@ async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::R
         ("text", ctx.msg.chars().filter(char::is_ascii).collect()),
         ("originatortype", cfg_str(config, "cellsyntOriginatortype")),
         ("originator", cfg_str(config, "cellsyntOriginator")),
-        ("allowconcat", if cfg_bool(config, "cellsyntAllowLongSMS") { "6" } else { "1" }.into()),
+        (
+            "allowconcat",
+            if cfg_bool(config, "cellsyntAllowLongSMS") {
+                "6"
+            } else {
+                "1"
+            }
+            .into(),
+        ),
     ];
     let resp = nu::send(ctx.http.post(format!("{base}/sms.php")).query(&params)).await?;
     let text = resp.text().await.map_err(|e| nu::axios_error(&e))?;
@@ -64,24 +72,36 @@ mod tests {
     use serde_json::json;
 
     fn c() -> JsonMap {
-        cfg(json!({"cellsyntLogin": "u", "cellsyntPassword": "p", "cellsyntDestination": "0046", "cellsyntOriginatortype": "alpha",
-            "cellsyntOriginator": "uptimekuma", "cellsyntAllowLongSMS": true}))
+        cfg(
+            json!({"cellsyntLogin": "u", "cellsyntPassword": "p", "cellsyntDestination": "0046", "cellsyntOriginatortype": "alpha",
+            "cellsyntOriginator": "uptimekuma", "cellsyntAllowLongSMS": true}),
+        )
     }
 
     #[tokio::test]
     async fn posts_query() {
         let m = mock(200, "OK: 123").await;
         for ctx in [test_ctx(), down_ctx()] {
-            assert_eq!(send_to(&m.url, &c(), &ctx).await.ok().as_deref(), Some("Sent Successfully."));
+            assert_eq!(
+                send_to(&m.url, &c(), &ctx).await.ok().as_deref(),
+                Some("Sent Successfully.")
+            );
         }
         let r = m.requests();
         assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/sms.php"));
         let q = |t: &str| -> Vec<(String, String)> {
-            [("username", "u"), ("password", "p"), ("destination", "0046"), ("text", t), ("originatortype", "alpha"),
-                ("originator", "uptimekuma"), ("allowconcat", "6")]
-                .iter()
-                .map(|(a, b)| (a.to_string(), b.to_string()))
-                .collect()
+            [
+                ("username", "u"),
+                ("password", "p"),
+                ("destination", "0046"),
+                ("text", t),
+                ("originatortype", "alpha"),
+                ("originator", "uptimekuma"),
+                ("allowconcat", "6"),
+            ]
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
         };
         assert_eq!(r[0].query(), q("Test message"));
         assert_eq!(r[1].query(), q("[My Site] [ Down] beat msg"));
@@ -90,7 +110,10 @@ mod tests {
     #[tokio::test]
     async fn api_error() {
         let m = mock(200, "Error: invalid destination").await;
-        let e = send_to(&m.url, &c(), &test_ctx()).await.err().map(|e| e.to_string());
+        let e = send_to(&m.url, &c(), &test_ctx())
+            .await
+            .err()
+            .map(|e| e.to_string());
         assert_eq!(e.as_deref(), Some(" invalid destination"));
     }
 }

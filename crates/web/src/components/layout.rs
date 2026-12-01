@@ -16,7 +16,11 @@ use crate::{api, state};
 /// True when `latest` is a newer dotted version than `current` (numeric compare, pre-release suffix ignored).
 pub fn is_newer(latest: &str, current: &str) -> bool {
     let parse = |s: &str| -> Vec<u64> {
-        s.trim_start_matches('v').split(['.', '-']).take(3).map(|p| p.parse().unwrap_or(0)).collect()
+        s.trim_start_matches('v')
+            .split(['.', '-'])
+            .take(3)
+            .map(|p| p.parse().unwrap_or(0))
+            .collect()
     };
     parse(latest) > parse(current)
 }
@@ -27,9 +31,21 @@ fn guard() {
     let navigate = use_navigate();
     let go = move |st: &AuthStatus| {
         if st.setup_required {
-            navigate("/setup", NavigateOptions { replace: true, ..Default::default() });
+            navigate(
+                "/setup",
+                NavigateOptions {
+                    replace: true,
+                    ..Default::default()
+                },
+            );
         } else if !st.logged_in {
-            navigate("/login", NavigateOptions { replace: true, ..Default::default() });
+            navigate(
+                "/login",
+                NavigateOptions {
+                    replace: true,
+                    ..Default::default()
+                },
+            );
         } else {
             state::ensure_loaded();
         }
@@ -53,7 +69,10 @@ fn guard() {
 pub fn Layout(children: ChildrenFn) -> impl IntoView {
     guard();
     let s = state::app();
-    let logged_in = move || s.auth.with(|a| a.as_ref().is_some_and(|a| a.logged_in && !a.setup_required));
+    let logged_in = move || {
+        s.auth
+            .with(|a| a.as_ref().is_some_and(|a| a.logged_in && !a.setup_required))
+    };
     let menu = RwSignal::new(false);
     let path = use_location().pathname;
     // Close the profile menu on navigation.
@@ -61,10 +80,19 @@ pub fn Layout(children: ChildrenFn) -> impl IntoView {
         path.track();
         menu.set(false);
     });
-    let initial = move || state::me().and_then(|m| m.username.chars().next()).map(|c| c.to_uppercase().to_string());
+    let initial = move || {
+        state::me()
+            .and_then(|m| m.username.chars().next())
+            .map(|c| c.to_uppercase().to_string())
+    };
     let new_version = move || {
         s.server_info.with(|i| {
-            i.as_ref().and_then(|i| i.latest_version.as_ref().filter(|l| is_newer(l, &i.version)).cloned())
+            i.as_ref().and_then(|i| {
+                i.latest_version
+                    .as_ref()
+                    .filter(|l| is_newer(l, &i.version))
+                    .cloned()
+            })
         })
     };
     let children = StoredValue::new(children);

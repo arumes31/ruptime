@@ -3,12 +3,11 @@ use kuma_plugin::async_trait::async_trait;
 use kuma_plugin::kuma_core::{Field, JsonMap};
 use kuma_plugin::notify_util::{self as nu, cfg_opt, cfg_str};
 use kuma_plugin::{Notifier, NotifyContext};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub struct Bark;
 
 const AVATAR: &str = "https://github.com/louislam/uptime-kuma/raw/master/public/icon.png";
-
 
 /// A config string where only `null`/missing counts as unset (upstream `!= null` checks).
 fn non_null(config: &JsonMap, key: &str) -> Option<String> {
@@ -28,14 +27,47 @@ impl Notifier for Bark {
     }
     fn fields(&self) -> Vec<Field> {
         let sounds = [
-            "alarm", "anticipate", "bell", "birdsong", "bloom", "calypso", "chime", "choo", "descent", "electronic", "fanfare",
-            "glass", "gotosleep", "healthnotification", "horn", "ladder", "mailsent", "minuet", "multiwayinvitation", "newmail",
-            "newsflash", "noir", "paymentsuccess", "shake", "sherwoodforest", "silence", "spell", "suspense", "telegraph",
-            "tiptoes", "typewriters", "update",
+            "alarm",
+            "anticipate",
+            "bell",
+            "birdsong",
+            "bloom",
+            "calypso",
+            "chime",
+            "choo",
+            "descent",
+            "electronic",
+            "fanfare",
+            "glass",
+            "gotosleep",
+            "healthnotification",
+            "horn",
+            "ladder",
+            "mailsent",
+            "minuet",
+            "multiwayinvitation",
+            "newmail",
+            "newsflash",
+            "noir",
+            "paymentsuccess",
+            "shake",
+            "sherwoodforest",
+            "silence",
+            "spell",
+            "suspense",
+            "telegraph",
+            "tiptoes",
+            "typewriters",
+            "update",
         ];
         let sound_opts: Vec<(&str, &str)> = sounds.iter().map(|s| (*s, *s)).collect();
         vec![
-            Field::select("apiVersion", "Bark API Version", &[("v1", "v1"), ("v2", "v2")]).required(),
+            Field::select(
+                "apiVersion",
+                "Bark API Version",
+                &[("v1", "v1"), ("v2", "v2")],
+            )
+            .required(),
             Field::text("barkEndpoint", "Bark Endpoint").required(),
             Field::text("barkGroup", "Bark Group").required(),
             Field::select("barkSound", "Bark Sound", &sound_opts).required(),
@@ -71,7 +103,10 @@ impl Notifier for Bark {
             })),
         };
         let resp = nu::send(req).await?;
-        Ok(format!("Bark notification succeed: {}", resp.status().canonical_reason().unwrap_or("")))
+        Ok(format!(
+            "Bark notification succeed: {}",
+            resp.status().canonical_reason().unwrap_or("")
+        ))
     }
 }
 
@@ -83,12 +118,27 @@ mod tests {
     #[tokio::test]
     async fn v1_get() {
         let m = mock(200, "{}").await;
-        let c = cfg(json!({"barkEndpoint": format!("{}/key/", m.url), "barkGroup": "G", "barkSound": "bell"}));
-        assert_eq!(Bark.send(&c, &down_ctx()).await.ok().as_deref(), Some("Bark notification succeed: OK"));
+        let c = cfg(
+            json!({"barkEndpoint": format!("{}/key/", m.url), "barkGroup": "G", "barkSound": "bell"}),
+        );
+        assert_eq!(
+            Bark.send(&c, &down_ctx()).await.ok().as_deref(),
+            Some("Bark notification succeed: OK")
+        );
         let r = m.one();
         assert_eq!(r.method, "GET");
-        assert_eq!(r.path(), "/key/UptimeKuma%20Monitor%20Down/%5BMy%20Site%5D%20%5B%F0%9F%94%B4%20Down%5D%20beat%20msg");
-        assert_eq!(r.query(), vec![("icon".into(), AVATAR.into()), ("group".into(), "G".into()), ("sound".into(), "bell".into())]);
+        assert_eq!(
+            r.path(),
+            "/key/UptimeKuma%20Monitor%20Down/%5BMy%20Site%5D%20%5B%F0%9F%94%B4%20Down%5D%20beat%20msg"
+        );
+        assert_eq!(
+            r.query(),
+            vec![
+                ("icon".into(), AVATAR.into()),
+                ("group".into(), "G".into()),
+                ("sound".into(), "bell".into())
+            ]
+        );
     }
 
     #[tokio::test]
@@ -99,7 +149,10 @@ mod tests {
         Bark.send(&c, &up_ctx()).await.ok();
         let r = m.requests();
         assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/push"));
-        assert_eq!(r[0].json(), json!({"title": "UptimeKuma Message", "body": "Test message", "icon": AVATAR, "sound": "telegraph", "group": "UptimeKuma"}));
+        assert_eq!(
+            r[0].json(),
+            json!({"title": "UptimeKuma Message", "body": "Test message", "icon": AVATAR, "sound": "telegraph", "group": "UptimeKuma"})
+        );
         assert_eq!(r[1].json()["title"], "UptimeKuma Monitor Up");
     }
 }

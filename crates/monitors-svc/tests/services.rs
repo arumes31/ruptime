@@ -27,13 +27,17 @@ fn ctx(kind: &str, config: Value, conditions: Value) -> CheckContext {
         docker_host: None,
         remote_browser: None,
         children: vec![],
+        child_names: vec![],
+        settings: Default::default(),
+        state: None,
         last_heartbeat: None,
         now: chrono::Utc::now(),
     }
 }
 
 fn pg_url() -> String {
-    std::env::var("KUMA_TEST_PG").unwrap_or_else(|_| "postgres://postgres:kuma@localhost:55432/agent_monsvc".into())
+    std::env::var("KUMA_TEST_PG")
+        .unwrap_or_else(|_| "postgres://postgres:kuma@localhost:55432/agent_monsvc".into())
 }
 
 fn result_condition(op: &str, value: &str) -> Value {
@@ -43,49 +47,112 @@ fn result_condition(op: &str, value: &str) -> Value {
 #[tokio::test]
 #[ignore = "needs Postgres"]
 async fn postgres_up_and_down() {
-    let r = Postgres.check(&ctx("postgres", json!({"databaseConnectionString": pg_url()}), json!([]))).await.unwrap();
+    let r = Postgres
+        .check(&ctx(
+            "postgres",
+            json!({"databaseConnectionString": pg_url()}),
+            json!([]),
+        ))
+        .await
+        .unwrap();
     assert_eq!((r.status, r.msg.as_str()), (Status::Up, ""));
     let bad = json!({"databaseConnectionString": "postgres://postgres:kuma@127.0.0.1:1/x"});
-    assert!(Postgres.check(&ctx("postgres", bad, json!([]))).await.is_err());
+    assert!(
+        Postgres
+            .check(&ctx("postgres", bad, json!([])))
+            .await
+            .is_err()
+    );
     let q = json!({"databaseConnectionString": pg_url(), "databaseQuery": "SELECT * FROM no_such_table"});
-    assert!(Postgres.check(&ctx("postgres", q, json!([]))).await.is_err());
+    assert!(
+        Postgres
+            .check(&ctx("postgres", q, json!([])))
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
 #[ignore = "needs MariaDB"]
 async fn mysql_rows_and_conditions() {
     let conn = "mysql://root@127.0.0.1:53306/test";
-    let r = Mysql.check(&ctx("mysql", json!({"databaseConnectionString": conn, "radiusPassword": "kuma"}), json!([]))).await.unwrap();
+    let r = Mysql
+        .check(&ctx(
+            "mysql",
+            json!({"databaseConnectionString": conn, "radiusPassword": "kuma"}),
+            json!([]),
+        ))
+        .await
+        .unwrap();
     assert_eq!(r.msg, "Rows: 1");
 
     let cfg = json!({"databaseConnectionString": conn, "radiusPassword": "kuma", "databaseQuery": "SELECT 42"});
-    let r = Mysql.check(&ctx("mysql", cfg.clone(), result_condition("equals", "42"))).await.unwrap();
+    let r = Mysql
+        .check(&ctx("mysql", cfg.clone(), result_condition("equals", "42")))
+        .await
+        .unwrap();
     assert_eq!(r.msg, "Query did meet specified conditions");
     assert_eq!(r.vars.get("result"), Some(&json!("42")));
 
     let multi = json!({"databaseConnectionString": conn, "radiusPassword": "kuma", "databaseQuery": "SELECT 1, 2"});
-    let e = Mysql.check(&ctx("mysql", multi, result_condition("equals", "1"))).await.unwrap_err().to_string();
-    assert_eq!(e, "Database connection/query failed: Multiple columns were found, expected only one value");
+    let e = Mysql
+        .check(&ctx("mysql", multi, result_condition("equals", "1")))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        e,
+        "Database connection/query failed: Multiple columns were found, expected only one value"
+    );
 
     let bad = json!({"databaseConnectionString": "mysql://root@127.0.0.1:1/test"});
-    let e = Mysql.check(&ctx("mysql", bad, json!([]))).await.unwrap_err().to_string();
+    let e = Mysql
+        .check(&ctx("mysql", bad, json!([])))
+        .await
+        .unwrap_err()
+        .to_string();
     assert!(e.starts_with("Database connection/query failed: "), "{e}");
 }
 
 #[tokio::test]
 #[ignore = "needs Redis"]
 async fn redis_ping() {
-    kuma_monitors_svc::all();
-    let r = Redis.check(&ctx("redis", json!({"databaseConnectionString": "redis://127.0.0.1:56379"}), json!([]))).await.unwrap();
+    install_crypto_provider();
+    let r = Redis
+        .check(&ctx(
+            "redis",
+            json!({"databaseConnectionString": "redis://127.0.0.1:56379"}),
+            json!([]),
+        ))
+        .await
+        .unwrap();
     assert_eq!(r.msg, "PONG");
-    assert!(Redis.check(&ctx("redis", json!({"databaseConnectionString": "redis://127.0.0.1:1"}), json!([]))).await.is_err());
+    assert!(
+        Redis
+            .check(&ctx(
+                "redis",
+                json!({"databaseConnectionString": "redis://127.0.0.1:1"}),
+                json!([])
+            ))
+            .await
+            .is_err()
+    );
 }
 
 /// Publish a retained message so the monitor receives it right after subscribing.
 async fn publish_retained(topic: &str, payload: &str) {
-    let opts = rumqttc::MqttOptions::new(format!("pub-{}", rand::random::<u32>()), "127.0.0.1", 51883);
+    let opts =
+        rumqttc::MqttOptions::new(format!("pub-{}", rand::random::<u32>()), "127.0.0.1", 51883);
     let (client, mut ev) = rumqttc::AsyncClient::new(opts, 10);
-    client.publish(topic, rumqttc::QoS::AtLeastOnce, true, payload.as_bytes().to_vec()).await.unwrap();
+    client
+        .publish(
+            topic,
+            rumqttc::QoS::AtLeastOnce,
+            true,
+            payload.as_bytes().to_vec(),
+        )
+        .await
+        .unwrap();
     let _ = tokio::time::timeout(Duration::from_secs(5), async {
         while let Ok(e) = ev.poll().await {
             if matches!(e, rumqttc::Event::Incoming(rumqttc::Packet::PubAck(_))) {
@@ -96,7 +163,13 @@ async fn publish_retained(topic: &str, payload: &str) {
     .await;
 }
 
-async fn mqtt_check(sub: &str, publish: &str, payload: &str, extra: Value, conditions: Value) -> anyhow::Result<String> {
+async fn mqtt_check(
+    sub: &str,
+    publish: &str,
+    payload: &str,
+    extra: Value,
+    conditions: Value,
+) -> anyhow::Result<String> {
     let unique = format!("kuma-{}", rand::random::<u32>());
     publish_retained(&format!("{unique}/{publish}"), payload).await;
     let mut cfg = json!({"mqttTopic": format!("{unique}/{sub}"), "mqttSuccessMessage": "KEYWORD", "jsonPath": "firstProp", "expectedValue": "KEYWORD"});
@@ -111,12 +184,39 @@ async fn mqtt_check(sub: &str, publish: &str, payload: &str, extra: Value, condi
 #[ignore = "needs Mosquitto"]
 async fn mqtt_keyword_and_wildcards() {
     let none = json!({});
-    assert_eq!(mqtt_check("test", "test", "-> KEYWORD <-", none.clone(), json!([])).await.unwrap(), "Topic: test; Message: -> KEYWORD <-");
-    assert_eq!(mqtt_check("a/#", "a/b/c", "-> KEYWORD <-", none.clone(), json!([])).await.unwrap(), "Topic: a/b/c; Message: -> KEYWORD <-");
-    assert_eq!(mqtt_check("a/+/c", "a/b/c", "-> KEYWORD <-", none.clone(), json!([])).await.unwrap(), "Topic: a/b/c; Message: -> KEYWORD <-");
-    let e = mqtt_check("x/y/z", "a/b/c", "message", none.clone(), json!([])).await.unwrap_err().to_string();
+    assert_eq!(
+        mqtt_check("test", "test", "-> KEYWORD <-", none.clone(), json!([]))
+            .await
+            .unwrap(),
+        "Topic: test; Message: -> KEYWORD <-"
+    );
+    assert_eq!(
+        mqtt_check("a/#", "a/b/c", "-> KEYWORD <-", none.clone(), json!([]))
+            .await
+            .unwrap(),
+        "Topic: a/b/c; Message: -> KEYWORD <-"
+    );
+    assert_eq!(
+        mqtt_check("a/+/c", "a/b/c", "-> KEYWORD <-", none.clone(), json!([]))
+            .await
+            .unwrap(),
+        "Topic: a/b/c; Message: -> KEYWORD <-"
+    );
+    let e = mqtt_check("x/y/z", "a/b/c", "message", none.clone(), json!([]))
+        .await
+        .unwrap_err()
+        .to_string();
     assert_eq!(e, "Timeout, Message not received");
-    let e = mqtt_check("test", "test", "-> foo <-", json!({"mqttCheckType": "keyword"}), json!([])).await.unwrap_err().to_string();
+    let e = mqtt_check(
+        "test",
+        "test",
+        "-> foo <-",
+        json!({"mqttCheckType": "keyword"}),
+        json!([]),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
     assert!(e.starts_with("Message Mismatch - Topic: kuma-"), "{e}");
 }
 
@@ -124,20 +224,36 @@ async fn mqtt_keyword_and_wildcards() {
 #[ignore = "needs Mosquitto"]
 async fn mqtt_json_query_and_conditions() {
     let jq = json!({"mqttCheckType": "json-query"});
-    let ok = mqtt_check("test", "test", r#"{"firstProp":"KEYWORD"}"#, jq.clone(), json!([])).await.unwrap();
+    let ok = mqtt_check(
+        "test",
+        "test",
+        r#"{"firstProp":"KEYWORD"}"#,
+        jq.clone(),
+        json!([]),
+    )
+    .await
+    .unwrap();
     assert_eq!(ok, "Message received, expected value is found");
-    let e = mqtt_check("test", "test", r#"{"firstProp":"other"}"#, jq, json!([])).await.unwrap_err().to_string();
-    assert_eq!(e, "Message received but value is not equal to expected value, value was: [other]");
+    let e = mqtt_check("test", "test", r#"{"firstProp":"other"}"#, jq, json!([]))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        e,
+        "Message received but value is not equal to expected value, value was: [other]"
+    );
 
     let cond = json!([{"type": "expression", "andOr": "and", "variable": "message", "operator": "contains", "value": "KEYWORD"}]);
-    let r = mqtt_check("test", "test", "-> KEYWORD <-", json!({}), cond).await.unwrap();
+    let r = mqtt_check("test", "test", "-> KEYWORD <-", json!({}), cond)
+        .await
+        .unwrap();
     assert_eq!(r, "Topic: test; Message: -> KEYWORD <-");
 }
 
 /// TLS client setup must not panic even though rustls is built with both ring and aws-lc-rs.
 #[tokio::test]
 async fn tls_paths_error_instead_of_panicking() {
-    kuma_monitors_svc::all();
+    install_crypto_provider();
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = l.local_addr().unwrap().port();
     tokio::spawn(async move {
@@ -155,9 +271,19 @@ async fn tls_paths_error_instead_of_panicking() {
     let r = json!({"databaseConnectionString": format!("rediss://127.0.0.1:{port}")});
     assert!(Redis.check(&ctx("redis", r, json!([]))).await.is_err());
     let m = json!({"databaseConnectionString": format!("mongodb://127.0.0.1:{port}/?tls=true&serverSelectionTimeoutMS=1000")});
-    assert!(kuma_monitors_svc::mongodb::Mongodb.check(&ctx("mongodb", m, json!([]))).await.is_err());
+    assert!(
+        kuma_monitors_svc::mongodb::Mongodb
+            .check(&ctx("mongodb", m, json!([])))
+            .await
+            .is_err()
+    );
     let pg = json!({"databaseConnectionString": format!("postgres://u:p@127.0.0.1:{port}/x?sslmode=require")});
-    assert!(Postgres.check(&ctx("postgres", pg, json!([]))).await.is_err());
+    assert!(
+        Postgres
+            .check(&ctx("postgres", pg, json!([])))
+            .await
+            .is_err()
+    );
 }
 
 fn docker_ctx(container: &str) -> CheckContext {
@@ -166,7 +292,11 @@ fn docker_ctx(container: &str) -> CheckContext {
         id: 1,
         name: "local".into(),
         docker_type: "socket".into(),
-        docker_daemon: if cfg!(windows) { "npipe:////./pipe/docker_engine".into() } else { "/var/run/docker.sock".into() },
+        docker_daemon: if cfg!(windows) {
+            "npipe:////./pipe/docker_engine".into()
+        } else {
+            "/var/run/docker.sock".into()
+        },
     });
     c
 }
@@ -175,11 +305,27 @@ fn docker_ctx(container: &str) -> CheckContext {
 #[ignore = "needs a local Docker daemon and the ruptime-test-redis container"]
 async fn docker_socket() {
     let host = docker_ctx("x").docker_host.unwrap();
-    assert!(kuma_monitors_svc::docker::test_docker_host(&host).await.unwrap() > 0);
-    let r = kuma_monitors_svc::docker::Docker.check(&docker_ctx("ruptime-test-redis")).await.unwrap();
+    assert!(
+        kuma_monitors_svc::docker::test_docker_host(&host)
+            .await
+            .unwrap()
+            > 0
+    );
+    let r = kuma_monitors_svc::docker::Docker
+        .check(&docker_ctx("ruptime-test-redis"))
+        .await
+        .unwrap();
     assert_eq!(r.status, Status::Up);
-    assert!(r.msg.starts_with("Container has not reported health and is currently running."), "{}", r.msg);
-    let e = kuma_monitors_svc::docker::Docker.check(&docker_ctx("no-such-container-xyz")).await.unwrap_err();
+    assert!(
+        r.msg
+            .starts_with("Container has not reported health and is currently running."),
+        "{}",
+        r.msg
+    );
+    let e = kuma_monitors_svc::docker::Docker
+        .check(&docker_ctx("no-such-container-xyz"))
+        .await
+        .unwrap_err();
     assert_eq!(e.to_string(), "Request failed with status code 404");
 }
 
@@ -201,9 +347,26 @@ async fn sftp_password_and_paths() {
     let r = Sftp.check(&sftp_ctx(json!({}))).await.unwrap();
     assert_eq!(r.msg, "SFTP connection successful");
     assert!(r.ping.is_some());
-    assert!(Sftp.check(&sftp_ctx(json!({"sftpPath": "/upload"}))).await.is_ok());
-    let e = Sftp.check(&sftp_ctx(json!({"sftpPath": "/nope"}))).await.unwrap_err().to_string();
+    assert!(
+        Sftp.check(&sftp_ctx(json!({"sftpPath": "/upload"})))
+            .await
+            .is_ok()
+    );
+    let e = Sftp
+        .check(&sftp_ctx(json!({"sftpPath": "/nope"})))
+        .await
+        .unwrap_err()
+        .to_string();
     assert_eq!(e, "Path \"/nope\" does not exist on the SFTP server");
-    let e = Sftp.check(&sftp_ctx(json!({"sshPassword": "wrong"}))).await.unwrap_err().to_string();
+    let e = Sftp
+        .check(&sftp_ctx(json!({"sshPassword": "wrong"})))
+        .await
+        .unwrap_err()
+        .to_string();
     assert_eq!(e, "All configured authentication methods failed");
+}
+
+/// rustls is built with both ring (via sqlx) and aws-lc-rs; the server installs aws-lc-rs at startup, tests do it here.
+fn install_crypto_provider() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }

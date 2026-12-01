@@ -38,11 +38,19 @@ impl Notifier for ZohoCliq {
             Some(hb) => text(
                 status(ctx),
                 if hb.msg.is_empty() { "N/A" } else { &hb.msg },
-                ctx.monitor.as_ref().map(|m| m.name.as_str()).unwrap_or("undefined"),
+                ctx.monitor
+                    .as_ref()
+                    .map(|m| m.name.as_str())
+                    .unwrap_or("undefined"),
                 &extract_address(ctx.monitor.as_ref()),
             ),
         };
-        post_json(&ctx.http, &cfg_str(config, "webhookUrl"), &json!({"text": body})).await?;
+        post_json(
+            &ctx.http,
+            &cfg_str(config, "webhookUrl"),
+            &json!({"text": body}),
+        )
+        .await?;
         Ok(SENT.into())
     }
 }
@@ -56,10 +64,19 @@ mod tests {
     async fn test_message() {
         let m = mock(200, "{}").await;
         let c = cfg(json!({"webhookUrl": format!("{}/api/v2/channelsbyname/x/message", m.url)}));
-        assert_eq!(ZohoCliq.send(&c, &ctx_test()).await.ok().as_deref(), Some(SENT));
+        assert_eq!(
+            ZohoCliq.send(&c, &ctx_test()).await.ok().as_deref(),
+            Some(SENT)
+        );
         let r = m.one();
-        assert_eq!((r.method.as_str(), r.path()), ("POST", "/api/v2/channelsbyname/x/message"));
-        assert_eq!(r.json(), json!({"text": "Notification\n\n*Description:* Uptime Kuma Testing"}));
+        assert_eq!(
+            (r.method.as_str(), r.path()),
+            ("POST", "/api/v2/channelsbyname/x/message")
+        );
+        assert_eq!(
+            r.json(),
+            json!({"text": "Notification\n\n*Description:* Uptime Kuma Testing"})
+        );
     }
 
     #[tokio::test]

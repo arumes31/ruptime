@@ -900,7 +900,11 @@ async fn backup_roundtrip_skip_and_overwrite() {
 
     let (st, backup) = ctx.call("GET", "/api/backup/export", None).await;
     assert_eq!(st, StatusCode::OK);
-    let monitors_before = backup["monitors"].as_array().map(Vec::len);
+    // Count only this test's monitors: other test binaries share the database.
+    let named = |list: &Value, name: &Value| {
+        list.as_array()
+            .map_or(0, |l| l.iter().filter(|x| &x["name"] == name).count())
+    };
 
     // Skip mode: everything already exists, nothing is duplicated.
     let (st, err) = ctx
@@ -912,7 +916,11 @@ async fn backup_roundtrip_skip_and_overwrite() {
         .await;
     assert_eq!(st, StatusCode::NO_CONTENT, "{err}");
     let (_, list) = ctx.call("GET", "/api/monitors", None).await;
-    assert_eq!(list.as_array().map(Vec::len), monitors_before);
+    assert_eq!(
+        (named(&list, &m["name"]), named(&list, &group["name"])),
+        (1, 1),
+        "skip mode duplicated"
+    );
     assert_eq!(
         ctx.call(
             "POST",
@@ -931,9 +939,14 @@ async fn backup_roundtrip_skip_and_overwrite() {
         )
         .await;
     assert_eq!(
-        (st, err["error"].as_str()),
-        (StatusCode::BAD_REQUEST, Some("Invalid backup file"))
+        st,
+        StatusCode::BAD_REQUEST,
+        "incomplete backup is rejected before deleting: {err}"
     );
+    let (st, _) = ctx
+        .call("GET", &format!("/api/monitors/{}", m["id"]), None)
+        .await;
+    assert_eq!(st, StatusCode::OK, "rejected import deleted nothing");
 
     // Overwrite: new ids, references remapped.
     ctx.commands();
@@ -949,8 +962,11 @@ async fn backup_roundtrip_skip_and_overwrite() {
     assert!(cmds.contains(&EngineCmd::Stop(m["id"].as_i64().expect("id"))));
     assert!(cmds.contains(&EngineCmd::MaintenanceChanged));
     let (_, list) = ctx.call("GET", "/api/monitors", None).await;
+    assert_eq!(
+        (named(&list, &m["name"]), named(&list, &group["name"])),
+        (1, 1)
+    );
     let list = list.as_array().expect("list");
-    assert_eq!(Some(list.len()), monitors_before);
     let new_m = list
         .iter()
         .find(|x| x["name"] == m["name"])
@@ -1010,62 +1026,6 @@ async fn malformed_bodies_are_400_api_errors() {
     }
 }
 
-// Ported from upstream test/backend-test/test-docker.js (response validation part).
-#[test]
-fn docker_container_list_validation() {
-    use crate::infra::container_count;
-    assert_eq!(container_count(b"[]").ok(), Some(0));
-    assert_eq!(
-        container_count(br#"[{"Id":"container-1","ImageID":"image-1"},{"Id":"container-2","ImageID":"image-2"}]"#).ok(),
-        Some(2)
-    );
-    let invalid = "Invalid Docker response, is it Docker really a daemon?";
-    for body in [
-        &br#"{"message":"not a container list"}"#[..],
-        br#"[{"Id":"container-1"}]"#,
-    ] {
-        assert_eq!(
-            container_count(body)
-                .err()
-                .map(|e| e.to_string())
-                .as_deref(),
-            Some(invalid)
-        );
-    }
-}
-
-#[tokio::test]
-async fn raw_http_get_parses_status_and_body() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    for (response, expect) in [
-        (
-            "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n[]",
-            Ok("[]"),
-        ),
-        (
-            "HTTP/1.0 404 Not Found\r\n\r\nnope",
-            Err("Docker daemon returned: HTTP/1.0 404 Not Found"),
-        ),
-    ] {
-        let (client, mut server) = tokio::io::duplex(4096);
-        let srv = tokio::spawn(async move {
-            let mut req = [0u8; 1024];
-            let n = server.read(&mut req).await.expect("read");
-            assert!(
-                String::from_utf8_lossy(&req[..n])
-                    .starts_with("GET /containers/json?all=true HTTP/1.0\r\n")
-            );
-            server.write_all(response.as_bytes()).await.expect("write");
-        });
-        let got = crate::infra::raw_http_get(client, "/containers/json?all=true").await;
-        srv.await.expect("server");
-        match expect {
-            Ok(body) => assert_eq!(got.ok().as_deref(), Some(body.as_bytes())),
-            Err(msg) => assert_eq!(got.err().map(|e| e.to_string()).as_deref(), Some(msg)),
-        }
-    }
-}
-
 #[tokio::test]
 async fn websocket_forwards_live_events_and_remote_browser_test_connects() {
     use futures::StreamExt;
@@ -1081,16 +1041,21 @@ async fn websocket_forwards_live_events_and_remote_browser_test_connects() {
     let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str())
         .await
         .expect("ws connect");
-    // The subscription starts in the upgrade task; resend until the frame arrives.
+    // The subscription starts in the upgrade task; resend within an overall deadline until the frame arrives.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
     let frame = loop {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no live event frame within 10 s"
+        );
         ctx.state
             .events
             .send(LiveEvent::MonitorDeleted { id: 42 })
             .ok();
-        if let Ok(Some(msg)) =
-            tokio::time::timeout(std::time::Duration::from_millis(200), ws.next()).await
-        {
-            break msg.expect("frame");
+        match tokio::time::timeout(std::time::Duration::from_millis(200), ws.next()).await {
+            Ok(Some(msg)) => break msg.expect("frame"),
+            Ok(None) => panic!("websocket closed"),
+            Err(_) => {}
         }
     };
     let v: Value = serde_json::from_str(frame.to_text().expect("text")).expect("json");
@@ -1106,4 +1071,233 @@ async fn websocket_forwards_live_events_and_remote_browser_test_connects() {
         msg.ok().map(|m| m.msg).as_deref(),
         Some("Connected Successfully.")
     );
+}
+
+/// Auth extractor whose verdict a test can flip, to check that open sockets re-validate their session.
+static SESSION_OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+struct FlagAuth;
+
+impl FromRequestParts<AppState> for FlagAuth {
+    type Rejection = StatusCode;
+    async fn from_request_parts(_: &mut Parts, _: &AppState) -> Result<Self, StatusCode> {
+        if SESSION_OK.load(std::sync::atomic::Ordering::SeqCst) {
+            Ok(FlagAuth)
+        } else {
+            Err(StatusCode::UNAUTHORIZED)
+        }
+    }
+}
+
+#[tokio::test]
+async fn websocket_closes_when_session_is_revoked_and_never_forwards_logged_out() {
+    use futures::StreamExt;
+    let _g = LOCK.lock().await;
+    let ctx = setup().await;
+    SESSION_OK.store(true, std::sync::atomic::Ordering::SeqCst);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let url = format!("ws://{}/api/ws", listener.local_addr().expect("addr"));
+    let app = crate::routes::<FlagAuth>().with_state(ctx.state.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str())
+        .await
+        .expect("ws connect");
+
+    // Session still valid: LoggedOut is swallowed, the socket stays open and keeps forwarding.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no frame within 10 s"
+        );
+        ctx.state.events.send(LiveEvent::LoggedOut).ok();
+        ctx.state.events.send(LiveEvent::MaintenanceChanged).ok();
+        match tokio::time::timeout(std::time::Duration::from_millis(200), ws.next()).await {
+            Ok(Some(msg)) => {
+                let v: Value = serde_json::from_str(msg.expect("frame").to_text().expect("text"))
+                    .expect("json");
+                assert_eq!(v["event"], "maintenance_changed");
+                break;
+            }
+            Ok(None) => panic!("closed while the session was valid"),
+            Err(_) => {}
+        }
+    }
+
+    SESSION_OK.store(false, std::sync::atomic::Ordering::SeqCst);
+    ctx.state.events.send(LiveEvent::LoggedOut).ok();
+    let closed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while let Some(msg) = ws.next().await {
+            match msg {
+                Ok(m) if m.is_close() => return true,
+                Ok(m) => {
+                    let v: Value =
+                        serde_json::from_str(m.to_text().unwrap_or_default()).unwrap_or_default();
+                    assert_ne!(v["event"], "logged_out", "LoggedOut must not be forwarded");
+                }
+                Err(_) => return true,
+            }
+        }
+        true
+    })
+    .await;
+    SESSION_OK.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        closed.ok(),
+        Some(true),
+        "socket closes once the session is gone"
+    );
+}
+
+#[tokio::test]
+async fn revision2_routes_and_group_cascade() {
+    let _g = LOCK.lock().await;
+    let mut ctx = setup().await;
+
+    // Path / query extraction errors are ApiError JSON too.
+    let (st, err) = ctx.call("GET", "/api/monitors/abc", None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(
+        err["error"].as_str().is_some_and(|e| !e.is_empty()),
+        "{err}"
+    );
+    let (st, err) = ctx
+        .call("GET", "/api/important-heartbeats?page=x", None)
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(err["error"].is_string(), "{err}");
+
+    // path_name and group pause/resume cascade.
+    let (_, g) = ctx
+        .call(
+            "POST",
+            "/api/monitors",
+            Some(json!({"name": unique("pg"), "type": "group"})),
+        )
+        .await;
+    let gid = g["id"].as_i64().expect("id");
+    let (_, c) = ctx
+        .call(
+            "POST",
+            "/api/monitors",
+            Some(json!({"name": unique("pc"), "parent_id": gid})),
+        )
+        .await;
+    let cid = c["id"].as_i64().expect("id");
+    assert_eq!(
+        c["path_name"],
+        format!(
+            "{} / {}",
+            g["name"].as_str().unwrap_or_default(),
+            c["name"].as_str().unwrap_or_default()
+        )
+    );
+    ctx.commands();
+    ctx.call("POST", &format!("/api/monitors/{gid}/pause"), None)
+        .await;
+    let cmds = ctx.commands();
+    assert!(
+        cmds.contains(&EngineCmd::Stop(gid)) && cmds.contains(&EngineCmd::Stop(cid)),
+        "{cmds:?}"
+    );
+    let (_, c2) = ctx.call("GET", &format!("/api/monitors/{cid}"), None).await;
+    assert_eq!(c2["active"], false);
+
+    // An edit never re-activates a paused monitor.
+    let mut edit = c2.clone();
+    edit["active"] = json!(true);
+    let (_, c3) = ctx
+        .call("PUT", &format!("/api/monitors/{cid}"), Some(edit))
+        .await;
+    assert_eq!(c3["active"], false);
+    assert_eq!(ctx.commands(), vec![EngineCmd::Stop(cid)]);
+
+    ctx.call("POST", &format!("/api/monitors/{gid}/resume"), None)
+        .await;
+    let cmds = ctx.commands();
+    assert!(
+        cmds.contains(&EngineCmd::Restart(gid)) && cmds.contains(&EngineCmd::Restart(cid)),
+        "{cmds:?}"
+    );
+
+    // Important heartbeats across all monitors, newest first.
+    for (id, mins) in [(gid, 2), (cid, 1)] {
+        sqlx::query("INSERT INTO heartbeats (monitor_id, status, time, important) VALUES ($1, 1, now() + make_interval(days => 1000, mins => $2), TRUE)")
+            .bind(id)
+            .bind(mins)
+            .execute(&ctx.state.db)
+            .await
+            .expect("beat");
+    }
+    let (_, page) = ctx
+        .call("GET", "/api/important-heartbeats?per_page=2", None)
+        .await;
+    assert_eq!(page["items"][0]["monitor_id"], gid);
+    assert_eq!(page["items"][1]["monitor_id"], cid);
+    assert!(page["total"].as_i64().unwrap_or_default() >= 2);
+
+    // VAPID key: generated once, then stable.
+    let (st, k1) = ctx.call("GET", "/api/webpush/vapid-public-key", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let (_, k2) = ctx.call("GET", "/api/webpush/vapid-public-key", None).await;
+    assert!(k1["key"].as_str().is_some_and(|k| !k.is_empty()));
+    assert_eq!(k1, k2);
+
+    let (_, info) = ctx.call("GET", "/api/server-info", None).await;
+    assert!(info["is_container"].is_boolean());
+}
+
+#[tokio::test]
+async fn backup_rejects_parent_cycles_and_repairs_entry_page() {
+    let _g = LOCK.lock().await;
+    let ctx = setup().await;
+    // A monitor of our own: a rejected overwrite must leave it in place (other test binaries share the DB,
+    // so the global monitor count is not stable).
+    let (_, keep) = ctx
+        .call(
+            "POST",
+            "/api/monitors",
+            Some(json!({"name": unique("keep")})),
+        )
+        .await;
+    let keep_id = keep["id"].as_i64().expect("id");
+    let (_, mut backup) = ctx.call("GET", "/api/backup/export", None).await;
+    backup["monitors"] =
+        json!([{"id": 900001, "name": unique("self"), "type": "group", "parent_id": 900001}]);
+    let (st, err) = ctx
+        .call(
+            "POST",
+            "/api/backup/import",
+            Some(json!({"data": backup, "mode": "overwrite"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{err}");
+    let (st, kept) = ctx
+        .call("GET", &format!("/api/monitors/{keep_id}"), None)
+        .await;
+    assert_eq!(
+        (st, &kept["name"]),
+        (StatusCode::OK, &keep["name"]),
+        "nothing deleted"
+    );
+
+    kuma_state::set_setting(&ctx.state.db, "entryPage", &json!("statusPage-gone-page"))
+        .await
+        .expect("setting");
+    backup["monitors"] = json!([]);
+    backup["status_pages"] = json!([]);
+    let (st, err) = ctx
+        .call(
+            "POST",
+            "/api/backup/import",
+            Some(json!({"data": backup, "mode": "overwrite"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{err}");
+    let entry = kuma_state::get_setting(&ctx.state.db, "entryPage")
+        .await
+        .expect("setting");
+    assert_eq!(entry, Some(json!("dashboard")));
 }

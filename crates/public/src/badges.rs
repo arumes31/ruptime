@@ -118,19 +118,20 @@ fn duration_hours(duration: &str) -> Result<i64, Fail> {
         .map_err(|_| Fail(format!("Invalid duration: {duration}")))?;
     let hours = match unit {
         // shortcut: kuma-engine works in whole hours, so minute windows round up to the next hour.
-        "m" => (n + 59) / 60,
-        "h" => n,
-        "d" => n * 24,
-        "w" => n * 7 * 24,
-        "M" => n * 30 * 24,
-        "y" => n * 365 * 24,
+        // (minute windows need a minute-based engine API; see the public agent's report)
+        "m" => Some(n / 60 + i64::from(n % 60 != 0)),
+        "h" => Some(n),
+        "d" => n.checked_mul(24),
+        "w" => n.checked_mul(7 * 24),
+        "M" => n.checked_mul(30 * 24),
+        "y" => n.checked_mul(365 * 24),
         _ => {
             return Err(Fail(format!(
                 "Unsupported unit ({unit}) for badge duration {duration}"
             )));
         }
     };
-    Ok(hours)
+    hours.ok_or_else(|| Fail(format!("Invalid duration: {duration}")))
 }
 
 /// The label text before the unit (`requestedDuration.slice(0, -1)`), so "7d" reads "7" like upstream.
@@ -266,14 +267,19 @@ pub async fn avg_response(
     let p = |k| param(&q, k);
     let style = p("style").unwrap_or(DEFAULT_STYLE);
     let id = monitor_id(&path)?;
-    // shortcut: upstream turns a non-numeric duration into NaN; here it falls back to the 24h default.
-    let hours = path
-        .get("duration")
-        .and_then(|d| parse_int(d))
-        .unwrap_or(24)
-        .min(720);
+    // upstream: `Math.min(parseInt(duration), 720)`; NaN or a negative number fails in getDataByDuration.
+    let hours = match path.get("duration") {
+        None => Ok(24),
+        Some(d) => match parse_int(d) {
+            Some(h) if h >= 0 => Ok(h.min(720)),
+            Some(h) => Err(format!("Invalid duration: {h}h")),
+            None => Err("Invalid duration: NaNh".to_string()),
+        },
+    };
     let mut v = Values::na(style);
-    let avg = if is_monitor_public(&state.db, id).await? {
+    let public = is_monitor_public(&state.db, id).await?;
+    let hours = if public { hours.map_err(Fail)? } else { 24 };
+    let avg = if public {
         kuma_engine::uptime::avg_ping(&state.db, id, hours)
             .await?
             .filter(|a| *a != 0.0)
@@ -400,6 +406,8 @@ mod tests {
         assert_eq!(duration_hours("1y").ok(), Some(8760));
         assert!(duration_hours("h").is_err());
         assert!(duration_hours("5x").is_err());
+        assert!(duration_hours("9223372036854775807d").is_err());
+        assert_eq!(duration_hours("90m").ok(), Some(2));
         assert_eq!(duration_number("7d"), "7");
         let path = HashMap::from([("duration".to_string(), "48".to_string())]);
         assert_eq!(duration_param(&path), "48h");

@@ -18,7 +18,11 @@ fn compose(config: &JsonMap, ctx: &NotifyContext) -> Value {
     };
     let mut text = json!({"content": format!("{title}\n{}", ctx.msg)});
     let list = cfg_str(config, "weComMentionedMobileList");
-    let mobiles: Vec<&str> = list.split(',').map(str::trim).filter(|m| !m.is_empty()).collect();
+    let mobiles: Vec<&str> = list
+        .split(',')
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .collect();
     if !mobiles.is_empty() {
         text["mentioned_mobile_list"] = json!(mobiles);
     }
@@ -42,7 +46,10 @@ impl Notifier for Wecom {
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
-        let url = api(&format!("https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key={}", cfg_str(config, "weComBotKey")));
+        let url = api(&format!(
+            "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key={}",
+            cfg_str(config, "weComBotKey")
+        ));
         post_json(&ctx.http, &url, &compose(config, ctx)).await?;
         Ok(SENT.into())
     }
@@ -57,9 +64,15 @@ mod tests {
     async fn test_message() {
         let m = mock(200, r#"{"errcode":0}"#).await;
         let c = cfg(json!({"weComBotKey": "abc", "weComMentionedMobileList": " 138 , ,@all"}));
-        assert_eq!(Wecom.send(&c, &ctx_test()).await.ok().as_deref(), Some(SENT));
+        assert_eq!(
+            Wecom.send(&c, &ctx_test()).await.ok().as_deref(),
+            Some(SENT)
+        );
         let r = m.one();
-        assert_eq!((r.method.as_str(), r.path()), ("POST", "/cgi-bin/webhook/send"));
+        assert_eq!(
+            (r.method.as_str(), r.path()),
+            ("POST", "/cgi-bin/webhook/send")
+        );
         assert_eq!(r.query(), vec![("key".into(), "abc".into())]);
         assert_eq!(
             r.json(),
@@ -74,7 +87,14 @@ mod tests {
         Wecom.send(&c, &ctx_down()).await.ok();
         Wecom.send(&c, &ctx_up()).await.ok();
         let r = m.reqs();
-        assert_eq!(r[0].json()["text"], json!({"content": "UptimeKuma Monitor Down\n[My Site] [🔴 Down] connection refused"}));
-        assert!(r[1].json()["text"]["content"].as_str().is_some_and(|s| s.starts_with("UptimeKuma Monitor Up\n")));
+        assert_eq!(
+            r[0].json()["text"],
+            json!({"content": "UptimeKuma Monitor Down\n[My Site] [🔴 Down] connection refused"})
+        );
+        assert!(
+            r[1].json()["text"]["content"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("UptimeKuma Monitor Up\n"))
+        );
     }
 }

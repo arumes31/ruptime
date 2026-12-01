@@ -29,10 +29,12 @@ pub(crate) fn routes<A: Auth>() -> Router<AppState> {
         )
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(default)]
+/// Every collection is required (export always writes them all, possibly empty), so a truncated or
+/// foreign document is rejected before overwrite deletes anything.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Backup {
     pub version: String,
+    #[serde(default)]
     pub created_at: Option<DateTime<Utc>>,
     pub monitors: Vec<Monitor>,
     pub notifications: Vec<Notification>,
@@ -44,19 +46,46 @@ pub(crate) struct Backup {
     pub maintenance: Vec<Maintenance>,
 }
 
+/// All reads run in one REPEATABLE READ snapshot, so links never point at rows deleted mid-export.
 pub(crate) async fn export(s: &AppState) -> Result<Backup> {
-    Ok(Backup {
+    let mut tx = s.db.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let backup = Backup {
         version: env!("CARGO_PKG_VERSION").into(),
         created_at: Some(Utc::now()),
-        monitors: monitors::list(&s.db).await?,
-        notifications: notifications::list(&s.db).await?,
-        tags: notifications::list_tags(&s.db).await?,
-        proxies: infra::list_proxies(&s.db).await?,
-        docker_hosts: infra::list_docker(&s.db).await?,
-        remote_browsers: infra::list_browsers(&s.db).await?,
-        status_pages: status_pages::list(&s.db).await?,
-        maintenance: maintenance::list(&s.db).await?,
-    })
+        monitors: monitors::list(&mut tx).await?,
+        notifications: notifications::list(&mut tx).await?,
+        tags: notifications::list_tags(&mut tx).await?,
+        proxies: infra::list_proxies(&mut tx).await?,
+        docker_hosts: infra::list_docker(&mut tx).await?,
+        remote_browsers: infra::list_browsers(&mut tx).await?,
+        status_pages: status_pages::list(&mut tx).await?,
+        maintenance: maintenance::list(&mut tx).await?,
+    };
+    tx.commit().await?;
+    Ok(backup)
+}
+
+/// Reject parent chains that loop (including a monitor that is its own parent) before writing anything.
+fn check_hierarchy(monitors: &[Monitor]) -> Result<()> {
+    let parents: HashMap<i64, i64> = monitors
+        .iter()
+        .filter_map(|m| m.parent_id.map(|p| (m.id, p)))
+        .collect();
+    for m in monitors {
+        let mut seen = vec![m.id];
+        let mut next = parents.get(&m.id);
+        while let Some(&p) = next {
+            if seen.contains(&p) {
+                return Err(bad(format!("Invalid Monitor Group: {}", m.name)));
+            }
+            seen.push(p);
+            next = parents.get(&p);
+        }
+    }
+    Ok(())
 }
 
 /// Id of an existing row matching `key` (skip mode identity: name / slug / title).
@@ -87,6 +116,7 @@ pub(crate) async fn import(s: &AppState, mut data: Backup, mode: &str) -> Result
     for m in &mut data.monitors {
         monitors::validate(s, m)?;
     }
+    check_hierarchy(&data.monitors)?;
     for n in &data.notifications {
         notifications::check_provider(s, n)?;
     }
@@ -348,16 +378,27 @@ pub(crate) async fn import(s: &AppState, mut data: Backup, mode: &str) -> Result
             .collect();
         maintenance::save(&mut tx, &mt, None).await?;
     }
+    // An entry page whose status page did not survive the import falls back to the dashboard.
+    sqlx::query(
+        "UPDATE settings SET value = '\"dashboard\"' WHERE key = 'entryPage' AND value #>> '{}' LIKE 'statusPage-%'          AND NOT EXISTS (SELECT 1 FROM status_pages WHERE 'statusPage-' || slug = settings.value #>> '{}')",
+    )
+    .execute(&mut *tx)
+    .await?;
+    // Read the new monitors before commit so nothing fallible sits between commit and the notifications.
+    let new_monitors: Vec<Monitor> = monitors::list(&mut tx)
+        .await?
+        .into_iter()
+        .filter(|m| created.contains(&m.id))
+        .collect();
     tx.commit().await?;
 
     for id in old_monitors {
         engine(s, EngineCmd::Stop(id));
         emit(s, LiveEvent::MonitorDeleted { id });
     }
-    for id in created {
-        let m = monitors::get_one(&s.db, id).await?;
+    for m in new_monitors {
         if m.active {
-            engine(s, EngineCmd::Restart(id));
+            engine(s, EngineCmd::Restart(m.id));
         }
         emit(s, LiveEvent::MonitorChanged(m));
     }
