@@ -1,8 +1,8 @@
 //! Notification provider `telnyx`. Upstream: server/notification-providers/telnyx.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{SENT, cfg_bool, cfg_str, send};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, cfg_bool, cfg_str, send};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 use crate::util::{api, copy_keys};

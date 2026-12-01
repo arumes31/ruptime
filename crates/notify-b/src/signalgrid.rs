@@ -1,8 +1,8 @@
 //! Notification provider `signalgrid`. Upstream: server/notification-providers/signalgrid.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap, Status};
-use kuma_plugin::notify_util::{SENT, cfg_str, json_body, send, status};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, cfg_str, json_body, send, status};
+use ruptime_plugin::ruptime_core::{Field, JsonMap, Status};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::Value;
 
 use crate::util::api;
@@ -32,7 +32,7 @@ impl Notifier for Signalgrid {
         let (kind, title) = match status(ctx) {
             Some(Status::Down) => ("CRIT", format!("{name} Down")),
             Some(Status::Up) => ("SUCCESS", format!("{name} Up")),
-            _ => ("INFO", "Uptime Kuma".to_string()),
+            _ => ("INFO", "ruptime".to_string()),
         };
         let form = [
             ("client_key", cfg_str(config, "signalgridClientKey")),
@@ -112,6 +112,6 @@ mod tests {
         assert_eq!(e.as_deref(), Some("invalid key"));
         let f = m.one().form();
         assert!(f.contains(&("type".into(), "INFO".into())));
-        assert!(f.contains(&("title".into(), "Uptime Kuma".into())));
+        assert!(f.contains(&("title".into(), "ruptime".into())));
     }
 }

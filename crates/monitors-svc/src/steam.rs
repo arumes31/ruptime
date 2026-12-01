@@ -2,8 +2,8 @@
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::{CheckContext, CheckResult, MonitorType};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::{CheckContext, CheckResult, MonitorType};
 use serde_json::Value;
 
 use crate::util::elapsed_ms;

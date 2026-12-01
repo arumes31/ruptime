@@ -5,9 +5,9 @@ use crate::components::modal::Modal;
 use crate::components::tags::TAG_COLORS;
 use crate::components::toast::{toast_error, toast_result};
 use crate::i18n::t;
-use kuma_core::Tag;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use ruptime_core::Tag;
 
 #[component]
 pub fn TagsSettings() -> impl IntoView {

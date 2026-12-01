@@ -1,8 +1,8 @@
 //! Notification provider `alerta`. Upstream: server/notification-providers/alerta.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{self as nu, cfg_str};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{self as nu, cfg_str};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 pub struct Alerta;
@@ -33,11 +33,11 @@ impl Notifier for Alerta {
             "environment": cfg_str(config, "alertaEnvironment"),
             "severity": "critical",
             "correlate": [],
-            "service": ["UptimeKuma"],
+            "service": ["ruptime"],
             "value": "Timeout",
-            "tags": ["uptimekuma"],
+            "tags": ["ruptime"],
             "attributes": {},
-            "origin": "uptimekuma",
+            "origin": "ruptime",
             "type": "exceptionAlert",
         });
         let monitor = ctx.monitor.as_ref().filter(|_| ctx.heartbeat.is_some());
@@ -45,11 +45,11 @@ impl Notifier for Alerta {
             Some(m) => json!({
                 "correlate": ["service_up", "service_down"],
                 "event": m.kind,
-                "group": format!("uptimekuma-{}", m.kind),
+                "group": format!("ruptime-{}", m.kind),
                 "resource": m.name,
             }),
             None => {
-                json!({"event": "msg", "text": ctx.msg, "group": "uptimekuma-msg", "resource": "Message"})
+                json!({"event": "msg", "text": ctx.msg, "group": "ruptime-msg", "resource": "Message"})
             }
         };
         // Object.assign(target, data): `data` keys win, as upstream

@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
-use kuma_plugin::NotifyContext;
-use kuma_plugin::kuma_core::{Heartbeat, JsonMap, Monitor, Status};
+use ruptime_plugin::NotifyContext;
+use ruptime_plugin::ruptime_core::{Heartbeat, JsonMap, Monitor, Status};
 use serde_json::Value;
 
 #[derive(Debug, Clone)]

@@ -1,6 +1,6 @@
 //! GET /metrics: Prometheus text format with upstream's metric names, help texts and labels (server/prometheus.js).
 //! Upstream keeps prom-client gauges in memory and updates them on every beat; here the values are read from the
-//! database per scrape (latest beat, monitor_tls_info, kuma-engine uptime). Node process / HTTP metrics are omitted.
+//! database per scrape (latest beat, monitor_tls_info, ruptime-engine uptime). Node process / HTTP metrics are omitted.
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -10,7 +10,7 @@ use axum::extract::{ConnectInfo, State};
 use axum::http::{Extensions, HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
-use kuma_state::AppState;
+use ruptime_state::AppState;
 use sqlx::{PgPool, Row};
 
 use crate::badge::js_num;
@@ -110,7 +110,7 @@ async fn authorized(db: &PgPool, headers: &HeaderMap) -> bool {
     let Some((_, key)) = decoded.split_once(':') else {
         return false;
     };
-    kuma_auth::verify_api_key(db, key).await.is_some()
+    ruptime_auth::verify_api_key(db, key).await.is_some()
 }
 
 /// upstream `Prometheus.sanitizeForPrometheus`.
@@ -271,9 +271,9 @@ async fn render(db: &PgPool) -> anyhow::Result<String> {
             }
         }
 
-        let summary = kuma_engine::uptime::summary(db, id).await?;
-        let avg_30d = kuma_engine::uptime::avg_ping(db, id, 720).await?;
-        let avg_1y = kuma_engine::uptime::avg_ping(db, id, 8760).await?;
+        let summary = ruptime_engine::uptime::summary(db, id).await?;
+        let avg_30d = ruptime_engine::uptime::avg_ping(db, id, 720).await?;
+        let avg_1y = ruptime_engine::uptime::avg_ping(db, id, 8760).await?;
         for (window, ping) in [
             ("1d", summary.avg_ping_24h),
             ("30d", avg_30d),

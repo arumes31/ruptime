@@ -4,10 +4,10 @@
 //! Dates: `start_date`/`end_date` are UTC instants. The form edits them as wall-clock time in the maintenance's
 //! timezone (the chosen zone, the server zone for SAME_AS_SERVER), converted with the browser's Intl data.
 use chrono::{Duration, NaiveDateTime};
-use kuma_core::{Maintenance, ServerInfo, StatusPage};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::hooks::{use_navigate, use_params_map};
+use ruptime_core::{Maintenance, ServerInfo, StatusPage};
 use serde_json::Value;
 
 use crate::api;

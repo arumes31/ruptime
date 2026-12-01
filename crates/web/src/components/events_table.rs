@@ -1,7 +1,7 @@
 //! Important-events table and a pager (upstream DashboardHome.vue / Details.vue tables).
-use kuma_core::Heartbeat;
 use leptos::prelude::*;
 use leptos_router::components::A;
+use ruptime_core::Heartbeat;
 
 use super::format::fmt_datetime;
 use super::status_badge::StatusBadge;

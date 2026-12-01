@@ -1,8 +1,8 @@
 //! TLS info storage and certificate expiry notifications (upstream `updateTlsInfo`,
 //! `checkCertExpiryNotifications`, `sendCertNotificationByTargetDays`).
-use kuma_core::{Monitor, Notification};
-use kuma_plugin::{NotifyContext, TlsInfo};
-use kuma_state::AppState;
+use ruptime_core::{Monitor, Notification};
+use ruptime_plugin::{NotifyContext, TlsInfo};
+use ruptime_state::AppState;
 use sqlx::{PgPool, Row};
 
 pub(crate) async fn load(db: &PgPool, monitor_id: i64) -> anyhow::Result<Option<TlsInfo>> {
@@ -63,7 +63,7 @@ fn common_name(subject: &str) -> &str {
 /// Day thresholds from setting `key` (`tlsExpiryNotifyDays`, `domainExpiryNotifyDays`), reset to
 /// the upstream default [7, 14, 21] when missing or invalid.
 pub(crate) async fn notify_days(db: &PgPool, key: &str) -> anyhow::Result<Vec<i64>> {
-    let value = kuma_state::get_setting(db, key).await?;
+    let value = ruptime_state::get_setting(db, key).await?;
     let parsed = value.as_ref().and_then(|v| match v {
         serde_json::Value::String(s) => serde_json::from_str::<Vec<i64>>(s).ok(),
         other => serde_json::from_value::<Vec<i64>>(other.clone()).ok(),
@@ -71,7 +71,7 @@ pub(crate) async fn notify_days(db: &PgPool, key: &str) -> anyhow::Result<Vec<i6
     match parsed {
         Some(days) => Ok(days),
         None => {
-            kuma_state::set_setting(db, key, &serde_json::json!([7, 14, 21])).await?;
+            ruptime_state::set_setting(db, key, &serde_json::json!([7, 14, 21])).await?;
             Ok(vec![7, 14, 21])
         }
     }

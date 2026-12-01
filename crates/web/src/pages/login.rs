@@ -1,8 +1,8 @@
 //! Login with optional 2FA token step (upstream components/Login.vue). OWNER: web-core agent.
-use kuma_core::{AuthStatus, LoginRequest, LoginResponse};
 use leptos::prelude::*;
 use leptos_router::NavigateOptions;
 use leptos_router::hooks::use_navigate;
+use ruptime_core::{AuthStatus, LoginRequest, LoginResponse};
 
 use crate::i18n::t;
 use crate::{api, state};

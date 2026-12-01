@@ -1,8 +1,8 @@
 //! Notification provider `MicrosoftGraph`. Upstream: server/notification-providers/microsoft-graph.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{self as nu, cfg_bool, cfg_str, encode_uri_component as enc};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{self as nu, cfg_bool, cfg_str, encode_uri_component as enc};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 pub struct MicrosoftGraph;
@@ -30,7 +30,7 @@ impl Notifier for MicrosoftGraph {
                 .required()
                 .placeholder("alerts@example.com")
                 .help("User principal name or e-mail address of the mailbox used to send mail."),
-            Field::text("msGraphTo", "To Email").placeholder("example2@kuma.pet, example3@kuma.pet"),
+            Field::text("msGraphTo", "To Email").placeholder("example2@ruptime.pet, example3@ruptime.pet"),
             Field::text("msGraphCC", "CC"),
             Field::text("msGraphBCC", "BCC"),
             Field::text("customSubject", "Custom Subject").help("leave blank for default subject"),
@@ -206,15 +206,15 @@ mod tests {
             json!({"msGraphTo": "a@example.com", "customSubject": "Subject {{ msg }}", "customBody": "<b>{{ msg }}</b>", "htmlBody": true}),
         );
         let ctx = NotifyContext {
-            msg: "Uptime Kuma Testing".into(),
+            msg: "ruptime Testing".into(),
             ..test_ctx()
         };
         send_to(&login.url, &graph.url, &c, &ctx).await.ok();
         let m = graph.one().json();
-        assert_eq!(m["message"]["subject"], "Subject Uptime Kuma Testing");
+        assert_eq!(m["message"]["subject"], "Subject ruptime Testing");
         assert_eq!(
             m["message"]["body"],
-            json!({"contentType": "HTML", "content": "<b>Uptime Kuma Testing</b>"})
+            json!({"contentType": "HTML", "content": "<b>ruptime Testing</b>"})
         );
     }
 

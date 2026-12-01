@@ -4,9 +4,9 @@ use std::time::{Duration, Instant};
 
 use gamedig::games::query::query_with_timeout_and_extra_settings;
 use gamedig::{GAMES, TimeoutSettings};
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, FieldKind, SelectOption};
-use kuma_plugin::{CheckContext, CheckResult, MonitorType};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::ruptime_core::{Field, FieldKind, SelectOption};
+use ruptime_plugin::{CheckContext, CheckResult, MonitorType};
 
 use crate::util::{cfg_str, elapsed_ms};
 
@@ -93,10 +93,10 @@ mod tests {
 
     #[tokio::test]
     async fn unreachable_server_rejects() {
-        let mut config = kuma_plugin::kuma_core::JsonMap::new();
+        let mut config = ruptime_plugin::ruptime_core::JsonMap::new();
         config.insert("game".into(), "teamfortress2".into());
         let ctx = CheckContext {
-            monitor: kuma_plugin::kuma_core::Monitor {
+            monitor: ruptime_plugin::ruptime_core::Monitor {
                 kind: "gamedig".into(),
                 hostname: Some("127.0.0.1".into()),
                 port: Some(1),

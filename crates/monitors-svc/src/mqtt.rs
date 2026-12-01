@@ -1,8 +1,8 @@
 //! Monitor type `mqtt`. Upstream: server/monitor-types/mqtt.js.
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{ConditionVariable, Field, JsonMap, Monitor};
-use kuma_plugin::{CheckContext, CheckResult, MonitorType};
 use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS, SubscribeReasonCode, Transport};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::ruptime_core::{ConditionVariable, Field, JsonMap, Monitor};
+use ruptime_plugin::{CheckContext, CheckResult, MonitorType};
 use serde_json::Value;
 
 use crate::util::{
@@ -59,7 +59,7 @@ async fn receive(m: &Monitor, topic: &str) -> anyhow::Result<(String, String)> {
         port,
         &cfg_str(m, "mqttWebsocketPath"),
     );
-    let client_id = format!("uptime-kuma_{:08x}", rand::random::<u32>());
+    let client_id = format!("ruptime_{:08x}", rand::random::<u32>());
     let mut opts = MqttOptions::new(client_id, addr, port);
     let (user, pass) = (cfg_str(m, "mqttUsername"), cfg_str(m, "mqttPassword"));
     if !user.is_empty() || !pass.is_empty() {

@@ -1,8 +1,8 @@
 //! Notification provider `line`. Upstream: server/notification-providers/line.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap, Status};
-use kuma_plugin::notify_util::{self as nu, cfg_str};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{self as nu, cfg_str};
+use ruptime_plugin::ruptime_core::{Field, JsonMap, Status};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::json;
 
 const BASE: &str = "https://api.line.me";
@@ -25,7 +25,7 @@ async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::R
                 .map(|m| m.name.as_str())
                 .unwrap_or_default();
             format!(
-                "UptimeKuma Alert: {label}\nName: {name} \n{}\nTime ({}): {}",
+                "ruptime Alert: {label}\nName: {name} \n{}\nTime ({}): {}",
                 hb["msg"].as_str().unwrap_or_default(),
                 hb["timezone"].as_str().unwrap_or_default(),
                 hb["localDateTime"].as_str().unwrap_or_default()
@@ -96,13 +96,13 @@ mod tests {
         );
         assert_eq!(
             r[1].json()["messages"][0]["text"],
-            "UptimeKuma Alert: [🔴 Down]\nName: My Site \nbeat msg\nTime (UTC): 2023-11-14 22:13:20"
+            "ruptime Alert: [🔴 Down]\nName: My Site \nbeat msg\nTime (UTC): 2023-11-14 22:13:20"
         );
         assert!(
             r[2].json()["messages"][0]["text"]
                 .as_str()
                 .unwrap_or_default()
-                .starts_with("UptimeKuma Alert: [✅ Up]\n")
+                .starts_with("ruptime Alert: [✅ Up]\n")
         );
     }
 }

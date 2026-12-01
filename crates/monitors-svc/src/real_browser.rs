@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 
 use chromiumoxide::{Browser, BrowserConfig};
 use futures::StreamExt;
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::{CheckContext, CheckResult, MonitorType};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::{CheckContext, CheckResult, MonitorType};
 use serde_json::Value;
 
 use crate::util::{elapsed_ms, interval_deadline};
@@ -68,19 +68,19 @@ fn allowed_executables() -> Vec<String> {
 }
 
 /// Upstream `prepareChromeExecutable`: empty or `#playwright_chromium` = auto-detect; a user path must be
-/// allow-listed unless UPTIME_KUMA_ALLOW_ALL_CHROME_EXEC=1.
+/// allow-listed unless RUPTIME_ALLOW_ALL_CHROME_EXEC=1.
 fn chrome_executable(setting: Option<&str>) -> anyhow::Result<Option<String>> {
     match setting.map(str::trim) {
         None | Some("") => Ok(None),
         Some(s) if s.eq_ignore_ascii_case("#playwright_chromium") => Ok(None),
         Some(s) => {
-            if std::env::var("UPTIME_KUMA_ALLOW_ALL_CHROME_EXEC").as_deref() == Ok("1")
+            if std::env::var("RUPTIME_ALLOW_ALL_CHROME_EXEC").as_deref() == Ok("1")
                 || allowed_executables().iter().any(|a| a == s)
             {
                 Ok(Some(s.to_string()))
             } else {
                 anyhow::bail!(
-                    "This Chromium executable path is not allowed by default. If you are sure this is safe, please add an environment variable UPTIME_KUMA_ALLOW_ALL_CHROME_EXEC=1 to allow it."
+                    "This Chromium executable path is not allowed by default. If you are sure this is safe, please add an environment variable RUPTIME_ALLOW_ALL_CHROME_EXEC=1 to allow it."
                 )
             }
         }
@@ -122,7 +122,7 @@ impl MonitorType for RealBrowser {
         validate_url(&url)?;
         // A fresh profile per local launch, so concurrent checks never share Chrome's process singleton.
         let profile = ctx.remote_browser.is_none().then(|| {
-            std::env::temp_dir().join(format!("kuma-chrome-{:016x}", rand::random::<u64>()))
+            std::env::temp_dir().join(format!("ruptime-chrome-{:016x}", rand::random::<u64>()))
         });
         let (mut browser, mut handler) = match (&ctx.remote_browser, &profile) {
             (Some(rb), _) => Browser::connect(rb.url.clone()).await?,
@@ -213,7 +213,7 @@ mod tests {
             }
         });
         let ctx = CheckContext {
-            monitor: kuma_plugin::kuma_core::Monitor {
+            monitor: ruptime_plugin::ruptime_core::Monitor {
                 kind: "real-browser".into(),
                 url: Some(format!("http://{addr}/")),
                 interval: 30,

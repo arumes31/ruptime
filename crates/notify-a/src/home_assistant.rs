@@ -1,8 +1,8 @@
 //! Notification provider `HomeAssistant`. Upstream: server/notification-providers/home-assistant.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{self as nu, cfg_opt, cfg_str};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{self as nu, cfg_opt, cfg_str};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::json;
 
 pub struct HomeAssistant;
@@ -30,7 +30,7 @@ impl Notifier for HomeAssistant {
             "{}/api/services/notify/{service}",
             ha.trim().trim_end_matches('/')
         );
-        let mut body = json!({"title": "Uptime Kuma", "message": ctx.msg});
+        let mut body = json!({"title": "ruptime", "message": ctx.msg});
         if service != "persistent_notification" {
             // undefined name/status are dropped by JSON.stringify
             let mut data = JsonMap::new();
@@ -40,12 +40,10 @@ impl Notifier for HomeAssistant {
             if let Some(s) = nu::status(ctx) {
                 data.insert("status".into(), i16::from(s).into());
             }
-            data.insert("channel".into(), "Uptime Kuma".into());
-            data.insert(
-                "icon_url".into(),
-                "https://github.com/louislam/uptime-kuma/blob/master/public/icon.png?raw=true"
-                    .into(),
-            );
+            data.insert("channel".into(), "ruptime".into());
+            if let Some(icon) = nu::icon_url(ctx) {
+                data.insert("icon_url".into(), icon.into());
+            }
             body["data"] = data.into();
         }
         let req = ctx
@@ -84,10 +82,9 @@ mod tests {
             ("POST", "/api/services/notify/notify")
         );
         assert_eq!(r[0].header("authorization"), "Bearer tok");
-        let icon = "https://github.com/louislam/uptime-kuma/blob/master/public/icon.png?raw=true";
         assert_eq!(
             r[0].json(),
-            json!({"title": "Uptime Kuma", "message": "Test message", "data": {"channel": "Uptime Kuma", "icon_url": icon}})
+            json!({"title": "ruptime", "message": "Test message", "data": {"channel": "ruptime"}})
         );
         assert_eq!(r[1].json()["data"]["name"], "My Site");
         assert_eq!(r[1].json()["data"]["status"], 0);
@@ -104,7 +101,7 @@ mod tests {
         assert_eq!(r.path(), "/api/services/notify/persistent_notification");
         assert_eq!(
             r.json(),
-            json!({"title": "Uptime Kuma", "message": "[My Site] [✅ Up] beat msg"})
+            json!({"title": "ruptime", "message": "[My Site] [✅ Up] beat msg"})
         );
     }
 }

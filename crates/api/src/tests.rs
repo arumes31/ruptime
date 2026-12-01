@@ -1,4 +1,4 @@
-//! Integration tests against Postgres (DATABASE_URL or postgres://postgres:kuma@localhost:55432/agent_api).
+//! Integration tests against Postgres (DATABASE_URL or postgres://postgres:ruptime@localhost:55432/agent_api).
 //! Routes run with an auth extractor that always passes; one test checks the production router rejects anonymous calls.
 use std::sync::Arc;
 
@@ -7,13 +7,13 @@ use axum::body::Body;
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::http::{Request, StatusCode};
-use kuma_core::{JsonMap, LiveEvent};
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::{
+use ruptime_core::{JsonMap, LiveEvent};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::{
     CheckContext, CheckResult, MonitorRegistry, MonitorType, Notifier, NotifierRegistry,
     NotifyContext,
 };
-use kuma_state::{AppState, Config, EngineCmd};
+use ruptime_state::{AppState, Config, EngineCmd};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, broadcast, mpsc};
 use tower::ServiceExt;
@@ -101,8 +101,10 @@ async fn call(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (St
 
 async fn setup() -> Ctx {
     let url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "postgres://postgres:kuma@localhost:55432/agent_api".into());
-    let db = kuma_state::connect(&url).await.expect("connect + migrate");
+        .unwrap_or_else(|_| "postgres://postgres:ruptime@localhost:55432/agent_api".into());
+    let db = ruptime_state::connect(&url)
+        .await
+        .expect("connect + migrate");
     let (events, events_rx) = broadcast::channel(1024);
     let (engine_tx, engine) = mpsc::unbounded_channel();
     let state = AppState {
@@ -824,7 +826,7 @@ async fn status_pages_groups_domains_and_incidents() {
         (Some(true), Some(false))
     );
 
-    kuma_state::set_setting(
+    ruptime_state::set_setting(
         &ctx.state.db,
         "entryPage",
         &json!(format!("statusPage-{slug}")),
@@ -837,7 +839,7 @@ async fn status_pages_groups_domains_and_incidents() {
             .0,
         StatusCode::NO_CONTENT
     );
-    let entry = kuma_state::get_setting(&ctx.state.db, "entryPage")
+    let entry = ruptime_state::get_setting(&ctx.state.db, "entryPage")
         .await
         .expect("setting");
     assert_eq!(entry, Some(json!("dashboard")));
@@ -1061,7 +1063,7 @@ async fn websocket_forwards_live_events_and_remote_browser_test_connects() {
     let v: Value = serde_json::from_str(frame.to_text().expect("text")).expect("json");
     assert_eq!(v, json!({"event": "monitor_deleted", "data": {"id": 42}}));
 
-    let msg = crate::infra::test_browser(&kuma_core::RemoteBrowser {
+    let msg = crate::infra::test_browser(&ruptime_core::RemoteBrowser {
         id: 0,
         name: "b".into(),
         url,
@@ -1288,7 +1290,7 @@ async fn backup_rejects_parent_cycles_and_repairs_entry_page() {
         "nothing deleted"
     );
 
-    kuma_state::set_setting(&ctx.state.db, "entryPage", &json!("statusPage-gone-page"))
+    ruptime_state::set_setting(&ctx.state.db, "entryPage", &json!("statusPage-gone-page"))
         .await
         .expect("setting");
     backup["monitors"] = json!([]);
@@ -1301,7 +1303,7 @@ async fn backup_rejects_parent_cycles_and_repairs_entry_page() {
         )
         .await;
     assert_eq!(st, StatusCode::NO_CONTENT, "{err}");
-    let entry = kuma_state::get_setting(&ctx.state.db, "entryPage")
+    let entry = ruptime_state::get_setting(&ctx.state.db, "entryPage")
         .await
         .expect("setting");
     assert_eq!(entry, Some(json!("dashboard")));

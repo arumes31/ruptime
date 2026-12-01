@@ -1,3 +1,5 @@
+The translations in lang/*.json are derived from the following MIT-licensed work.
+
 MIT License
 
 Copyright (c) 2021 Louis Lam

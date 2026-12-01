@@ -4,12 +4,12 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Utc};
-use kuma_core::{
+use ruptime_core::{
     DockerHost, Heartbeat, JsonMap, LiveEvent, Monitor, MonitorTag, Notification, Proxy,
     RemoteBrowser, Status,
 };
-use kuma_plugin::{CheckContext, CheckResult, NotifyContext};
-use kuma_state::AppState;
+use ruptime_plugin::{CheckContext, CheckResult, NotifyContext};
+use ruptime_state::AppState;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 
@@ -329,7 +329,7 @@ pub(crate) fn http_client(
 }
 
 async fn setting_string(db: &PgPool, key: &str) -> Option<String> {
-    match kuma_state::get_setting(db, key).await {
+    match ruptime_state::get_setting(db, key).await {
         Ok(Some(Value::String(s))) if !s.is_empty() => Some(s),
         _ => None,
     }

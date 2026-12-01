@@ -1,10 +1,10 @@
 //! Notification provider `GoogleChat`. Upstream: server/notification-providers/google-chat.js
 use std::time::Duration;
 
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap, Status};
-use kuma_plugin::notify_util::{self as nu, cfg_bool, cfg_opt, cfg_str};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{self as nu, cfg_bool, cfg_opt, cfg_str};
+use ruptime_plugin::ruptime_core::{Field, JsonMap, Status};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 pub struct GoogleChat;
@@ -61,7 +61,7 @@ async fn send_with(
     let title = match (&ctx.monitor, &ctx.heartbeat) {
         (Some(m), Some(h)) if h.status == Status::Up => format!("✅ {} is back online", m.name),
         (Some(m), Some(_)) => format!("🔴 {} went down", m.name),
-        _ => "Uptime Kuma Alert".into(),
+        _ => "ruptime Alert".into(),
     };
     let mut widgets =
         vec![json!({"textParagraph": {"text": format!("<b>Message:</b>\n{}", ctx.msg)}})];
@@ -80,7 +80,7 @@ async fn send_with(
             .as_ref()
             .map(|m| format!("/dashboard/{}", m.id))
             .unwrap_or_else(|| "/".into());
-        widgets.push(json!({"buttonList": {"buttons": [{"text": "Visit Uptime Kuma", "onClick": {"openLink": {"url": format!("{base}{path}")}}}]}}));
+        widgets.push(json!({"buttonList": {"buttons": [{"text": "Visit ruptime", "onClick": {"openLink": {"url": format!("{base}{path}")}}}]}}));
     }
     let data = json!({
         "fallbackText": title,
@@ -130,7 +130,7 @@ mod tests {
         let mut c =
             cfg(json!({"googleChatWebhookURL": format!("{}/v1/spaces/x/messages?key=k", m.url)}));
         let mut ctx = down_ctx();
-        ctx.base_url = Some("https://kuma.test".into());
+        ctx.base_url = Some("https://ruptime.test".into());
         assert_eq!(
             GoogleChat.send(&c, &ctx).await.ok().as_deref(),
             Some("Sent Successfully.")
@@ -157,10 +157,10 @@ mod tests {
         );
         assert_eq!(
             w[3]["buttonList"]["buttons"][0]["onClick"]["openLink"]["url"],
-            "https://kuma.test/dashboard/1"
+            "https://ruptime.test/dashboard/1"
         );
         let b = r[1].json();
-        assert_eq!(b["fallbackText"], "Uptime Kuma Alert");
+        assert_eq!(b["fallbackText"], "ruptime Alert");
         assert_eq!(
             b["cardsV2"][0]["card"]["sections"][0]["widgets"],
             json!([{"textParagraph": {"text": "<b>Message:</b>\nTest message"}}])

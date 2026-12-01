@@ -1,6 +1,6 @@
 //! Tag badge and the monitor tag picker (upstream Tag.vue / TagsManager.vue).
-use kuma_core::{MonitorTag, Tag};
 use leptos::prelude::*;
+use ruptime_core::{MonitorTag, Tag};
 
 use super::icons::Icon;
 use super::toast::toast_error;

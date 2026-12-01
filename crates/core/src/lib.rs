@@ -170,7 +170,7 @@ impl Field {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConditionVariable {
     pub id: String,
-    /// Operator ids allowed for this variable (see `conditions` module of kuma-engine).
+    /// Operator ids allowed for this variable (see `conditions` module of ruptime-engine).
     pub operators: Vec<String>,
 }
 

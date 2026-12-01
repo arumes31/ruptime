@@ -2,11 +2,11 @@
 
 FROZEN CONTRACT between UI and server crates. Changes go through the orchestrator.
 Bodies are JSON with the types in `crates/core/src/lib.rs`. Errors: HTTP 4xx/5xx with `ApiError { error }`.
-Auth: session cookie `kuma_session` (HttpOnly, SameSite=Lax), set by login/setup. Every `/api/*` route
-below the "Authenticated" heading requires it (extractor `kuma_auth::AuthUser`), unless the setting
+Auth: session cookie `ruptime_session` (HttpOnly, SameSite=Lax), set by login/setup. Every `/api/*` route
+below the "Authenticated" heading requires it (extractor `ruptime_auth::AuthUser`), unless the setting
 `disableAuth` is true.
 
-## kuma-auth (crate `auth`)
+## ruptime-auth (crate `auth`)
 | Method | Path | Body | Response |
 |---|---|---|---|
 | GET | /api/auth/status | – | AuthStatus |
@@ -27,9 +27,9 @@ below the "Authenticated" heading requires it (extractor `kuma_auth::AuthUser`),
 | POST | /api/api-keys/:id/enable, /disable | – | 204 |
 | DELETE | /api/api-keys/:id | – | 204 |
 
-Public helper used by other crates: `kuma_auth::AuthUser` (axum extractor), `kuma_auth::verify_api_key(&PgPool, &str) -> Option<i64>`.
+Public helper used by other crates: `ruptime_auth::AuthUser` (axum extractor), `ruptime_auth::verify_api_key(&PgPool, &str) -> Option<i64>`.
 
-## kuma-api (crate `api`) — Authenticated
+## ruptime-api (crate `api`) — Authenticated
 | Method | Path | Body | Response |
 |---|---|---|---|
 | GET | /api/ws | – | WebSocket, server sends `LiveEvent` JSON text frames |
@@ -78,7 +78,7 @@ Public helper used by other crates: `kuma_auth::AuthUser` (axum extractor), `kum
 | GET | /api/database/size | – | `{bytes}` |
 | POST | /api/database/shrink | – | 204 |
 
-## kuma-public (crate `public`) — no auth; upstream-compatible paths
+## ruptime-public (crate `public`) — no auth; upstream-compatible paths
 | Method | Path | Response |
 |---|---|---|
 | GET | /api/entry | `{status_page_slug: string?}` — status page mapped to the request Host |
@@ -91,31 +91,31 @@ Public helper used by other crates: `kuma_auth::AuthUser` (axum extractor), `kum
 | GET | /api/badge/:id/status, /uptime/:hours, /ping/:hours, /avg-response/:hours, /cert-exp, /response | SVG (shields-style, query params as upstream) |
 | GET | /metrics | Prometheus text (HTTP basic auth: any user, password = API key; open if auth disabled) |
 
-## kuma-engine (crate `engine`) — library API used by api/public
-- `kuma_engine::run(state, rx)` — scheduler task.
-- `kuma_engine::uptime::summary(&PgPool, monitor_id) -> anyhow::Result<UptimeSummary>`
-- `kuma_engine::uptime::uptime(&PgPool, monitor_id, hours) -> anyhow::Result<f64>`
-- `kuma_engine::uptime::avg_ping(&PgPool, monitor_id, hours) -> anyhow::Result<Option<f64>>`
-- `kuma_engine::uptime::chart(&PgPool, monitor_id, hours) -> anyhow::Result<Vec<ChartPoint>>`
-- `kuma_engine::maintenance::status(&Maintenance, now) -> String` and `is_under_maintenance(&PgPool, monitor_id) -> anyhow::Result<bool>`
-- `kuma_engine::conditions::evaluate(&Value, &JsonMap) -> anyhow::Result<bool>`
-- `kuma_engine::notify::send(&AppState, &Notification, NotifyContext) -> anyhow::Result<String>`
+## ruptime-engine (crate `engine`) — library API used by api/public
+- `ruptime_engine::run(state, rx)` — scheduler task.
+- `ruptime_engine::uptime::summary(&PgPool, monitor_id) -> anyhow::Result<UptimeSummary>`
+- `ruptime_engine::uptime::uptime(&PgPool, monitor_id, hours) -> anyhow::Result<f64>`
+- `ruptime_engine::uptime::avg_ping(&PgPool, monitor_id, hours) -> anyhow::Result<Option<f64>>`
+- `ruptime_engine::uptime::chart(&PgPool, monitor_id, hours) -> anyhow::Result<Vec<ChartPoint>>`
+- `ruptime_engine::maintenance::status(&Maintenance, now) -> String` and `is_under_maintenance(&PgPool, monitor_id) -> anyhow::Result<bool>`
+- `ruptime_engine::conditions::evaluate(&Value, &JsonMap) -> anyhow::Result<bool>`
+- `ruptime_engine::notify::send(&AppState, &Notification, NotifyContext) -> anyhow::Result<String>`
 
 ## Revision 2 (2026-12-01, after the build round)
 Additions agreed after the agents' contract requests:
-- kuma-auth: unchanged routes. Password is required only when switching `disableAuth` false -> true (upstream).
-- kuma-api:
+- ruptime-auth: unchanged routes. Password is required only when switching `disableAuth` false -> true (upstream).
+- ruptime-api:
   - `DELETE /api/monitors/:id?delete_children=true` (upstream deleteChildren).
   - `GET /api/important-heartbeats?page=1&per_page=25` -> Page<Heartbeat> across all monitors, newest first.
-  - `GET /api/webpush/vapid-public-key` -> `{key}`; generates and stores `webpushPublicVapidKey`/`webpushPrivateVapidKey` on first use (`kuma_notify_b::webpush::generate_vapid_keys`).
+  - `GET /api/webpush/vapid-public-key` -> `{key}`; generates and stores `webpushPublicVapidKey`/`webpushPrivateVapidKey` on first use (`ruptime_notify_b::webpush::generate_vapid_keys`).
   - Backup document also has `docker_hosts`, `remote_browsers`.
   - Pause/resume/delete of a group applies to its descendants (engine Stop/Restart per monitor).
-  - `Monitor.path_name` is filled on every read; `ServerInfo.is_container` from `/.dockerenv` or env `KUMA_CONTAINER`.
+  - `Monitor.path_name` is filled on every read; `ServerInfo.is_container` from `/.dockerenv` or env `RUPTIME_CONTAINER`.
   - Path/query extraction errors also return `ApiError` JSON.
   - `/api/ws` closes a socket whose session is no longer valid; `LoggedOut` is never broadcast to everyone.
-- kuma-public: `GET /api/entry-page` -> `{type, statusPageSlug | entryPage}` (upstream). `/metrics` is 404 unless setting `prometheusApiEnabled` is true. Push goes through `kuma_engine::process_push`.
-- kuma-engine:
-  - `kuma_engine::process_push(&AppState, monitor_id, Status, msg: String, ping: Option<f64>) -> anyhow::Result<PushOutcome>` owns push beats (stats, important flags, notifications, live events).
+- ruptime-public: `GET /api/entry-page` -> `{type, statusPageSlug | entryPage}` (upstream). `/metrics` is 404 unless setting `prometheusApiEnabled` is true. Push goes through `ruptime_engine::process_push`.
+- ruptime-engine:
+  - `ruptime_engine::process_push(&AppState, monitor_id, Status, msg: String, ping: Option<f64>) -> anyhow::Result<PushOutcome>` owns push beats (stats, important flags, notifications, live events).
   - Persists `CheckResult.state` per monitor and passes it back as `CheckContext.state`; fills `child_names`, `settings`.
   - Fills `NotifyContext.timezone`/`last_down_time`; copies the VAPID settings into the config of `Webpush` notifications before sending; honours env `NOTIFICATION_PROXY` for the notification HTTP client.
   - Conditions: an array-valued variable passes when any element matches; failure messages per type as upstream.

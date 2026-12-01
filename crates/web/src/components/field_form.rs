@@ -1,10 +1,10 @@
-//! Generic form for plugin-declared fields (`kuma_core::Field`), bound to a JSON object.
+//! Generic form for plugin-declared fields (`ruptime_core::Field`), bound to a JSON object.
 //!
 //! Values are written typed: Number -> JSON number, Bool -> bool, Json -> parsed value, others -> string.
 //! Empty optional inputs remove the key. Call `apply_defaults` before showing a new object and
 //! `validate` before saving.
-use kuma_core::{Field, FieldKind, JsonMap};
 use leptos::prelude::*;
+use ruptime_core::{Field, FieldKind, JsonMap};
 use serde_json::Value;
 
 use crate::i18n::t;

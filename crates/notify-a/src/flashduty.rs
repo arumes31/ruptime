@@ -1,8 +1,8 @@
 //! Notification provider `FlashDuty`. Upstream: server/notification-providers/flashduty.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap, Monitor, Status};
-use kuma_plugin::notify_util::{self as nu, cfg_opt, cfg_str};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{self as nu, cfg_opt, cfg_str};
+use ruptime_plugin::ruptime_core::{Field, JsonMap, Monitor, Status};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::json;
 
 const BASE: &str = "https://api.flashcat.cloud";
@@ -29,13 +29,13 @@ fn random_key() -> String {
 async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
     let (title, body, monitor, event_status) = match (&ctx.heartbeat, &ctx.monitor) {
         (Some(h), Some(m)) if h.status == Status::Up => (
-            "Uptime Kuma Monitor ✅ Up",
+            "ruptime Monitor ✅ Up",
             h.msg.clone(),
             m.clone(),
             Some("Ok".to_string()),
         ),
         (Some(h), Some(m)) if h.status == Status::Down => (
-            "Uptime Kuma Monitor 🔴 Down",
+            "ruptime Monitor 🔴 Down",
             h.msg.clone(),
             m.clone(),
             cfg_opt(config, "flashdutySeverity"),
@@ -48,7 +48,7 @@ async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::R
                 name: "https://flashcat.cloud".into(),
                 ..Default::default()
             };
-            ("Uptime Kuma Alert", ctx.msg.clone(), m, None)
+            ("ruptime Alert", ctx.msg.clone(), m, None)
         }
     };
     let body = if body.is_empty() {
@@ -142,7 +142,7 @@ mod tests {
         let b = r[0].json();
         assert_eq!(
             b["description"],
-            "[Uptime Kuma Alert] [https://flashcat.cloud] Test message"
+            "[ruptime Alert] [https://flashcat.cloud] Test message"
         );
         assert_eq!(b["event_status"], "Info");
         assert_eq!(
@@ -151,10 +151,10 @@ mod tests {
         );
         assert_eq!(b["alert_key"].as_str().map(str::len), Some(5));
         let b = r[1].json();
-        assert_eq!(b["title"], "Uptime Kuma Monitor 🔴 Down");
+        assert_eq!(b["title"], "ruptime Monitor 🔴 Down");
         assert_eq!(
             b["description"],
-            "[Uptime Kuma Monitor 🔴 Down] [My Site] beat msg"
+            "[ruptime Monitor 🔴 Down] [My Site] beat msg"
         );
         assert_eq!(
             (b["event_status"].as_str(), b["alert_key"].as_str()),

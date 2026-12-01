@@ -1,8 +1,8 @@
 //! Notification provider `Opsgenie`. Upstream: server/notification-providers/opsgenie.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap, Status};
-use kuma_plugin::notify_util::{SENT, cfg_bool, cfg_str, send, status};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, cfg_bool, cfg_str, send, status};
+use ruptime_plugin::ruptime_core::{Field, JsonMap, Status};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 use crate::openwa::encode_uri_component;
@@ -49,17 +49,17 @@ impl Notifier for Opsgenie {
         let (url, data) = match status(ctx) {
             None => (
                 alerts_url,
-                json!({"message": ctx.msg, "alias": "uptime-kuma-notification-test", "source": "Uptime Kuma", "priority": "P5"}),
+                json!({"message": ctx.msg, "alias": "ruptime-notification-test", "source": "ruptime", "priority": "P5"}),
             ),
             Some(Status::Down) => {
                 let message = if ctx.monitor.is_some() {
-                    format!("Uptime Kuma Alert: {name}")
+                    format!("ruptime Alert: {name}")
                 } else {
-                    "Uptime Kuma Alert".into()
+                    "ruptime Alert".into()
                 };
                 (
                     alerts_url,
-                    json!({"message": message, "alias": name, "description": ctx.msg, "source": "Uptime Kuma",
+                    json!({"message": message, "alias": name, "description": ctx.msg, "source": "ruptime",
                         "priority": format!("P{priority}")}),
                 )
             }
@@ -68,7 +68,7 @@ impl Notifier for Opsgenie {
                     "{alerts_url}/{}/close?identifierType=alias",
                     encode_uri_component(&name)
                 ),
-                json!({"source": "Uptime Kuma"}),
+                json!({"source": "ruptime"}),
             ),
             // upstream returns undefined for other statuses
             Some(_) => return Ok(String::new()),
@@ -122,7 +122,7 @@ mod tests {
         assert_eq!(r.header("authorization"), "GenieKey key");
         assert_eq!(
             r.json(),
-            json!({"message": "Uptime Kuma Testing", "alias": "uptime-kuma-notification-test", "source": "Uptime Kuma", "priority": "P5"})
+            json!({"message": "ruptime Testing", "alias": "ruptime-notification-test", "source": "ruptime", "priority": "P5"})
         );
     }
 
@@ -136,11 +136,11 @@ mod tests {
         let r = m.reqs();
         assert_eq!(
             r[0].json(),
-            json!({"message": "Uptime Kuma Alert: My Site", "alias": "My Site",
-                "description": "[My Site] [🔴 Down] connection refused", "source": "Uptime Kuma", "priority": "P1"})
+            json!({"message": "ruptime Alert: My Site", "alias": "My Site",
+                "description": "[My Site] [🔴 Down] connection refused", "source": "ruptime", "priority": "P1"})
         );
         assert_eq!(r[1].uri, "/v2/alerts/My%20Site/close?identifierType=alias");
-        assert_eq!(r[1].json(), json!({"source": "Uptime Kuma"}));
+        assert_eq!(r[1].json(), json!({"source": "ruptime"}));
     }
 
     #[tokio::test]

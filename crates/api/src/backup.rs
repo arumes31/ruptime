@@ -6,11 +6,11 @@ use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
-use kuma_core::{
+use ruptime_core::{
     DockerHost, LiveEvent, Maintenance, Monitor, MonitorTag, Notification, Proxy, RemoteBrowser,
     StatusPage, Tag,
 };
-use kuma_state::{AppState, EngineCmd};
+use ruptime_state::{AppState, EngineCmd};
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 

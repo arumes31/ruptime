@@ -1,8 +1,8 @@
 //! Notification provider `PushPlus`. Upstream: server/notification-providers/pushplus.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap, Status};
-use kuma_plugin::notify_util::{SENT, post_json, status};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, post_json, status};
+use ruptime_plugin::ruptime_core::{Field, JsonMap, Status};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 use crate::util::{api, copy_keys};
@@ -27,9 +27,9 @@ impl Notifier for Pushplus {
             .map(|m| m.name.as_str())
             .unwrap_or("undefined");
         let title = match status(ctx) {
-            Some(Status::Up) => format!("UptimeKuma Monitor Up {name}"),
-            Some(Status::Down) => format!("UptimeKuma Monitor Down {name}"),
-            _ => "UptimeKuma Message".into(),
+            Some(Status::Up) => format!("ruptime Monitor Up {name}"),
+            Some(Status::Down) => format!("ruptime Monitor Down {name}"),
+            _ => "ruptime Message".into(),
         };
         let mut data = JsonMap::new();
         copy_keys(&mut data, config, &[("token", "pushPlusSendKey")]);
@@ -64,8 +64,8 @@ mod tests {
         assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/send"));
         assert_eq!(
             r[0].json(),
-            json!({"token": "k", "title": "UptimeKuma Message", "content": "Uptime Kuma Testing", "template": "html"})
+            json!({"token": "k", "title": "ruptime Message", "content": "ruptime Testing", "template": "html"})
         );
-        assert_eq!(r[1].json()["title"], "UptimeKuma Monitor Down My Site");
+        assert_eq!(r[1].json()["title"], "ruptime Monitor Down My Site");
     }
 }

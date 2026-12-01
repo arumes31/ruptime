@@ -10,9 +10,9 @@ use crate::components::icons::Icon;
 use crate::components::modal::Modal;
 use crate::components::toast::{toast_error, toast_result, toast_success};
 use crate::i18n::t;
-use kuma_core::{JsonMap, Notification, ProviderInfo};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use ruptime_core::{JsonMap, Notification, ProviderInfo};
 use serde_json::Value;
 
 /// Body for POST/PUT: `apply_existing` is skip_serializing on the DTO, so it is added by hand.

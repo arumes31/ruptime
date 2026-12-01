@@ -1,8 +1,8 @@
 //! Notification provider `GoAlert`. Upstream: server/notification-providers/goalert.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{self as nu, cfg_str};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{self as nu, cfg_str};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 
 pub struct Goalert;
 
@@ -28,7 +28,7 @@ impl Notifier for Goalert {
         // GoAlert dedups by summary+details by default, so the UP "close" (different summary) would never
         // match the DOWN alert; a per-monitor dedup key ties them together (upstream bug).
         if let Some(m) = &ctx.monitor {
-            form = form.text("dedup", format!("uptime-kuma-monitor-{}", m.id));
+            form = form.text("dedup", format!("ruptime-monitor-{}", m.id));
         }
         let url = format!(
             "{}/api/v2/generic/incoming?token={}",
@@ -91,7 +91,7 @@ mod tests {
         for req in &r {
             assert!(
                 req.text()
-                    .contains("name=\"dedup\"\r\n\r\nuptime-kuma-monitor-1")
+                    .contains("name=\"dedup\"\r\n\r\nruptime-monitor-1")
             );
         }
     }

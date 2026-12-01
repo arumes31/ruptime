@@ -1,8 +1,8 @@
 //! Notification provider `octopush`. Upstream: server/notification-providers/octopush.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{self as nu, cfg_opt, cfg_str};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{self as nu, cfg_opt, cfg_str};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 pub struct Octopush;
@@ -150,7 +150,7 @@ mod tests {
         let m = mock(200, "{}").await;
         let c = cfg(
             json!({"octopushAPIKey": "k", "octopushLogin": "l", "octopushSMSType": "sms_premium",
-            "octopushPhoneNumber": "+33600000000", "octopushSenderName": "Kuma"}),
+            "octopushPhoneNumber": "+33600000000", "octopushSenderName": "ruptime"}),
         );
         assert_eq!(
             send_to(&m.url, "", &c, &down_ctx()).await.ok().as_deref(),
@@ -169,7 +169,7 @@ mod tests {
         assert_eq!(
             r[0].json(),
             json!({"recipients": [{"phone_number": "+33600000000"}], "text": "[My Site] [ Down] beat msg", "type": "sms_premium",
-                "purpose": "alert", "sender": "Kuma"})
+                "purpose": "alert", "sender": "ruptime"})
         );
         assert_eq!(r[1].json()["text"], "Test message");
     }

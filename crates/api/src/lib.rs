@@ -13,15 +13,15 @@ use axum::extract::FromRequestParts;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
-use kuma_core::{ApiError, LiveEvent};
-use kuma_state::{AppState, EngineCmd};
+use ruptime_core::{ApiError, LiveEvent};
+use ruptime_state::{AppState, EngineCmd};
 
-/// Auth extractor for every route. Production uses `kuma_auth::AuthUser`; tests plug in one that always passes.
+/// Auth extractor for every route. Production uses `ruptime_auth::AuthUser`; tests plug in one that always passes.
 pub(crate) trait Auth: FromRequestParts<AppState> + Send + 'static {}
 impl<T: FromRequestParts<AppState> + Send + 'static> Auth for T {}
 
 pub fn router() -> Router<AppState> {
-    routes::<kuma_auth::AuthUser>()
+    routes::<ruptime_auth::AuthUser>()
 }
 
 fn routes<A: Auth>() -> Router<AppState> {

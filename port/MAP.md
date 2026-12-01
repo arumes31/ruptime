@@ -1,6 +1,6 @@
 # Port map
 
-Goal: Uptime Kuma (upstream main 7ad2b5b) rewritten in Rust with PostgreSQL and a Leptos UI. See DECISIONS.md (ADR-001..010),
+Goal: upstream (upstream main 7ad2b5b) rewritten in Rust with PostgreSQL and a Leptos UI. See DECISIONS.md (ADR-001..010),
 API.md (REST contract), GLOSSARY.md, research/.
 
 States: `open`, `claimed by <agent> <date>`, `done (verified: ...)`, `done (unverified)`, `stub`.
@@ -15,7 +15,7 @@ Progress counter: `grep -rl "// STUB" crates | wc -l`.
 | Public: status pages, push, badges, metrics, RSS | crates/public | routers/api-router.js, status-page-router.js, prometheus.js | done (verified: clippy, 21 tests, badge output byte-identical to badge-maker, e2e, CodeRabbit round) |
 | Monitor types: network (17) | crates/monitors-net | monitor-types/*, model/monitor.js | done (verified: clippy, 66 tests on local servers, CodeRabbit round; SNMP success and gRPC TLS not exercised) |
 | Monitor types: services (17) | crates/monitors-svc | monitor-types/*, docker.js, remote-browser.js | done (verified: clippy, 42 unit + 8 service tests against containers, CodeRabbit round; sqlserver, mongodb, kafka, rabbitmq, steam, oracle never run against a real server) |
-| Notification providers 46elks..ooredoo (57) + notify_util | crates/notify-a, crates/plugin/src/notify_util.rs | notification-providers/* | done; Nostr in pure Rust (k256/chacha20/hkdf, ADR-008) (verified: clippy, 117 kuma-notify-a tests incl. NIP-44 v2 and BIP-340 vectors and a mock relay, CodeRabbit round; no real provider API calls or real Nostr relay) |
+| Notification providers 46elks..ooredoo (57) + notify_util | crates/notify-a, crates/plugin/src/notify_util.rs | notification-providers/* | done; Nostr in pure Rust (k256/chacha20/hkdf, ADR-008) (verified: clippy, 117 ruptime-notify-a tests incl. NIP-44 v2 and BIP-340 vectors and a mock relay, CodeRabbit round; no real provider API calls or real Nostr relay) |
 | Notification providers openwa..zoho-cliq (56) | crates/notify-b | notification-providers/* | done (verified: clippy, 142 mock-server tests, CodeRabbit round; no real provider API calls) |
 | Domain expiry (RDAP lookup, cache, threshold notifications, checkDomain, edit-form option) | crates/engine/src/domain_expiry.rs, api `/api/check-domain`, web monitor_edit.rs | model/domain_expiry.js, monitor.js, server.js checkDomain | done (verified: clippy, 5 unit tests incl. mock bootstrap + RDAP server, Postgres integration test, api test; not verified: live IANA/RDAP call, the beat_once hook (test calls `handle` directly), check-domain success path over HTTP, the form in a browser; option kept in `config.domainExpiryNotification`; dedupe per monitor in notification_sent_history where upstream is per domain; Details-page domain info not shown; bootstrap not persisted to settings, bundled copy is the fallback) |
 | UI core: shell, auth pages, dashboard, monitor detail/edit, live updates, i18n | crates/web (non-admin files) | src/ | done (verified: wasm + host clippy, tests, trunk release build, headless Chrome on real server) |
@@ -43,6 +43,6 @@ record/diff/gate. Nothing in this repo claims a gate result. Proof is the ported
 - Push `status=<unknown>` retries (engine treats any DOWN push as explicit).
 - Minute-granularity badge windows (engine uptime API is hourly).
 - Upstream MCP server (server/routers/mcp-router.ts).
-- Importing an existing Uptime Kuma SQLite/MariaDB database.
+- Importing an existing upstream SQLite/MariaDB database.
 - Cloudflared tunnel integration (socket-handlers/cloudflared-socket-handler.js).
 - Embedded MariaDB, SQLite (ADR-003).

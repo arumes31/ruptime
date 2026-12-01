@@ -1,8 +1,8 @@
 //! Notification provider `Milky`. Upstream: server/notification-providers/milky.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{self as nu, cfg_str};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{self as nu, cfg_str};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 pub struct Milky;
@@ -46,7 +46,7 @@ impl Notifier for Milky {
         } else {
             "send_private_message"
         });
-        let mut data = json!({"message": [{"type": "text", "data": {"text": format!("UptimeKuma Alert: {}", ctx.msg)}}]});
+        let mut data = json!({"message": [{"type": "text", "data": {"text": format!("ruptime Alert: {}", ctx.msg)}}]});
         // Milky's API types group_id/user_id as int64; the form stores text, so send numeric ids as numbers.
         let receiver = match config.get("recieverId") {
             Some(Value::String(s)) => s
@@ -95,7 +95,7 @@ mod tests {
         assert_eq!(r[0].header("authorization"), "Bearer t");
         assert_eq!(
             r[0].json(),
-            json!({"message": [{"type": "text", "data": {"text": "UptimeKuma Alert: [My Site] [🔴 Down] beat msg"}}], "group_id": 42})
+            json!({"message": [{"type": "text", "data": {"text": "ruptime Alert: [My Site] [🔴 Down] beat msg"}}], "group_id": 42})
         );
         assert_eq!(r[1].path(), "/api/send_private_message");
         assert_eq!(r[1].json()["user_id"], 42);

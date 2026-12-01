@@ -1,5 +1,5 @@
 //! `GET|POST|... /api/push/{token}` (upstream api-router.js `router.all("/api/push/:pushToken")`).
-//! Parses and validates the request; kuma-engine's `process_push` owns status, retries, notifications and stats.
+//! Parses and validates the request; ruptime-engine's `process_push` owns status, retries, notifications and stats.
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
@@ -7,9 +7,9 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use kuma_core::Status;
-use kuma_engine::PushOutcome;
-use kuma_state::AppState;
+use ruptime_core::Status;
+use ruptime_engine::PushOutcome;
+use ruptime_state::AppState;
 use serde_json::{Value, json};
 
 use crate::{Params, param, parse_float};
@@ -95,7 +95,8 @@ async fn handle(
     let lock = monitor_lock(monitor_id);
     let _guard = lock.lock().await;
     Ok(
-        match kuma_engine::process_push(state, monitor_id, status, msg.to_string(), ping).await? {
+        match ruptime_engine::process_push(state, monitor_id, status, msg.to_string(), ping).await?
+        {
             PushOutcome::Stored(_) => json!({ "ok": true }),
             PushOutcome::NotSaved => json!({ "ok": true, "msg": "ping was not saved" }),
         },

@@ -1,15 +1,15 @@
 //! Notification provider `Resend`. Upstream: server/notification-providers/resend.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{SENT, cfg_opt, cfg_str, send};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, cfg_opt, cfg_str, send};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::json;
 
 use crate::util::api;
 
 pub struct Resend;
 
-const DEFAULT_SUBJECT: &str = "Notification from Your Uptime Kuma";
+const DEFAULT_SUBJECT: &str = "Notification from Your ruptime";
 
 #[async_trait]
 impl Notifier for Resend {
@@ -24,7 +24,7 @@ impl Notifier for Resend {
             Field::password("resendApiKey", "Resend API Key").required(),
             Field::text("resendFromEmail", "From Email").required(),
             Field::text("resendFromName", "From Name")
-                .default_value("Uptime Kuma")
+                .default_value("ruptime")
                 .help("leave blank for default name"),
             Field::text("resendToEmail", "To Email").required(),
             Field::text("resendSubject", "Subject")
@@ -36,7 +36,7 @@ impl Notifier for Resend {
         let email = cfg_str(config, "resendFromEmail").trim().to_string();
         let from_name = Some(cfg_str(config, "resendFromName").trim().to_string())
             .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| "Uptime Kuma".into());
+            .unwrap_or_else(|| "ruptime".into());
         let data = json!({
             "from": format!("{from_name} <{email}>"),
             "to": config.get("resendToEmail"),
@@ -76,7 +76,7 @@ mod tests {
         assert_eq!(r.header("authorization"), "Bearer re_1");
         assert_eq!(
             r.json(),
-            json!({"from": "Uptime Kuma <a@b.c>", "to": "d@e.f", "subject": DEFAULT_SUBJECT, "text": "Uptime Kuma Testing"})
+            json!({"from": "ruptime <a@b.c>", "to": "d@e.f", "subject": DEFAULT_SUBJECT, "text": "ruptime Testing"})
         );
     }
 

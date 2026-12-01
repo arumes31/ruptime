@@ -1,8 +1,8 @@
 //! Notification provider `Bitrix24`. Upstream: server/notification-providers/bitrix24.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{self as nu, cfg_str};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{self as nu, cfg_str};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 
 pub struct Bitrix24;
 
@@ -27,7 +27,7 @@ impl Notifier for Bitrix24 {
         let color = if nu::is_up(ctx) { "#b73419" } else { "#67b518" };
         let params = [
             ("user_id", cfg_str(config, "bitrix24UserID")),
-            ("message", "[B]Uptime Kuma[/B]".into()),
+            ("message", "[B]ruptime[/B]".into()),
             ("ATTACH[COLOR]", color.into()),
             ("ATTACH[BLOCKS][0][MESSAGE]", ctx.msg.clone()),
         ];
@@ -66,7 +66,7 @@ mod tests {
         let q = |color: &str, msg: &str| -> Vec<(String, String)> {
             [
                 ("user_id", "7"),
-                ("message", "[B]Uptime Kuma[/B]"),
+                ("message", "[B]ruptime[/B]"),
                 ("ATTACH[COLOR]", color),
                 ("ATTACH[BLOCKS][0][MESSAGE]", msg),
             ]

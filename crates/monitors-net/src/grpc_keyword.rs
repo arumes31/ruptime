@@ -5,11 +5,11 @@
 use std::path::Path;
 use std::time::Instant;
 
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::Field;
-use kuma_plugin::{CheckContext, CheckResult, MonitorType};
 use prost::Message as _;
 use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor, MethodDescriptor};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::ruptime_core::Field;
+use ruptime_plugin::{CheckContext, CheckResult, MonitorType};
 use tonic::codec::{Codec, DecodeBuf, Decoder, EncodeBuf, Encoder};
 use tonic::transport::{ClientTlsConfig, Endpoint};
 use tonic::{Code, Status};

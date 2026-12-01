@@ -2,8 +2,8 @@
 //! that the pages test. OWNER: web-admin agent.
 use crate::components::toast::{toast_error, toast_result};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
-use kuma_core::{JsonMap, Status};
 use leptos::prelude::*;
+use ruptime_core::{JsonMap, Status};
 use serde_json::Value;
 use wasm_bindgen::{JsCast, JsValue};
 

@@ -1,6 +1,6 @@
 //! Typed REST helpers. OWNER: web-core agent (may extend; keep these signatures).
 use gloo_net::http::{Request, Response};
-use kuma_core::ApiError;
+use ruptime_core::ApiError;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 

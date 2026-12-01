@@ -1,8 +1,8 @@
 //! Notification provider `TurboSMTP`. Upstream: server/notification-providers/turbosmtp.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{SENT, cfg_opt, cfg_str, send};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, cfg_opt, cfg_str, send};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::json;
 
 use crate::util::{api, copy_keys};
@@ -41,7 +41,7 @@ impl Notifier for Turbosmtp {
             Field::text("turbosmtpCcEmail", "CC").help(sep),
             Field::text("turbosmtpBccEmail", "BCC").help(sep),
             Field::text("turbosmtpSubject", "Subject:")
-                .default_value("Notification from Your Uptime Kuma")
+                .default_value("Notification from Your ruptime")
                 .help("leave blank for default subject"),
         ]
     }
@@ -61,7 +61,7 @@ impl Notifier for Turbosmtp {
             "subject".into(),
             json!(
                 cfg_opt(config, "turbosmtpSubject")
-                    .unwrap_or_else(|| "Notification from Your Uptime Kuma".into())
+                    .unwrap_or_else(|| "Notification from Your ruptime".into())
             ),
         );
         data.insert("content".into(), json!(ctx.msg));
@@ -105,7 +105,7 @@ mod tests {
         assert_eq!(r.header("consumersecret"), "cs");
         assert_eq!(
             r.json(),
-            json!({"from": "from@x.io", "to": "a@x.io", "subject": "Notification from Your Uptime Kuma",
+            json!({"from": "from@x.io", "to": "a@x.io", "subject": "Notification from Your ruptime",
                 "content": "[My Site] [🔴 Down] connection refused", "cc": "b@x.io,c@x.io"})
         );
     }

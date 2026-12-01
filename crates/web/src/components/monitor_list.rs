@@ -2,10 +2,10 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use kuma_core::{Monitor, Status};
 use leptos::prelude::*;
 use leptos_router::components::A;
 use leptos_router::hooks::use_location;
+use ruptime_core::{Monitor, Status};
 
 use super::confirm::confirm;
 use super::heartbeat_bar::HeartbeatBar;
@@ -237,7 +237,7 @@ async fn bulk(ids: Vec<i64>, action: &str) {
             failed += 1;
             toast_error(e);
         } else if action == "delete" {
-            state::apply(kuma_core::LiveEvent::MonitorDeleted { id: *id });
+            state::apply(ruptime_core::LiveEvent::MonitorDeleted { id: *id });
         } else {
             state::app().monitors.update(|m| {
                 if let Some(m) = m.get_mut(id) {
@@ -432,7 +432,7 @@ pub fn MonitorList() -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kuma_core::MonitorTag;
+    use ruptime_core::MonitorTag;
 
     fn mon(id: i64, name: &str, parent: Option<i64>, kind: &str, active: bool) -> Monitor {
         Monitor {

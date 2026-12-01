@@ -1,8 +1,8 @@
 //! Notification provider `Flowtriq`. Upstream: server/notification-providers/flowtriq.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap, Status};
-use kuma_plugin::notify_util::{self as nu, cfg_opt, cfg_str};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{self as nu, cfg_opt, cfg_str};
+use ruptime_plugin::ruptime_core::{Field, JsonMap, Status};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 pub struct Flowtriq;
@@ -36,7 +36,7 @@ impl Notifier for Flowtriq {
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| "Unknown".into());
         let mut data =
-            json!({"source": "uptime-kuma", "status": status, "monitor": name, "msg": ctx.msg});
+            json!({"source": "ruptime", "status": status, "monitor": name, "msg": ctx.msg});
         if let Value::Object(o) = &mut data {
             if let Some(h) = &ctx.heartbeat {
                 let hb = nu::heartbeat_json(h, ctx);
@@ -89,7 +89,7 @@ mod tests {
         assert_eq!(r[0].header("x-api-key"), "k");
         assert_eq!(
             r[0].json(),
-            json!({"source": "uptime-kuma", "status": "info", "monitor": "Unknown", "msg": "Test message"})
+            json!({"source": "ruptime", "status": "info", "monitor": "Unknown", "msg": "Test message"})
         );
         let b = r[1].json();
         assert_eq!(b["status"], "down");

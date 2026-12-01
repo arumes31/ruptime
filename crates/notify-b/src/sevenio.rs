@@ -1,8 +1,8 @@
 //! Notification provider `SevenIO`. Upstream: server/notification-providers/sevenio.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap, Status};
-use kuma_plugin::notify_util::{SENT, cfg_opt, cfg_str, extract_address, send, status};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, cfg_opt, cfg_str, extract_address, send, status};
+use ruptime_plugin::ruptime_core::{Field, JsonMap, Status};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 use crate::util::{api, copy_keys, local_time};
@@ -22,7 +22,7 @@ impl Notifier for Sevenio {
             Field::password("sevenioApiKey", "SevenIO API Key")
                 .required()
                 .help("Visit the dashboard under app.seven.io > developer > api key > the green add button"),
-            Field::text("sevenioSender", "Sending number or name").placeholder("Uptime Kuma"),
+            Field::text("sevenioSender", "Sending number or name").placeholder("ruptime"),
             Field::number("sevenioReceiver", "Receiving number").required().placeholder("0123456789").help(
                 "If the receiving number is not located in Germany, you have to add the country code in front of the number (e.g. for the country code 1 from the US use 117612121212 instead of 017612121212)",
             ),
@@ -33,7 +33,7 @@ impl Notifier for Sevenio {
         copy_keys(&mut data, config, &[("to", "sevenioReceiver")]);
         data.insert(
             "from".into(),
-            json!(cfg_opt(config, "sevenioSender").unwrap_or_else(|| "Uptime Kuma".into())),
+            json!(cfg_opt(config, "sevenioSender").unwrap_or_else(|| "ruptime".into())),
         );
         let mut text = ctx.msg.clone();
         if let (Some(m), Some(hb), Some((tz, local))) =
@@ -91,7 +91,7 @@ mod tests {
         assert_eq!(r[0].header("x-api-key"), "k");
         assert_eq!(
             r[0].json(),
-            json!({"to": 49170, "from": "Uptime Kuma", "text": "Uptime Kuma Testing"})
+            json!({"to": 49170, "from": "ruptime", "text": "ruptime Testing"})
         );
         assert_eq!(
             r[1].json()["text"],

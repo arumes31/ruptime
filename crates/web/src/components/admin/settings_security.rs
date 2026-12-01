@@ -5,9 +5,9 @@ use crate::components::modal::Modal;
 use crate::components::toast::{toast_error, toast_result, toast_success};
 use crate::i18n::t;
 use crate::state::{go_login, logout};
-use kuma_core::{ChangePasswordRequest, Me, TwoFaSetup};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use ruptime_core::{ChangePasswordRequest, Me, TwoFaSetup};
 use serde_json::{Value, json};
 
 #[component]
@@ -120,7 +120,7 @@ pub fn SecuritySettings() -> impl IntoView {
                 <form on:submit=move |ev| { ev.prevent_default(); set_auth(true, Some(disable_pw.get_untracked())) }>
                     <p>{move || t("Are you sure want to ")} <strong>{move || t("disable authentication")}</strong> {move || t("?")}</p>
                     <p>{move || t("It is designed for scenarios ")} <strong>{move || t("where you intend to implement third-party authentication")}</strong>
-                        {move || t(" in front of Uptime Kuma such as Cloudflare Access, Authelia or other authentication mechanisms.")}</p>
+                        {move || t(" in front of ruptime such as Cloudflare Access, Authelia or other authentication mechanisms.")}</p>
                     <p>{move || t("Please use this option carefully!")}</p>
                     <div class="mb-3">
                         <label for="current-password2" class="form-label">{move || t("Current Password")}</label>

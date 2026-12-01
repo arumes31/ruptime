@@ -2,7 +2,7 @@
 use std::time::Duration;
 
 use chrono::Utc;
-use kuma_state::AppState;
+use ruptime_state::AppState;
 use serde_json::Value;
 use sqlx::PgPool;
 
@@ -36,7 +36,7 @@ async fn clear_heartbeat_data(db: &PgPool) -> anyhow::Result<()> {
 /// One run of the job (also used by tests).
 pub async fn clear_old_data(db: &PgPool) -> anyhow::Result<()> {
     clear_heartbeat_data(db).await?;
-    let setting = kuma_state::get_setting(db, "keepDataPeriodDays").await?;
+    let setting = ruptime_state::get_setting(db, "keepDataPeriodDays").await?;
     let period = match setting.as_ref() {
         Some(Value::Number(n)) => n.as_f64().map(|f| f as i64),
         // parseInt semantics: leading integer of the string.
@@ -55,7 +55,7 @@ pub async fn clear_old_data(db: &PgPool) -> anyhow::Result<()> {
     let period = match period {
         Some(p) => p,
         None => {
-            kuma_state::set_setting(db, "keepDataPeriodDays", &Value::from(DEFAULT_KEEP_PERIOD))
+            ruptime_state::set_setting(db, "keepDataPeriodDays", &Value::from(DEFAULT_KEEP_PERIOD))
                 .await?;
             DEFAULT_KEEP_PERIOD
         }

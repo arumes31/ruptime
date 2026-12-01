@@ -5,11 +5,11 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 
-use kuma_core::{
+use leptos::prelude::*;
+use ruptime_core::{
     AuthStatus, Heartbeat, JsonMap, LiveEvent, Me, Monitor, MonitorTypeInfo, Notification,
     ProviderInfo, ServerInfo, Tag, UptimeSummary,
 };
-use leptos::prelude::*;
 
 use crate::api;
 

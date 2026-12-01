@@ -3,8 +3,8 @@ use futures::StreamExt;
 use gloo_net::websocket::Message;
 use gloo_net::websocket::futures::WebSocket;
 use gloo_timers::future::TimeoutFuture;
-use kuma_core::LiveEvent;
 use leptos::prelude::*;
+use ruptime_core::LiveEvent;
 
 use crate::state;
 

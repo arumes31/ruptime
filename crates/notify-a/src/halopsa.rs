@@ -1,9 +1,9 @@
 //! Notification provider `HaloPSA`. Upstream: server/notification-providers/HaloPSA.js
 use base64::Engine as _;
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap, Status};
-use kuma_plugin::notify_util::{self as nu, cfg_opt, cfg_str};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{self as nu, cfg_opt, cfg_str};
+use ruptime_plugin::ruptime_core::{Field, JsonMap, Status};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 pub struct HaloPSA;
@@ -35,7 +35,7 @@ impl Notifier for HaloPSA {
         };
         let m = ctx.monitor.as_ref();
         let payload = json!({
-            "title": "Uptime Kuma Alert",
+            "title": "ruptime Alert",
             "status": status,
             "monitor": m.map(|m| m.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| "No Monitor".into()),
             "monitor_id": m.map(|m| m.id).filter(|id| *id != 0).map_or(Value::Null, Value::from),

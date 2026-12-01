@@ -1,11 +1,11 @@
 [package]
-name = "kuma-notify-b"
+name = "ruptime-notify-b"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
-kuma-plugin = { workspace = true }
+ruptime-plugin = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true }

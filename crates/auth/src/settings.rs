@@ -2,8 +2,8 @@
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
-use kuma_core::JsonMap;
-use kuma_state::AppState;
+use ruptime_core::JsonMap;
+use ruptime_state::AppState;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -34,7 +34,7 @@ fn defaults() -> JsonMap {
 }
 
 pub(crate) async fn trust_proxy(db: &PgPool) -> sqlx::Result<bool> {
-    Ok(kuma_state::get_setting(db, "trustProxy").await? == Some(Value::Bool(true)))
+    Ok(ruptime_state::get_setting(db, "trustProxy").await? == Some(Value::Bool(true)))
 }
 
 pub(crate) async fn get_settings(

@@ -1,8 +1,8 @@
 //! Notification provider `rocket.chat`. Upstream: server/notification-providers/rocket-chat.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{SENT, cfg_str, is_down, post_json};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, cfg_str, is_down, post_json};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 use crate::util::{copy_keys, local_time, monitor_url};
@@ -36,9 +36,9 @@ impl Notifier for RocketChat {
         ];
         copy_keys(&mut data, config, &keys);
         if let Some((tz, local)) = local_time(ctx) {
-            data.insert("text".into(), json!("Uptime Kuma Alert"));
+            data.insert("text".into(), json!("ruptime Alert"));
             let mut att = json!({
-                "title": format!("Uptime Kuma Alert *Time ({tz})*\n{local}"),
+                "title": format!("ruptime Alert *Time ({tz})*\n{local}"),
                 "text": format!("*Message*\n{}", ctx.msg),
                 "color": if is_down(ctx) { "#ff0000" } else { "#32cd32" },
             });
@@ -72,7 +72,7 @@ mod tests {
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/hooks/x"));
         assert_eq!(
             r.json(),
-            json!({"text": "Uptime Kuma Testing", "channel": "#a"})
+            json!({"text": "ruptime Testing", "channel": "#a"})
         );
     }
 
@@ -85,11 +85,11 @@ mod tests {
         let r = m.reqs();
         assert_eq!(
             r[0].json(),
-            json!({"text": "Uptime Kuma Alert", "attachments": [{
-                "title": "Uptime Kuma Alert *Time (UTC)*\n2026-01-02 03:04:05",
+            json!({"text": "ruptime Alert", "attachments": [{
+                "title": "ruptime Alert *Time (UTC)*\n2026-01-02 03:04:05",
                 "text": "*Message*\n[My Site] [🔴 Down] connection refused",
                 "color": "#ff0000",
-                "title_link": "https://kuma.example/dashboard/7",
+                "title_link": "https://ruptime.example/dashboard/7",
             }]})
         );
         assert_eq!(r[1].json()["attachments"][0]["color"], "#32cd32");

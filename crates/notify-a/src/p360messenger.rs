@@ -1,8 +1,8 @@
 //! Notification provider `Whatsapp360messenger`. Upstream: server/notification-providers/360messenger.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap, Monitor};
-use kuma_plugin::notify_util::{self as nu, cfg_bool, cfg_opt, cfg_str};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{self as nu, cfg_bool, cfg_opt, cfg_str};
+use ruptime_plugin::ruptime_core::{Field, JsonMap, Monitor};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 pub struct P360messenger;
@@ -137,7 +137,7 @@ impl Notifier for P360messenger {
             Field::bool("Whatsapp360messengerUseTemplate", "Custom message template")
                 .help("Enable a custom message template instead of the default message."),
             Field::textarea("Whatsapp360messengerTemplate", "Message template")
-                .placeholder("Uptime Kuma Alert{% if monitorJSON %} - {{ monitorJSON['name'] }}{% endif %}\n{{ msg }}"),
+                .placeholder("ruptime Alert{% if monitorJSON %} - {{ monitorJSON['name'] }}{% endif %}\n{{ msg }}"),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {

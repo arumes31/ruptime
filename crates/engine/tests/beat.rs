@@ -1,14 +1,14 @@
 //! Beat state machine against Postgres (databases `agent_engine` and `agent_engine_run`; server via TEST_DATABASE_BASE).
 use std::sync::{Arc, Mutex};
 
-use kuma_core::{JsonMap, Monitor, Status};
-use kuma_engine::beat::{LoopState, beat_once};
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::{
+use ruptime_core::{JsonMap, Monitor, Status};
+use ruptime_engine::beat::{LoopState, beat_once};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::{
     CheckContext, CheckResult, MonitorRegistry, MonitorType, Notifier, NotifierRegistry,
     NotifyContext,
 };
-use kuma_state::{AppState, Config};
+use ruptime_state::{AppState, Config};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -84,7 +84,7 @@ async fn setup() -> anyhow::Result<(AppState, Arc<Recorder>)> {
 
 async fn setup_db(name: &str) -> anyhow::Result<(AppState, Arc<Recorder>)> {
     let base = std::env::var("TEST_DATABASE_BASE")
-        .unwrap_or_else(|_| "postgres://postgres:kuma@localhost:55432".into());
+        .unwrap_or_else(|_| "postgres://postgres:ruptime@localhost:55432".into());
     let url = format!("{base}/{name}");
     // Small pools: many tests run in parallel against one server.
     let db = sqlx::postgres::PgPoolOptions::new()
@@ -188,9 +188,12 @@ async fn retries_pending_down_resend_and_recovery() -> anyhow::Result<()> {
     );
     assert!(sent(&rec).is_empty(), "first PENDING beat sends nothing");
     assert!(
-        matches!(rx.try_recv(), Ok(kuma_core::LiveEvent::Heartbeat(h)) if h.id == b.id && h.id > 0)
+        matches!(rx.try_recv(), Ok(ruptime_core::LiveEvent::Heartbeat(h)) if h.id == b.id && h.id > 0)
     );
-    assert!(matches!(rx.try_recv(), Ok(kuma_core::LiveEvent::Uptime(_))));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ruptime_core::LiveEvent::Uptime(_))
+    ));
 
     beat_once(&state, &m, &mut ls).await?;
     let b = ls.prev.clone().unwrap_or_default();
@@ -231,10 +234,10 @@ async fn retries_pending_down_resend_and_recovery() -> anyhow::Result<()> {
         .fetch_one(&state.db)
         .await?;
     assert_eq!((up, down), (1, 4));
-    let s = kuma_engine::uptime::summary(&state.db, m.id).await?;
+    let s = ruptime_engine::uptime::summary(&state.db, m.id).await?;
     assert!((s.uptime_24h - 0.2).abs() < 1e-9, "{s:?}");
     assert_eq!(s.avg_ping_24h, Some(10.0));
-    let chart = kuma_engine::uptime::chart(&state.db, m.id, 1).await?;
+    let chart = ruptime_engine::uptime::chart(&state.db, m.id, 1).await?;
     assert_eq!(chart.iter().map(|c| c.up + c.down).sum::<i32>(), 5);
 
     // A fresh loop state restores retries/down_count from the last stored beat.
@@ -285,7 +288,7 @@ async fn maintenance_status() -> anyhow::Result<()> {
         .bind(mid)
         .execute(&state.db)
         .await?;
-    assert!(kuma_engine::maintenance::is_under_maintenance(&state.db, m.id).await?);
+    assert!(ruptime_engine::maintenance::is_under_maintenance(&state.db, m.id).await?);
     let mut ls = LoopState::default();
     set(&mut m, "err");
     beat_once(&state, &m, &mut ls).await?;
@@ -330,7 +333,7 @@ async fn group_children_inherit_maintenance() -> anyhow::Result<()> {
         .bind(mid)
         .execute(&state.db)
         .await?;
-    assert!(kuma_engine::maintenance::is_under_maintenance(&state.db, child.id).await?);
+    assert!(ruptime_engine::maintenance::is_under_maintenance(&state.db, child.id).await?);
     Ok(())
 }
 
@@ -413,8 +416,8 @@ async fn retention_clears_old_rows() -> anyhow::Result<()> {
         .bind(chrono::Utc::now().timestamp() - 2 * 86400)
         .execute(db)
         .await?;
-    kuma_state::set_setting(db, "keepDataPeriodDays", &json!(365)).await?;
-    kuma_engine::retention::clear_old_data(db).await?;
+    ruptime_state::set_setting(db, "keepDataPeriodDays", &json!(365)).await?;
+    ruptime_engine::retention::clear_old_data(db).await?;
     let beats: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM heartbeats WHERE monitor_id = $1")
         .bind(m.id)
         .fetch_one(db)
@@ -484,25 +487,25 @@ async fn run_starts_stops_and_restarts() -> anyhow::Result<()> {
         .await?;
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let st = state.clone();
-    let engine = tokio::spawn(kuma_engine::run(state, rx));
+    let engine = tokio::spawn(ruptime_engine::run(state, rx));
 
     wait_for(&db, m.id, 2).await?;
-    tx.send(kuma_state::EngineCmd::Stop(m.id))?;
+    tx.send(ruptime_state::EngineCmd::Stop(m.id))?;
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     let stopped = count(&db, m.id).await?;
     tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
     assert_eq!(count(&db, m.id).await?, stopped, "no beats after Stop");
 
-    tx.send(kuma_state::EngineCmd::Restart(m.id))?;
+    tx.send(ruptime_state::EngineCmd::Restart(m.id))?;
     wait_for(&db, m.id, stopped + 1).await?;
 
     // Restart of a paused monitor does not start it.
-    tx.send(kuma_state::EngineCmd::Stop(m.id))?;
+    tx.send(ruptime_state::EngineCmd::Stop(m.id))?;
     sqlx::query("UPDATE monitors SET active = false WHERE id = $1")
         .bind(m.id)
         .execute(&db)
         .await?;
-    tx.send(kuma_state::EngineCmd::Restart(m.id))?;
+    tx.send(ruptime_state::EngineCmd::Restart(m.id))?;
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     let paused = count(&db, m.id).await?;
     tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
@@ -510,15 +513,15 @@ async fn run_starts_stops_and_restarts() -> anyhow::Result<()> {
 
     // A running push loop defines the interval window: a second same-status push inside it is not saved.
     let push = monitor(&db, "push", 0, 0, false).await?;
-    tx.send(kuma_state::EngineCmd::Restart(push.id))?;
+    tx.send(ruptime_state::EngineCmd::Restart(push.id))?;
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert!(matches!(
-        kuma_engine::process_push(&st, push.id, Status::Up, "OK".into(), None).await?,
-        kuma_engine::PushOutcome::Stored(_)
+        ruptime_engine::process_push(&st, push.id, Status::Up, "OK".into(), None).await?,
+        ruptime_engine::PushOutcome::Stored(_)
     ));
     assert_eq!(
-        kuma_engine::process_push(&st, push.id, Status::Up, "OK".into(), None).await?,
-        kuma_engine::PushOutcome::NotSaved
+        ruptime_engine::process_push(&st, push.id, Status::Up, "OK".into(), None).await?,
+        ruptime_engine::PushOutcome::NotSaved
     );
     engine.abort();
     Ok(())
@@ -542,7 +545,7 @@ async fn check_state_is_persisted_and_passed_back() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn process_push_stores_retries_and_notifies() -> anyhow::Result<()> {
-    use kuma_engine::{PushOutcome, process_push};
+    use ruptime_engine::{PushOutcome, process_push};
     let (state, rec) = setup().await?;
     let m = monitor(&state.db, "push", 1, 0, false).await?;
     let mut rx = state.events.subscribe();
@@ -557,7 +560,7 @@ async fn process_push_stores_retries_and_notifies() -> anyhow::Result<()> {
         (Status::Up, true, "OK", Some(5.0))
     );
     assert!(sent(&rec).is_empty(), "first UP beat sends nothing");
-    assert!(matches!(rx.try_recv(), Ok(kuma_core::LiveEvent::Heartbeat(h)) if h.id == b.id));
+    assert!(matches!(rx.try_recv(), Ok(ruptime_core::LiveEvent::Heartbeat(h)) if h.id == b.id));
 
     // Explicit down skips retries.
     let PushOutcome::Stored(b) =

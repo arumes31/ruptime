@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
-use kuma_core::{ChartPoint, Status, UptimeSummary};
+use ruptime_core::{ChartPoint, Status, UptimeSummary};
 // Table names below come from `Period::table()` (fixed strings), never from input.
 use sqlx::{AssertSqlSafe, PgPool, Row};
 

@@ -1,8 +1,8 @@
 //! Notification provider `ZohoCliq`. Upstream: server/notification-providers/zoho-cliq.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap, Status};
-use kuma_plugin::notify_util::{SENT, cfg_str, extract_address, post_json, status};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, cfg_str, extract_address, post_json, status};
+use ruptime_plugin::ruptime_core::{Field, JsonMap, Status};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::json;
 
 pub struct ZohoCliq;
@@ -75,7 +75,7 @@ mod tests {
         );
         assert_eq!(
             r.json(),
-            json!({"text": "Notification\n\n*Description:* Uptime Kuma Testing"})
+            json!({"text": "Notification\n\n*Description:* ruptime Testing"})
         );
     }
 

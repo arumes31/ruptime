@@ -1,8 +1,8 @@
 //! Notification provider `lunasea`. Upstream: server/notification-providers/lunasea.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap, Status};
-use kuma_plugin::notify_util::{self as nu, cfg_str};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{self as nu, cfg_str};
+use ruptime_plugin::ruptime_core::{Field, JsonMap, Status};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::json;
 
 const BASE: &str = "https://notify.lunasea.app";
@@ -19,7 +19,7 @@ fn target(config: &JsonMap) -> String {
 
 async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
     let body = match &ctx.heartbeat {
-        None => json!({"title": "Uptime Kuma Alert", "body": ctx.msg}),
+        None => json!({"title": "ruptime Alert", "body": ctx.msg}),
         Some(h) => {
             let label = match h.status {
                 Status::Down => "[🔴 Down]",
@@ -34,7 +34,7 @@ async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::R
                 .map(|m| m.name.as_str())
                 .unwrap_or_default();
             json!({
-                "title": format!("UptimeKuma Alert: {name}"),
+                "title": format!("ruptime Alert: {name}"),
                 "body": format!("{label} {}\nTime ({}): {}", hb["msg"].as_str().unwrap_or_default(),
                     hb["timezone"].as_str().unwrap_or_default(), hb["localDateTime"].as_str().unwrap_or_default()),
             })
@@ -97,11 +97,11 @@ mod tests {
         );
         assert_eq!(
             r[0].json(),
-            json!({"title": "Uptime Kuma Alert", "body": "Test message"})
+            json!({"title": "ruptime Alert", "body": "Test message"})
         );
         assert_eq!(
             r[1].json(),
-            json!({"title": "UptimeKuma Alert: My Site", "body": "[🔴 Down] beat msg\nTime (UTC): 2023-11-14 22:13:20"})
+            json!({"title": "ruptime Alert: My Site", "body": "[🔴 Down] beat msg\nTime (UTC): 2023-11-14 22:13:20"})
         );
         assert!(
             r[2].json()["body"]

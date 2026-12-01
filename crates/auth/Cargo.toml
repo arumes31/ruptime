@@ -1,13 +1,13 @@
 [package]
-name = "kuma-auth"
+name = "ruptime-auth"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
-kuma-core = { workspace = true }
-kuma-plugin = { workspace = true }
-kuma-state = { workspace = true }
+ruptime-core = { workspace = true }
+ruptime-plugin = { workspace = true }
+ruptime-state = { workspace = true }
 anyhow = { workspace = true }
 axum = { workspace = true }
 tokio = { workspace = true }

@@ -1,6 +1,6 @@
 //! Status pill (upstream Status.vue) and colour helpers.
-use kuma_core::Status;
 use leptos::prelude::*;
+use ruptime_core::Status;
 
 use crate::i18n::t;
 

@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use axum::body::Bytes;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use chrono::TimeZone;
-use kuma_plugin::NotifyContext;
-use kuma_plugin::kuma_core::{Heartbeat, JsonMap, Monitor, Status};
+use ruptime_plugin::NotifyContext;
+use ruptime_plugin::ruptime_core::{Heartbeat, JsonMap, Monitor, Status};
 use serde_json::Value;
 
 #[derive(Debug, Clone)]
@@ -149,7 +149,7 @@ pub fn heartbeat(status: Status) -> Heartbeat {
 /// "test" send: no monitor, no heartbeat.
 pub fn ctx_test() -> NotifyContext {
     NotifyContext {
-        msg: "Uptime Kuma Testing".into(),
+        msg: "ruptime Testing".into(),
         monitor: None,
         heartbeat: None,
         http: reqwest::Client::new(),
@@ -170,7 +170,7 @@ pub fn ctx_status(status: Status) -> NotifyContext {
         monitor: Some(monitor()),
         heartbeat: Some(heartbeat(status)),
         http: reqwest::Client::new(),
-        base_url: Some("https://kuma.example".into()),
+        base_url: Some("https://ruptime.example".into()),
         timezone: "UTC".into(),
         last_down_time: None,
     }

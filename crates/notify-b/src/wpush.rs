@@ -1,8 +1,8 @@
 //! Notification provider `WPush`. Upstream: server/notification-providers/wpush.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap, Status};
-use kuma_plugin::notify_util::{SENT, json_body, post_json, status};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, json_body, post_json, status};
+use ruptime_plugin::ruptime_core::{Field, JsonMap, Status};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 use crate::util::{api, copy_keys};
@@ -17,9 +17,9 @@ pub(crate) fn status_title(ctx: &NotifyContext) -> String {
         .map(|m| m.name.as_str())
         .unwrap_or("undefined");
     match status(ctx) {
-        Some(Status::Up) => format!("UptimeKuma Monitor Up {name}"),
-        Some(Status::Down) => format!("UptimeKuma Monitor Down {name}"),
-        _ => "UptimeKuma Message".into(),
+        Some(Status::Up) => format!("ruptime Monitor Up {name}"),
+        Some(Status::Down) => format!("ruptime Monitor Down {name}"),
+        _ => "ruptime Message".into(),
     }
 }
 
@@ -100,7 +100,7 @@ mod tests {
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/api/v1/send"));
         assert_eq!(
             r.json(),
-            json!({"title": "UptimeKuma Monitor Down My Site", "content": "[My Site] [🔴 Down] connection refused",
+            json!({"title": "ruptime Monitor Down My Site", "content": "[My Site] [🔴 Down] connection refused",
                 "apikey": "k", "channel": "wechat"})
         );
     }
@@ -114,6 +114,6 @@ mod tests {
             .err()
             .map(|e| e.to_string());
         assert_eq!(e.as_deref(), Some("bad key"));
-        assert_eq!(m.one().json()["title"], "UptimeKuma Message");
+        assert_eq!(m.one().json()["title"], "ruptime Message");
     }
 }

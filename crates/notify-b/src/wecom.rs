@@ -1,8 +1,8 @@
 //! Notification provider `WeCom`. Upstream: server/notification-providers/wecom.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap, Status};
-use kuma_plugin::notify_util::{SENT, cfg_str, post_json, status};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, cfg_str, post_json, status};
+use ruptime_plugin::ruptime_core::{Field, JsonMap, Status};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 use crate::util::api;
@@ -12,9 +12,9 @@ pub struct Wecom;
 /// Upstream `composeMessage`.
 fn compose(config: &JsonMap, ctx: &NotifyContext) -> Value {
     let title = match status(ctx) {
-        Some(Status::Up) => "UptimeKuma Monitor Up",
-        Some(Status::Down) => "UptimeKuma Monitor Down",
-        _ => "UptimeKuma Message",
+        Some(Status::Up) => "ruptime Monitor Up",
+        Some(Status::Down) => "ruptime Monitor Down",
+        _ => "ruptime Message",
     };
     let mut text = json!({"content": format!("{title}\n{}", ctx.msg)});
     let list = cfg_str(config, "weComMentionedMobileList");
@@ -76,7 +76,7 @@ mod tests {
         assert_eq!(r.query(), vec![("key".into(), "abc".into())]);
         assert_eq!(
             r.json(),
-            json!({"msgtype": "text", "text": {"content": "UptimeKuma Message\nUptime Kuma Testing", "mentioned_mobile_list": ["138", "@all"]}})
+            json!({"msgtype": "text", "text": {"content": "ruptime Message\nruptime Testing", "mentioned_mobile_list": ["138", "@all"]}})
         );
     }
 
@@ -89,12 +89,12 @@ mod tests {
         let r = m.reqs();
         assert_eq!(
             r[0].json()["text"],
-            json!({"content": "UptimeKuma Monitor Down\n[My Site] [🔴 Down] connection refused"})
+            json!({"content": "ruptime Monitor Down\n[My Site] [🔴 Down] connection refused"})
         );
         assert!(
             r[1].json()["text"]["content"]
                 .as_str()
-                .is_some_and(|s| s.starts_with("UptimeKuma Monitor Up\n"))
+                .is_some_and(|s| s.starts_with("ruptime Monitor Up\n"))
         );
     }
 }

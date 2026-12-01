@@ -9,9 +9,9 @@ use std::process::Stdio;
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::Field;
-use kuma_plugin::{CheckContext, CheckResult, MonitorType};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::ruptime_core::Field;
+use ruptime_plugin::{CheckContext, CheckResult, MonitorType};
 
 use crate::common::{self, cfg_bool, cfg_num_or};
 
@@ -104,7 +104,7 @@ fn first_number(s: &str) -> Option<f64> {
 }
 
 /// Reply times (ms) from Linux/macOS/BusyBox output. With `verify_reply_address`
-/// (the Linux default, a Kuma patch) replies from another address are ignored.
+/// (the Linux default, an upstream patch) replies from another address are ignored.
 fn parse_unix(output: &str, verify_reply_address: bool) -> Vec<f64> {
     let mut lines = output.lines().map(str::trim_end).filter(|l| !l.is_empty());
     let Some(header) = lines.next() else {

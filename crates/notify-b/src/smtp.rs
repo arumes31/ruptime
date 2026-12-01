@@ -1,10 +1,6 @@
 //! Notification provider `smtp`. Upstream: server/notification-providers/smtp.js (nodemailer).
 //! lettre over rustls: `smtpSecure` = implicit TLS, otherwise opportunistic STARTTLS, or plaintext
 //! when `smtpIgnoreSTARTTLS` is set. DKIM signing via lettre (RSA, sha256, relaxed/relaxed).
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{SENT, cfg_bool, cfg_opt, cfg_str, render_template};
-use kuma_plugin::{Notifier, NotifyContext};
 use lettre::message::dkim::{
     DkimCanonicalization, DkimCanonicalizationType, DkimConfig, DkimSigningAlgorithm,
     DkimSigningKey,
@@ -14,6 +10,10 @@ use lettre::message::{Mailbox, Mailboxes};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::transport::smtp::client::{Tls, TlsParameters};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, cfg_bool, cfg_opt, cfg_str, render_template};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::Value;
 
 use crate::util::local_time;
@@ -112,8 +112,8 @@ impl Notifier for Smtp {
             ),
             Field::text("smtpUsername", "Username"),
             Field::password("smtpPassword", "Password"),
-            Field::text("smtpFrom", "From Email").required().placeholder("\"Uptime Kuma\" <example@kuma.pet>"),
-            Field::text("smtpTo", "To Email").placeholder("example2@kuma.pet, example3@kuma.pet"),
+            Field::text("smtpFrom", "From Email").required().placeholder("\"ruptime\" <example@ruptime.pet>"),
+            Field::text("smtpTo", "To Email").placeholder("example2@ruptime.pet, example3@ruptime.pet"),
             Field::text("smtpCC", "CC"),
             Field::text("smtpBCC", "BCC"),
             Field::text("customSubject", "Custom Subject").help("leave blank for default subject"),
@@ -297,7 +297,7 @@ mod tests {
     fn notification(port: u16, extra: Value) -> JsonMap {
         let mut c = cfg(json!({
             "smtpHost": "127.0.0.1", "smtpPort": port, "smtpSecure": false, "smtpIgnoreSTARTTLS": true,
-            "smtpFrom": "uptime-kuma@example.com", "smtpTo": "user@example.com", "smtpUsername": "", "smtpPassword": "",
+            "smtpFrom": "ruptime@example.com", "smtpTo": "user@example.com", "smtpUsername": "", "smtpPassword": "",
         }));
         c.extend(cfg(extra));
         c
@@ -323,7 +323,7 @@ mod tests {
         let has = |l: &str| r[0].lines().any(|x| x == l);
         assert!(has("Subject: Test Message"), "{}", r[0]);
         assert!(has("To: user@example.com"), "{}", r[0]);
-        assert!(has("From: uptime-kuma@example.com"), "{}", r[0]);
+        assert!(has("From: ruptime@example.com"), "{}", r[0]);
     }
 
     #[tokio::test]
@@ -346,7 +346,7 @@ mod tests {
         let c = notification(
             port,
             json!({"smtpIgnoreSTARTTLS": false, "customSubject": "{{ status }} {{ name }} ", "customBody": "<b>{{ msg }}</b>",
-                "htmlBody": true, "smtpCC": "a@example.com, b@example.com", "smtpAdditionalHeaders": "{\"X-Kuma\": \"1\", \"Content-Transfer-Encoding\": \"7bit\"}"}),
+                "htmlBody": true, "smtpCC": "a@example.com, b@example.com", "smtpAdditionalHeaders": "{\"X-ruptime\": \"1\", \"Content-Transfer-Encoding\": \"7bit\"}"}),
         );
         Smtp.send(&c, &ctx_down())
             .await
@@ -365,7 +365,7 @@ mod tests {
             "{}",
             r[0]
         );
-        assert!(r[0].contains("X-Kuma: 1"), "{}", r[0]);
+        assert!(r[0].contains("X-ruptime: 1"), "{}", r[0]);
         assert!(
             r[0].contains("<b>[My Site] [=F0=9F=94=B4 Down] connection refused</b>")
                 || r[0].contains("<b>[My Site]"),

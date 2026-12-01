@@ -1,6 +1,6 @@
 # Upstream-compatible public routes (ADR-006)
 
-Crate `kuma-public` (`crates/public`). Every route below needs no session. Use the example requests with
+Crate `ruptime-public` (`crates/public`). Every route below needs no session. Use the example requests with
 `rust-anything app record --http` against the original (upstream 7ad2b5b on :3001), then `app replay` against ruptime.
 Placeholders: `$BASE` = server origin, `$TOKEN` = push token of an active push monitor, `$ID` = monitor id in a public
 status page group, `$SLUG` = published status page slug.
@@ -16,7 +16,7 @@ Upstream errors use `sendHttpError`: `{"status":"fail","msg":...}`, 404 when the
 | `GET $BASE/api/push/unknown-token` | 404 `{"ok":false,"msg":"Monitor not found or not active."}` |
 | `GET $BASE/api/push/$TOKEN?ping=-1` | 404 `{"ok":false,"msg":"Invalid ping value. Must be between 0 and 100000000000 ms."}` |
 
-Any method is accepted (upstream `router.all`). Beats go through `kuma_engine::process_push` (retries,
+Any method is accepted (upstream `router.all`). Beats go through `ruptime_engine::process_push` (retries,
 notifications, stats, `{"ok":true,"msg":"ping was not saved"}` inside the same interval). Known differences: ruptime
 also requires `type = 'push'`; any status other than `up` (e.g. `status=foo`) is treated as an explicit down and skips
 the retries (upstream: only `status=down` does); internal errors answer `{"ok":false,"msg":"Internal server error"}`.

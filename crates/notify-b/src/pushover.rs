@@ -1,8 +1,8 @@
 //! Notification provider `pushover`. Upstream: server/notification-providers/pushover.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{SENT, cfg_bool, cfg_opt, is_up, post_json};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, cfg_bool, cfg_opt, is_up, post_json};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 use crate::util::{api, copy_keys, local_time, monitor_url};
@@ -125,7 +125,7 @@ mod tests {
         assert_eq!(r.header("content-type"), "application/json");
         assert_eq!(
             r.json(),
-            json!({"message": "Uptime Kuma Testing", "user": "u", "token": "t", "sound": "siren", "priority": "1",
+            json!({"message": "ruptime Testing", "user": "u", "token": "t", "sound": "siren", "priority": "1",
                 "retry": "30", "expire": "3600", "html": 1, "device": "phone"})
         );
     }
@@ -142,7 +142,7 @@ mod tests {
             d["message"],
             "[My Site] [🔴 Down] connection refused\n<b>Time (UTC)</b>: 2026-01-02 03:04:05"
         );
-        assert_eq!(d["url"], "https://kuma.example/dashboard/7");
+        assert_eq!(d["url"], "https://ruptime.example/dashboard/7");
         assert_eq!(d["url_title"], "Link to Monitor");
         assert_eq!(u["sound"], "magic");
     }

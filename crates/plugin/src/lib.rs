@@ -9,14 +9,14 @@ use std::sync::Arc;
 
 use ::async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use kuma_core::{
+use ruptime_core::{
     ConditionVariable, DockerHost, Field, Heartbeat, JsonMap, Monitor, MonitorTypeInfo,
     ProviderInfo, Proxy, RemoteBrowser, Status,
 };
 
 pub use ::async_trait;
 pub use anyhow;
-pub use kuma_core;
+pub use ruptime_core;
 
 /// Everything a check may need. Built by the engine before each check.
 #[derive(Clone)]

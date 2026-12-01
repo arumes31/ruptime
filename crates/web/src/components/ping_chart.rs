@@ -1,6 +1,6 @@
 //! Response-time chart drawn as inline SVG (no JS chart library). Data: GET /api/monitors/:id/chart?hours=N.
-use kuma_core::ChartPoint;
 use leptos::prelude::*;
+use ruptime_core::ChartPoint;
 
 use super::format::fmt_datetime;
 use crate::api;

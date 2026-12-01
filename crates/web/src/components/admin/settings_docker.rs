@@ -2,8 +2,8 @@
 use super::common::{options, static_options};
 use super::crud::{CrudItem, CrudList, text_input};
 use crate::i18n::t;
-use kuma_core::DockerHost;
 use leptos::prelude::*;
+use ruptime_core::DockerHost;
 
 impl CrudItem for DockerHost {
     fn id(&self) -> i64 {

@@ -1,8 +1,8 @@
 //! Notification provider `smsc`. Upstream: server/notification-providers/smsc.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{SENT, cfg_opt, cfg_str, json_body, send};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, cfg_opt, cfg_str, json_body, send};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::Value;
 
 use crate::util::api;
@@ -126,7 +126,7 @@ mod tests {
         let m = mock(200, r#"{"id":5,"cnt":1}"#).await;
         let c = cfg(
             json!({"smscLogin": "l", "smscPassword": "p", "smscToNumber": "77001", "smscTranslit": "0",
-            "smscSenderName": "Kuma"}),
+            "smscSenderName": "ruptime"}),
         );
         assert_eq!(Smsc.send(&c, &ctx_down()).await.ok().as_deref(), Some(SENT));
         let r = m.one();
@@ -134,7 +134,7 @@ mod tests {
         assert_eq!(r.header("accept"), "text/json");
         assert_eq!(
             r.uri,
-            "/sys/send.php?fmt=3&translit=0&login=l&psw=p&phones=77001&mes=%5BMy%20Site%5D%20%5B%20Down%5D%20connection%20refused&sender=Kuma"
+            "/sys/send.php?fmt=3&translit=0&login=l&psw=p&phones=77001&mes=%5BMy%20Site%5D%20%5B%20Down%5D%20connection%20refused&sender=ruptime"
         );
     }
 

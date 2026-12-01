@@ -1,9 +1,9 @@
 //! Monitor type `docker`. Upstream: server/model/monitor.js (docker branch), server/docker.js.
 use std::time::Duration;
 
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{DockerHost, Field, Status};
-use kuma_plugin::{CheckContext, CheckResult, MonitorType};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::ruptime_core::{DockerHost, Field, Status};
+use ruptime_plugin::{CheckContext, CheckResult, MonitorType};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 

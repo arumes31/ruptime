@@ -1,6 +1,6 @@
 # Brief for every agent (read fully before starting)
 
-You are one of 10 agents rewriting Uptime Kuma in Rust in `D:\BUILD\ruptime` (Windows; use the Bash tool with POSIX
+You are one of 10 agents rewriting upstream in Rust in `D:\BUILD\ruptime` (Windows; use the Bash tool with POSIX
 syntax, absolute paths). The orchestrator owns the contracts and reviews your code. Upstream JS/Vue source (the behavior
 reference) is in `D:\BUILD\ruptime\upstream` (read-only). Read first: `port/DECISIONS.md`, `port/API.md`,
 `port/GLOSSARY.md`, `crates/core/src/lib.rs`, `crates/plugin/src/lib.rs`, `crates/state/src/lib.rs`,
@@ -21,9 +21,9 @@ reference) is in `D:\BUILD\ruptime\upstream` (read-only). Read first: `port/DECI
 4. Build only your crate, with your own target dir, so agents don't block each other:
    `CARGO_TARGET_DIR=D:/BUILD/ruptime/target-<your-agent> cargo check -p <your crate>` (and `cargo clippy -p <crate>
    -- -D warnings`, `cargo test -p <crate>`). Don't run workspace-wide builds. Web crate: add `--target wasm32-unknown-unknown`.
-5. Postgres for tests: `postgres://postgres:kuma@localhost:55432/<db>`; create your own database named after your agent
+5. Postgres for tests: `postgres://postgres:ruptime@localhost:55432/<db>`; create your own database named after your agent
    (e.g. `psql` via `docker exec ruptime-pg psql -U postgres -c "CREATE DATABASE agent_api"`), run migrations with
-   `kuma_state::connect`. Never drop other databases.
+   `ruptime_state::connect`. Never drop other databases.
 6. Behavior: port upstream behavior faithfully (messages, defaults, edge cases, error paths) — read the upstream file
    for each unit before writing it. Port the matching upstream tests from `upstream/test/backend-test` where they exist.
    New non-trivial logic gets a Rust test. No `unwrap()`/`expect()`/`panic!` on paths that can fail at runtime; return

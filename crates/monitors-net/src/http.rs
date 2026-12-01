@@ -2,10 +2,10 @@
 //! Upstream: `server/model/monitor.js` `beat()` (http branch), `makeAxiosRequest`.
 use std::time::{Duration, Instant};
 
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::Field;
-use kuma_plugin::{CheckContext, CheckResult, MonitorType, TlsInfo};
 use reqwest::redirect;
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::ruptime_core::Field;
+use ruptime_plugin::{CheckContext, CheckResult, MonitorType, TlsInfo};
 use serde_json::Value;
 
 use crate::common::{self, cfg_bool, cfg_num, cfg_str};
@@ -29,9 +29,7 @@ pub fn http_fields() -> Vec<Field> {
             .help("Maximum number of redirects to follow. Set to 0 to disable redirects."),
         Field::bool("cacheBust", "Cache Buster")
             .default_value(false)
-            .help(
-                "Add a random query parameter (uptime_kuma_cachebuster) to avoid cached responses.",
-            ),
+            .help("Add a random query parameter (ruptime_cachebuster) to avoid cached responses."),
         common::ip_family_field(),
     ];
     f.extend(common::auth_fields(common::HTTP_AUTH_METHODS));
@@ -79,7 +77,9 @@ fn build_client(ctx: &CheckContext, timeout: Duration) -> anyhow::Result<reqwest
 }
 
 /// Body + content type per `httpBodyEncoding`.
-fn body(cfg: &kuma_plugin::kuma_core::JsonMap) -> anyhow::Result<Option<(String, &'static str)>> {
+fn body(
+    cfg: &ruptime_plugin::ruptime_core::JsonMap,
+) -> anyhow::Result<Option<(String, &'static str)>> {
     let Some(raw) = cfg_str(cfg, "body").filter(|b| !b.trim().is_empty()) else {
         return Ok(None);
     };
@@ -135,7 +135,7 @@ pub async fn request(ctx: &CheckContext) -> anyhow::Result<HttpResponse> {
     };
     if cfg_bool(cfg, "cacheBust") {
         url.query_pairs_mut()
-            .append_pair("uptime_kuma_cachebuster", &cache_buster());
+            .append_pair("ruptime_cachebuster", &cache_buster());
     }
     let method = reqwest::Method::from_bytes(
         cfg_str(cfg, "method")
@@ -239,7 +239,7 @@ impl MonitorType for Http {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use kuma_plugin::kuma_core::Monitor;
+    use ruptime_plugin::ruptime_core::Monitor;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     /// Minimal HTTP/1.1 server: answers every request with the response `respond` builds from
@@ -300,7 +300,7 @@ pub(crate) mod tests {
             .check(&ctx("http", &url, serde_json::json!({})))
             .await
             .unwrap();
-        assert_eq!(r.status, kuma_plugin::kuma_core::Status::Up);
+        assert_eq!(r.status, ruptime_plugin::ruptime_core::Status::Up);
         assert_eq!(r.msg, "200 - OK");
         assert!(r.ping.is_some());
         assert!(r.tls.is_none());
@@ -323,7 +323,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn sends_method_body_headers_and_auth() {
         let url = serve(|req| {
-            let ok = req.starts_with("POST /path?uptime_kuma_cachebuster=")
+            let ok = req.starts_with("POST /path?ruptime_cachebuster=")
                 && req.contains("content-type: application/json")
                 && req.contains("authorization: Basic dXNlcjpwYXNz")
                 && req.contains("x-custom: 1")

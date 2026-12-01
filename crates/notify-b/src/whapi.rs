@@ -1,8 +1,8 @@
 //! Notification provider `whapi`. Upstream: server/notification-providers/whapi.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{SENT, cfg_opt, cfg_str, send};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, cfg_opt, cfg_str, send};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::json;
 
 use crate::util::api;
@@ -58,9 +58,6 @@ mod tests {
         let r = m.one();
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/messages/text"));
         assert_eq!(r.header("authorization"), "Bearer tok");
-        assert_eq!(
-            r.json(),
-            json!({"to": "123", "body": "Uptime Kuma Testing"})
-        );
+        assert_eq!(r.json(), json!({"to": "123", "body": "ruptime Testing"}));
     }
 }

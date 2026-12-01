@@ -1,8 +1,8 @@
 //! Notification provider `SpugPush`. Upstream: server/notification-providers/spugpush.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap, Status};
-use kuma_plugin::notify_util::{SENT, cfg_str, post_json, status};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, cfg_str, post_json, status};
+use ruptime_plugin::ruptime_core::{Field, JsonMap, Status};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::json;
 
 use crate::util::api;
@@ -43,14 +43,14 @@ impl Notifier for Spugpush {
             .unwrap_or_default();
         let (title, content) = match status(ctx) {
             Some(Status::Up) => (
-                format!("UptimeKuma 「{name}」 is Up"),
+                format!("ruptime 「{name}」 is Up"),
                 format!("[✅ Up] {hb_msg}"),
             ),
             Some(Status::Down) => (
-                format!("UptimeKuma 「{name}」 is Down"),
+                format!("ruptime 「{name}」 is Down"),
                 format!("[🔴 Down] {hb_msg}"),
             ),
-            _ => ("Uptime Kuma Message".to_string(), ctx.msg.clone()),
+            _ => ("ruptime Message".to_string(), ctx.msg.clone()),
         };
         let url = api(&format!(
             "https://push.spug.cc/send/{}",
@@ -85,15 +85,15 @@ mod tests {
         assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/send/abc"));
         assert_eq!(
             r[0].json(),
-            json!({"title": "Uptime Kuma Message", "content": "Uptime Kuma Testing"})
+            json!({"title": "ruptime Message", "content": "ruptime Testing"})
         );
         assert_eq!(
             r[1].json(),
-            json!({"title": "UptimeKuma 「My Site」 is Down", "content": "[🔴 Down] connection refused"})
+            json!({"title": "ruptime 「My Site」 is Down", "content": "[🔴 Down] connection refused"})
         );
         assert_eq!(
             r[2].json(),
-            json!({"title": "UptimeKuma 「My Site」 is Up", "content": "[✅ Up] 200 - OK"})
+            json!({"title": "ruptime 「My Site」 is Up", "content": "[✅ Up] 200 - OK"})
         );
     }
 }

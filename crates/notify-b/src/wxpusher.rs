@@ -1,8 +1,8 @@
 //! Notification provider `WxPusher`. Upstream: server/notification-providers/wxpusher.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{SENT, cfg_str, json_body, post_json};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, cfg_str, json_body, post_json};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::json;
 
 use crate::util::api;
@@ -72,7 +72,7 @@ mod tests {
             ("POST", "/api/send/message/simple-push")
         );
         let j = r[0].json();
-        assert_eq!(j["summary"], "UptimeKuma Monitor Up My Site");
+        assert_eq!(j["summary"], "ruptime Monitor Up My Site");
         assert_eq!(j["contentType"], 1);
         assert_eq!(j["sptList"].as_array().map(Vec::len), Some(10));
         assert_eq!(r[1].json()["sptList"], json!(["SPT_10", "SPT_11"]));
@@ -93,6 +93,6 @@ mod tests {
             .err()
             .map(|e| e.to_string());
         assert_eq!(e.as_deref(), Some("invalid spt"));
-        assert_eq!(m.one().json()["summary"], "UptimeKuma Message");
+        assert_eq!(m.one().json()["summary"], "ruptime Message");
     }
 }

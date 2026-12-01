@@ -1,12 +1,11 @@
 //! Notification provider `discord`. Upstream: server/notification-providers/discord.js
 //! `fluxer.js` is the same webhook format minus threads, flags and embed timestamps; it reuses `send_webhook`.
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap, Status};
-use kuma_plugin::notify_util::{self as nu, cfg_bool, cfg_opt, cfg_str};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{self as nu, cfg_bool, cfg_opt, cfg_str};
+use ruptime_plugin::ruptime_core::{Field, JsonMap, Status};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
-const AVATAR: &str = "https://github.com/louislam/uptime-kuma/raw/master/public/icon.png";
 /// Discord message flag: no push/desktop notification.
 const SUPPRESS_NOTIFICATIONS_FLAG: i64 = 1 << 12;
 
@@ -32,7 +31,7 @@ pub(crate) async fn send_webhook(
     ctx: &NotifyContext,
 ) -> anyhow::Result<String> {
     let key = |k: &str| format!("{}{k}", f.prefix);
-    let display_name = cfg_opt(config, &key("Username")).unwrap_or_else(|| "Uptime Kuma".into());
+    let display_name = cfg_opt(config, &key("Username")).unwrap_or_else(|| "ruptime".into());
     let mut webhook = url::Url::parse(&cfg_str(config, &key("WebhookUrl")))?;
     let channel_type = cfg_str(config, "discordChannelType");
     if f.discord && channel_type == "postToThread" {
@@ -59,8 +58,8 @@ pub(crate) async fn send_webhook(
 
     let finish = |mut payload: Value, with_prefix: bool| {
         if let Value::Object(o) = &mut payload {
-            if !has_avatar {
-                o.insert("avatar_url".into(), AVATAR.into());
+            if !has_avatar && let Some(icon) = nu::icon_url(ctx) {
+                o.insert("avatar_url".into(), icon.into());
             }
             if f.discord && channel_type == "createNewForumPost" {
                 o.insert(
@@ -192,11 +191,11 @@ impl Notifier for Discord {
     fn fields(&self) -> Vec<Field> {
         vec![
             Field::password("discordWebhookUrl", "Discord Webhook URL").required(),
-            Field::text("discordUsername", "Bot Display Name").placeholder("Uptime Kuma"),
+            Field::text("discordUsername", "Bot Display Name").placeholder("ruptime"),
             Field::text("discordPrefixMessage", "Prefix Custom Message").placeholder("Hello @everyone is…"),
             Field::select("discordMessageFormat", "Message Format", &format_options()).default_value("normal"),
             Field::textarea("discordMessageTemplate", "Message Template").help(
-                "If enabled, the message will be sent using a custom template (LiquidJS). Leave blank to use the default Uptime Kuma format.",
+                "If enabled, the message will be sent using a custom template (LiquidJS). Leave blank to use the default ruptime format.",
             ),
             Field::select(
                 "discordChannelType",
@@ -281,7 +280,7 @@ mod tests {
         );
         assert_eq!(
             r[1].json(),
-            json!({"username": "Uptime Kuma", "content": "Test message", "avatar_url": AVATAR, "flags": 4096})
+            json!({"username": "ruptime", "content": "Test message", "flags": 4096})
         );
     }
 
@@ -368,7 +367,9 @@ mod tests {
             "discordMessageTemplate".into(),
             " {{name}}: {{msg}} ".into(),
         );
-        Discord.send(&c, &up_ctx()).await.ok();
+        let mut up = up_ctx();
+        up.base_url = Some("https://status.example/".into());
+        Discord.send(&c, &up).await.ok();
         let p = posts(&m);
         assert_eq!(p[0].json()["content"], "🔴 My Site is down.");
         assert_eq!(p[1].json()["content"], "Test: Test message");
@@ -376,7 +377,8 @@ mod tests {
             p[2].json()["content"],
             "My Site: [My Site] [✅ Up] beat msg"
         );
-        // `{}` from the GET has no avatar -> default avatar is set
-        assert_eq!(p[2].json()["avatar_url"], AVATAR);
+        // `{}` from the GET has no avatar -> the server's icon is set (none without a base URL)
+        assert_eq!(p[2].json()["avatar_url"], "https://status.example/icon.png");
+        assert!(p[1].json().get("avatar_url").is_none());
     }
 }

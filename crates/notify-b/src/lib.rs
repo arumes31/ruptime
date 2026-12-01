@@ -1,7 +1,7 @@
 //! Notification providers. OWNER: notify-b agent. Keep `all()` listing every provider.
 use std::sync::Arc;
 
-use kuma_plugin::Notifier;
+use ruptime_plugin::Notifier;
 
 pub mod openwa;
 pub mod opsgenie;

@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-use kuma_core::LiveEvent;
-use kuma_plugin::{MonitorRegistry, NotifierRegistry};
+use ruptime_core::LiveEvent;
+use ruptime_plugin::{MonitorRegistry, NotifierRegistry};
 use sqlx::PgPool;
 use tokio::sync::{broadcast, mpsc};
 
@@ -35,18 +35,18 @@ pub struct Config {
 }
 
 impl Config {
-    /// Env: DATABASE_URL (required), KUMA_HOST (0.0.0.0), KUMA_PORT (3001), KUMA_WEB_DIR (./web),
-    /// KUMA_DATA_DIR (./data), KUMA_COOKIE_SECURE (false).
+    /// Env: DATABASE_URL (required), RUPTIME_HOST (0.0.0.0), RUPTIME_PORT (3001), RUPTIME_WEB_DIR (./web),
+    /// RUPTIME_DATA_DIR (./data), RUPTIME_COOKIE_SECURE (false).
     pub fn from_env() -> anyhow::Result<Self> {
         let var = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_string());
         Ok(Config {
             database_url: std::env::var("DATABASE_URL")
                 .map_err(|_| anyhow::anyhow!("DATABASE_URL is required"))?,
-            host: var("KUMA_HOST", "0.0.0.0"),
-            port: var("KUMA_PORT", "3001").parse()?,
-            web_dir: var("KUMA_WEB_DIR", "./web"),
-            data_dir: var("KUMA_DATA_DIR", "./data"),
-            cookie_secure: matches!(var("KUMA_COOKIE_SECURE", "false").as_str(), "1" | "true"),
+            host: var("RUPTIME_HOST", "0.0.0.0"),
+            port: var("RUPTIME_PORT", "3001").parse()?,
+            web_dir: var("RUPTIME_WEB_DIR", "./web"),
+            data_dir: var("RUPTIME_DATA_DIR", "./data"),
+            cookie_secure: matches!(var("RUPTIME_COOKIE_SECURE", "false").as_str(), "1" | "true"),
         })
     }
 }
@@ -57,7 +57,7 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub monitors: Arc<MonitorRegistry>,
     pub notifiers: Arc<NotifierRegistry>,
-    /// Live events to every connected browser (kuma-api's /api/ws forwards these).
+    /// Live events to every connected browser (ruptime-api's /api/ws forwards these).
     pub events: broadcast::Sender<LiveEvent>,
     pub engine: mpsc::UnboundedSender<EngineCmd>,
     /// Shared default HTTP client (notifications, misc). Checks build their own per monitor.

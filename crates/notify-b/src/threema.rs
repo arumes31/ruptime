@@ -1,9 +1,9 @@
 //! Notification provider `threema`. Upstream: server/notification-providers/threema.js
 //! Basic mode (server-side encryption) only, like upstream.
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{axios_error, cfg_str};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{axios_error, cfg_str};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 
 use crate::util::api;
 
@@ -94,7 +94,7 @@ mod tests {
 
     fn conf(kind: &str) -> JsonMap {
         cfg(
-            json!({"threemaRecipientType": kind, "threemaRecipient": "ABCDEFGH", "threemaSenderIdentity": "*KUMA123",
+            json!({"threemaRecipientType": kind, "threemaRecipient": "ABCDEFGH", "threemaSenderIdentity": "*RUPT123",
             "threemaSecret": "s"}),
         )
     }
@@ -115,7 +115,7 @@ mod tests {
         );
         assert_eq!(r.header("accept"), "*/*");
         let f = r.form();
-        assert_eq!(f[0], ("from".into(), "*KUMA123".into()));
+        assert_eq!(f[0], ("from".into(), "*RUPT123".into()));
         assert_eq!(
             f[2],
             (

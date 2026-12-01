@@ -3,9 +3,9 @@
 //! Beats are created by `/api/push/:token`; this check only decides whether the last one is
 //! too old. An `Ok` result means "the push is still fresh": upstream inserts no heartbeat in
 //! that case, so the engine should not record it either. `Err` is the DOWN beat.
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, Status};
-use kuma_plugin::{CheckContext, CheckResult, MonitorType};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::ruptime_core::{Field, Status};
+use ruptime_plugin::{CheckContext, CheckResult, MonitorType};
 
 pub struct Push;
 
@@ -47,7 +47,7 @@ impl MonitorType for Push {
 mod tests {
     use super::*;
     use crate::http::tests::ctx;
-    use kuma_plugin::kuma_core::Heartbeat;
+    use ruptime_plugin::ruptime_core::Heartbeat;
 
     fn with_beat(status: Status, age_ms: i64) -> CheckContext {
         let mut c = ctx("push", "", serde_json::json!({}));

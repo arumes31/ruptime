@@ -1,10 +1,10 @@
 //! Notification provider `slack`. Upstream: server/notification-providers/slack.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{
     SENT, cfg_bool, cfg_str, extract_address, is_up, post_json, render_template,
 };
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 use crate::util::{copy_keys, local_time, monitor_url};
@@ -59,7 +59,7 @@ fn is_url(s: &str) -> bool {
 fn actions(ctx: &NotifyContext) -> Vec<Value> {
     let mut actions = vec![];
     if let Some(u) = monitor_url(ctx) {
-        actions.push(json!({"type": "button", "text": {"type": "plain_text", "text": "Visit Uptime Kuma"}, "value": "Uptime-Kuma", "url": u}));
+        actions.push(json!({"type": "button", "text": {"type": "plain_text", "text": "Visit ruptime"}, "value": "ruptime", "url": u}));
     }
     let address = extract_address(ctx.monitor.as_ref());
     // `new URL()` normalizes the address, like upstream
@@ -125,7 +125,7 @@ impl Notifier for Slack {
                 "If enabled, the message will be sent using a custom template. You can use Liquid templating to include monitor group information via monitorJSON.path or monitorJSON.pathName.",
             ),
             Field::textarea("slackTemplate", "Message Template").placeholder(
-                "Uptime Kuma Alert{% if monitorJSON %} - {{ monitorJSON['name'] }}{% endif %}\n{{ msg }}",
+                "ruptime Alert{% if monitorJSON %} - {{ monitorJSON['name'] }}{% endif %}\n{{ msg }}",
             ),
             Field::bool("slackchannelnotify", "Notify Channel").help(
                 "Notify channel will trigger a desktop or mobile notification for all members of the channel, whether their availability is set to active or away.",
@@ -155,7 +155,7 @@ impl Notifier for Slack {
             .as_ref()
             .map(|m| m.name.as_str())
             .filter(|n| !n.is_empty())
-            .unwrap_or("Uptime Kuma Alert");
+            .unwrap_or("ruptime Alert");
         // `slackIncludeGroupName ?? true`
         let include_group = config
             .get("slackIncludeGroupName")
@@ -215,18 +215,18 @@ mod tests {
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/services/x"));
         assert_eq!(
             r.json(),
-            json!({"text": "Uptime Kuma Testing <!channel>", "channel": "#ops"})
+            json!({"text": "ruptime Testing <!channel>", "channel": "#ops"})
         );
     }
 
     #[tokio::test]
     async fn plain_down() {
         let m = mock(200, "ok").await;
-        let c = cfg(json!({"slackwebhookURL": format!("{}/h", m.url), "slackusername": "kuma"}));
+        let c = cfg(json!({"slackwebhookURL": format!("{}/h", m.url), "slackusername": "ruptime"}));
         Slack.send(&c, &ctx_down()).await.ok();
         assert_eq!(
             m.one().json(),
-            json!({"text": "My Site\n[My Site] [🔴 Down] connection refused", "username": "kuma", "attachments": []})
+            json!({"text": "My Site\n[My Site] [🔴 Down] connection refused", "username": "ruptime", "attachments": []})
         );
     }
 
@@ -246,7 +246,7 @@ mod tests {
         );
         assert_eq!(
             a["blocks"][2]["elements"][0]["url"],
-            "https://kuma.example/dashboard/7"
+            "https://ruptime.example/dashboard/7"
         );
         assert_eq!(a["blocks"][2]["elements"][1]["url"], "https://example.com/");
     }

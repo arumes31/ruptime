@@ -6,11 +6,11 @@ use std::time::Duration;
 
 use base64::Engine;
 use chrono::{DateTime, Utc};
-use kuma_plugin::TlsInfo;
-use kuma_plugin::kuma_core::{Field, JsonMap, Monitor, Proxy};
+use ruptime_plugin::TlsInfo;
+use ruptime_plugin::ruptime_core::{Field, JsonMap, Monitor, Proxy};
 use serde_json::Value;
 
-pub const USER_AGENT: &str = concat!("Uptime-Kuma/", env!("CARGO_PKG_VERSION"));
+pub const USER_AGENT: &str = concat!("ruptime/", env!("CARGO_PKG_VERSION"));
 
 // ---------- config accessors (values may arrive as strings, numbers or bools) ----------
 

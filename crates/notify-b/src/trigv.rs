@@ -1,8 +1,8 @@
 //! Notification provider `trigv`. Upstream: server/notification-providers/trigv.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap, Status};
-use kuma_plugin::notify_util::{SENT, axios_error, cfg_opt, cfg_str, http_status_error, status};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, axios_error, cfg_opt, cfg_str, http_status_error, status};
+use ruptime_plugin::ruptime_core::{Field, JsonMap, Status};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 use crate::util::{api, local_time};
@@ -16,7 +16,7 @@ fn payload(config: &JsonMap, ctx: &NotifyContext) -> Value {
         .as_ref()
         .map(|m| m.name.clone())
         .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| "Uptime Kuma".into());
+        .unwrap_or_else(|| "ruptime".into());
     let mut description = ctx.msg.clone();
     let mut level = "info";
     if let Some(hb) = &ctx.heartbeat {
@@ -96,7 +96,7 @@ impl Notifier for Trigv {
 mod tests {
     use super::*;
     use crate::testutil::*;
-    use kuma_plugin::kuma_core::Monitor;
+    use ruptime_plugin::ruptime_core::Monitor;
 
     fn conf() -> JsonMap {
         cfg(
@@ -160,7 +160,7 @@ mod tests {
         Trigv.send(&conf(), &c).await.ok();
         assert_eq!(
             m.one().json(),
-            json!({"channel": "monitoring", "title": "Uptime Kuma", "description": "Test notification", "level": "info"})
+            json!({"channel": "monitoring", "title": "ruptime", "description": "Test notification", "level": "info"})
         );
     }
 

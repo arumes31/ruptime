@@ -9,10 +9,12 @@ use crate::components::heartbeat_bar::HeartbeatBar;
 use crate::components::tags::TagBadge;
 use crate::components::uptime::Uptime;
 use crate::i18n::{t, tf, tn};
-use kuma_core::{Incident, Maintenance, PublicStatusPage, StatusPageHeartbeats, StatusPageMonitor};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::hooks::use_params_map;
+use ruptime_core::{
+    Incident, Maintenance, PublicStatusPage, StatusPageHeartbeats, StatusPageMonitor,
+};
 
 fn set_document_theme(theme: &str) {
     if let Some(el) = web_sys::window()
@@ -171,9 +173,7 @@ pub fn StatusPage() -> impl IntoView {
                     <footer class="sp-footer">
                         {cfg.footer_text.clone().map(|f| view! { <div class="sp-footer-text"><PlainText text=f/></div> })}
                         {cfg.show_powered_by.then(|| view! {
-                            <p>{t("Powered by")} " "
-                                <a target="_blank" rel="noopener noreferrer" href="https://github.com/louislam/uptime-kuma">{t("Uptime Kuma")}</a>
-                            </p>
+                            <p>{t("Powered by")} " ruptime"</p>
                         })}
                         <div class="sp-refresh">
                             <div>{move || t("lastUpdatedAt").replace("{date}", &fmt_datetime(&last_update.get()))}</div>

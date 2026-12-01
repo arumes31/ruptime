@@ -1,10 +1,10 @@
 //! Notification provider `VKTeams`. Upstream: server/notification-providers/vkteams.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{
     SENT, cfg_bool, cfg_opt, cfg_str, json_body, render_template, send,
 };
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::Value;
 
 use crate::util::api;
@@ -103,7 +103,7 @@ mod tests {
             vec![
                 ("token".into(), "t".into()),
                 ("chatId".into(), "a@b".into()),
-                ("text".into(), "Uptime Kuma Testing".into())
+                ("text".into(), "ruptime Testing".into())
             ]
         );
     }

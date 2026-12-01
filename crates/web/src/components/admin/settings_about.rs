@@ -2,9 +2,9 @@
 use crate::api;
 use crate::components::toast::toast_error;
 use crate::i18n::t;
-use kuma_core::ServerInfo;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use ruptime_core::ServerInfo;
 
 #[component]
 pub fn AboutSettings() -> impl IntoView {
@@ -24,9 +24,8 @@ pub fn AboutSettings() -> impl IntoView {
                     <div class="mt-1 update-link">{format!("Latest version: {l}")}</div>
                 })}
                 <div class="my-3">
-                    {move || t("A Rust rewrite of ")}
-                    <a href="https://github.com/louislam/uptime-kuma" target="_blank" rel="noopener">{move || t("Uptime Kuma")}</a>
-                    {move || t(" by Louis Lam and contributors (MIT License).")}
+                    <a href="https://github.com/arumes31/ruptime" target="_blank" rel="noopener">"ruptime"</a>
+                    {move || t(": self-hosted uptime monitoring in Rust (MIT License). Includes work by Louis Lam and contributors.")}
                 </div>
             </div>
         </div>

@@ -3,11 +3,11 @@
 //! ```ignore
 //! view! { <Layout> ...page... </Layout> }
 //! ```
-use kuma_core::AuthStatus;
 use leptos::prelude::*;
 use leptos_router::NavigateOptions;
 use leptos_router::components::A;
 use leptos_router::hooks::{use_location, use_navigate};
+use ruptime_core::AuthStatus;
 
 use super::icons::Icon;
 use crate::i18n::{t, tf};
@@ -108,7 +108,7 @@ pub fn Layout(children: ChildrenFn) -> impl IntoView {
                     <span class="brand-title">"ruptime"</span>
                 </A>
                 {move || new_version().map(|_| view! {
-                    <a class="btn btn-primary btn-sm" href="https://github.com/louislam/uptime-kuma/releases" target="_blank" rel="noopener">
+                    <a class="btn btn-primary btn-sm" href="https://github.com/arumes31/ruptime/releases" target="_blank" rel="noopener">
                         <Icon name="arrow-up"/>" "{t("New Update")}
                     </a>
                 })}
@@ -136,7 +136,7 @@ pub fn Layout(children: ChildrenFn) -> impl IntoView {
                                     <hr class="dropdown-divider"/>
                                     <A href="/maintenance" attr:class="dropdown-item"><Icon name="wrench"/>" "{move || t("Maintenance")}</A>
                                     <A href="/settings/general" attr:class="dropdown-item"><Icon name="cog"/>" "{move || t("Settings")}</A>
-                                    <a class="dropdown-item" href="https://github.com/louislam/uptime-kuma/wiki" target="_blank" rel="noopener">
+                                    <a class="dropdown-item" href="https://github.com/arumes31/ruptime#readme" target="_blank" rel="noopener">
                                         <Icon name="info"/>" "{move || t("Help")}
                                     </a>
                                     <Show when=move || state::me().is_some()>

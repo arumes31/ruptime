@@ -7,9 +7,9 @@ self.addEventListener("push", (event) => {
         data = { body: event.data ? event.data.text() : "" };
     }
     event.waitUntil(
-        self.registration.showNotification(data.title || "Uptime Kuma", {
+        self.registration.showNotification(data.title || "ruptime", {
             body: data.body || "",
-            icon: "/icon.svg",
+            icon: "/icon.png",
         })
     );
 });

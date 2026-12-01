@@ -1,8 +1,8 @@
 //! Notification provider `YZJ`. Upstream: server/notification-providers/yzj.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap, Status};
-use kuma_plugin::notify_util::{SENT, cfg_str, json_body, post_json};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, cfg_str, json_body, post_json};
+use ruptime_plugin::ruptime_core::{Field, JsonMap, Status};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 use crate::util::local_time;
@@ -112,7 +112,7 @@ mod tests {
         let c = cfg(json!({"yzjWebHookUrl": m.url, "yzjToken": "tk"}));
         let e = Yzj.send(&c, &ctx_test()).await.err().map(|e| e.to_string());
         assert_eq!(e.as_deref(), Some("bad token"));
-        assert_eq!(m.one().json(), json!({"content": "Uptime Kuma Testing"}));
+        assert_eq!(m.one().json(), json!({"content": "ruptime Testing"}));
         let m = mock(200, "{}").await;
         let c = cfg(json!({"yzjWebHookUrl": m.url}));
         let e = Yzj.send(&c, &ctx_up()).await.err().map(|e| e.to_string());

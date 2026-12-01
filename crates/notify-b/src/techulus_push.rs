@@ -1,8 +1,8 @@
 //! Notification provider `PushByTechulus`. Upstream: server/notification-providers/techulus-push.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{SENT, cfg_bool, cfg_opt, cfg_str, post_json};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, cfg_bool, cfg_opt, cfg_str, post_json};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 use crate::util::{api, copy_keys};
@@ -38,9 +38,9 @@ impl Notifier for TechulusPush {
     fn fields(&self) -> Vec<Field> {
         vec![
             Field::password("pushAPIKey", "API Key").required().help("More info on: https://docs.push.techulus.com"),
-            Field::text("pushTitle", "Title").default_value("Uptime-Kuma"),
+            Field::text("pushTitle", "Title").default_value("ruptime"),
             Field::text("pushChannel", "Notification Channel")
-                .default_value("uptime-kuma")
+                .default_value("ruptime")
                 .help("Alphanumerical string and hyphens only"),
             Field::select("pushSound", "Sound", SOUNDS)
                 .default_value("default")
@@ -54,7 +54,7 @@ impl Notifier for TechulusPush {
         let mut data = JsonMap::new();
         data.insert(
             "title".into(),
-            json!(cfg_opt(config, "pushTitle").unwrap_or_else(|| "Uptime-Kuma".into())),
+            json!(cfg_opt(config, "pushTitle").unwrap_or_else(|| "ruptime".into())),
         );
         data.insert("body".into(), json!(ctx.msg));
         let time_sensitive = match config.get("pushTimeSensitive") {
@@ -104,7 +104,7 @@ mod tests {
         );
         assert_eq!(
             r[0].json(),
-            json!({"title": "Uptime-Kuma", "body": "Uptime Kuma Testing", "timeSensitive": true})
+            json!({"title": "ruptime", "body": "ruptime Testing", "timeSensitive": true})
         );
         assert_eq!(
             r[1].json(),

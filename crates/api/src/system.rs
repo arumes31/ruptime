@@ -8,8 +8,8 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
-use kuma_core::{LiveEvent, MonitorTypeInfo, ProviderInfo, ServerInfo};
-use kuma_state::AppState;
+use ruptime_core::{LiveEvent, MonitorTypeInfo, ProviderInfo, ServerInfo};
+use ruptime_state::AppState;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::sync::broadcast::error::RecvError;
@@ -94,7 +94,7 @@ async fn forward_events<A: Auth>(s: AppState, headers: HeaderMap, mut socket: We
 
 /// String setting, `None` when missing or empty.
 pub(crate) async fn setting_str(db: &PgPool, key: &str) -> Result<Option<String>> {
-    Ok(kuma_state::get_setting(db, key)
+    Ok(ruptime_state::get_setting(db, key)
         .await?
         .and_then(|v| v.as_str().map(str::to_string))
         .filter(|v| !v.is_empty()))
@@ -120,7 +120,7 @@ pub(crate) async fn server_info(s: &AppState) -> Result<ServerInfo> {
         server_time: Some(Utc::now()),
         primary_base_url: setting_str(&s.db, "primaryBaseURL").await?,
         is_container: std::path::Path::new("/.dockerenv").exists()
-            || std::env::var_os("KUMA_CONTAINER").is_some(),
+            || std::env::var_os("RUPTIME_CONTAINER").is_some(),
     })
 }
 
@@ -154,7 +154,7 @@ async fn vapid_h<A: Auth>(_: A, State(s): State<AppState>) -> Result<Json<Value>
     if let Some(key) = setting_str(&s.db, "webpushPublicVapidKey").await? {
         return Ok(Json(json!({ "key": key })));
     }
-    let (public, private) = kuma_notify_b::webpush::generate_vapid_keys();
+    let (public, private) = ruptime_notify_b::webpush::generate_vapid_keys();
     let mut tx = s.db.begin().await?;
     // Two first requests at once: the first insert wins, the other reads it back.
     for (key, value) in [

@@ -1,8 +1,8 @@
 //! Notification provider `stackfield`. Upstream: server/notification-providers/stackfield.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{SENT, cfg_str, post_json};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, cfg_str, post_json};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::json;
 
 pub struct Stackfield;
@@ -22,7 +22,7 @@ impl Notifier for Stackfield {
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
         // Stackfield formatting: https://www.stackfield.com/help/formatting-messages-2001
-        let mut text = "+Uptime Kuma Alert+".to_string();
+        let mut text = "+ruptime Alert+".to_string();
         if let Some(m) = ctx.monitor.as_ref().filter(|m| !m.name.is_empty()) {
             text.push_str(&format!("\n*{}*", m.name));
         }
@@ -63,11 +63,11 @@ mod tests {
         assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/sf"));
         assert_eq!(
             r[0].json(),
-            json!({"Title": "+Uptime Kuma Alert+\nUptime Kuma Testing"})
+            json!({"Title": "+ruptime Alert+\nruptime Testing"})
         );
         assert_eq!(
             r[1].json(),
-            json!({"Title": "+Uptime Kuma Alert+\n*My Site*\n[My Site] [🔴 Down] connection refused\nhttps://kuma.example/dashboard/7"})
+            json!({"Title": "+ruptime Alert+\n*My Site*\n[My Site] [🔴 Down] connection refused\nhttps://ruptime.example/dashboard/7"})
         );
     }
 }

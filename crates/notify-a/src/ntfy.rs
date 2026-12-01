@@ -1,9 +1,9 @@
 //! Notification provider `ntfy`. Upstream: server/notification-providers/ntfy.js
 use base64::Engine;
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap, Status};
-use kuma_plugin::notify_util::{self as nu, cfg_bool, cfg_opt, cfg_str};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{self as nu, cfg_bool, cfg_opt, cfg_str};
+use ruptime_plugin::ruptime_core::{Field, JsonMap, Status};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 pub struct Ntfy;
@@ -50,8 +50,8 @@ impl Notifier for Ntfy {
             ),
             Field::bool("ntfyUseTemplate", "Customize notification templates")
                 .help("Enable this to customize notification titles and messages using LiquidJS templating"),
-            Field::text("ntfyCustomTitle", "Custom Title Template").help("Leave blank to use the default Uptime Kuma format"),
-            Field::textarea("ntfyCustomMessage", "Custom Message Template").help("Leave blank to use the default Uptime Kuma format"),
+            Field::text("ntfyCustomTitle", "Custom Title Template").help("Leave blank to use the default ruptime format"),
+            Field::textarea("ntfyCustomMessage", "Custom Message Template").help("Leave blank to use the default ruptime format"),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
@@ -105,7 +105,7 @@ impl Notifier for Ntfy {
                 .unwrap_or_else(|| cfg_str(config, "ntfytopic"));
             let data = json!({
                 "topic": config.get("ntfytopic"),
-                "title": render(format!("{name} [Uptime-Kuma]"), &custom_title)?,
+                "title": render(format!("{name} [ruptime]"), &custom_title)?,
                 "message": render(ctx.msg.clone(), &custom_message)?,
                 "priority": config.get("ntfyPriority"),
                 "tags": ["test_tube"],
@@ -146,7 +146,7 @@ impl Notifier for Ntfy {
             "topic": config.get("ntfytopic"),
             "message": render(hb_msg, &custom_message)?,
             "priority": priority,
-            "title": render(format!("{monitor_name} {status} [Uptime-Kuma]"), &custom_title)?,
+            "title": render(format!("{monitor_name} {status} [ruptime]"), &custom_title)?,
             "tags": tags,
         });
         if let Some(url) = ctx
@@ -170,7 +170,7 @@ impl Notifier for Ntfy {
 mod tests {
     use super::*;
     use crate::test_util::*;
-    use kuma_plugin::kuma_core::MonitorTag;
+    use ruptime_plugin::ruptime_core::MonitorTag;
 
     fn config(url: &str) -> JsonMap {
         cfg(
@@ -195,7 +195,7 @@ mod tests {
         assert_eq!(r.header("x-call"), "yes");
         assert_eq!(
             r.json(),
-            json!({"topic": "alerts", "title": "alerts [Uptime-Kuma]", "message": "Test message", "priority": 3, "tags": ["test_tube"]})
+            json!({"topic": "alerts", "title": "alerts [ruptime]", "message": "Test message", "priority": 3, "tags": ["test_tube"]})
         );
     }
 
@@ -227,7 +227,7 @@ mod tests {
         assert_eq!(r[0].header("authorization"), "Basic dTpw");
         assert_eq!(
             r[0].json(),
-            json!({"topic": "alerts", "message": "beat msg", "priority": 4, "title": "My Site Down [Uptime-Kuma]",
+            json!({"topic": "alerts", "message": "beat msg", "priority": 4, "title": "My Site Down [ruptime]",
                 "tags": ["red_circle", "env: prod", "web"],
                 "actions": [{"action": "view", "label": "Open My Site", "url": "https://example.com"}],
                 "icon": "https://i.test/x.png"})

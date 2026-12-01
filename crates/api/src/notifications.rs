@@ -4,9 +4,9 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{post, put};
 use axum::{Json, Router};
-use kuma_core::{JsonMap, LiveEvent, Notification, Tag};
-use kuma_plugin::NotifyContext;
-use kuma_state::AppState;
+use ruptime_core::{JsonMap, LiveEvent, Notification, Tag};
+use ruptime_plugin::NotifyContext;
+use ruptime_state::AppState;
 use sqlx::PgConnection;
 use sqlx::types::Json as SqlJson;
 
@@ -249,7 +249,7 @@ pub(crate) async fn test(s: &AppState, n: &Notification) -> Result<Msg> {
         timezone: crate::system::server_timezone(&s.db).await?,
         last_down_time: None,
     };
-    match kuma_engine::notify::send(s, n, ctx).await {
+    match ruptime_engine::notify::send(s, n, ctx).await {
         Ok(msg) => Ok(Msg { msg }),
         Err(e) => Err(bad(format!("{e:#}"))),
     }

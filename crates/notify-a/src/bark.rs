@@ -1,13 +1,11 @@
 //! Notification provider `Bark`. Upstream: server/notification-providers/bark.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{self as nu, cfg_opt, cfg_str};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{self as nu, cfg_opt, cfg_str};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 pub struct Bark;
-
-const AVATAR: &str = "https://github.com/louislam/uptime-kuma/raw/master/public/icon.png";
 
 /// A config string where only `null`/missing counts as unset (upstream `!= null` checks).
 fn non_null(config: &JsonMap, key: &str) -> Option<String> {
@@ -77,30 +75,38 @@ impl Notifier for Bark {
         let endpoint = cfg_str(config, "barkEndpoint");
         let endpoint = endpoint.strip_suffix('/').unwrap_or(&endpoint);
         let title = if nu::is_up(ctx) {
-            "UptimeKuma Monitor Up"
+            "ruptime Monitor Up"
         } else if nu::is_down(ctx) {
-            "UptimeKuma Monitor Down"
+            "ruptime Monitor Down"
         } else {
-            "UptimeKuma Message"
+            "ruptime Message"
         };
         let req = match non_null(config, "apiVersion").as_deref() {
             None | Some("v1") => {
-                let group = non_null(config, "barkGroup").unwrap_or_else(|| "UptimeKuma".into());
+                let group = non_null(config, "barkGroup").unwrap_or_else(|| "ruptime".into());
                 let sound = non_null(config, "barkSound").unwrap_or_else(|| "telegraph".into());
+                let icon = nu::icon_url(ctx)
+                    .map(|u| format!("icon={}&", nu::encode_uri_component(&u)))
+                    .unwrap_or_default();
                 let url = format!(
-                    "{endpoint}/{}/{}?icon={AVATAR}&group={group}&sound={sound}",
+                    "{endpoint}/{}/{}?{icon}group={group}&sound={sound}",
                     nu::encode_uri_component(title),
                     nu::encode_uri_component(&ctx.msg)
                 );
                 ctx.http.get(url)
             }
-            Some(_) => ctx.http.post(endpoint).json(&json!({
-                "title": title,
-                "body": ctx.msg,
-                "icon": AVATAR,
-                "sound": cfg_opt(config, "barkSound").unwrap_or_else(|| "telegraph".into()),
-                "group": cfg_opt(config, "barkGroup").unwrap_or_else(|| "UptimeKuma".into()),
-            })),
+            Some(_) => {
+                let mut body = json!({
+                    "title": title,
+                    "body": ctx.msg,
+                    "sound": cfg_opt(config, "barkSound").unwrap_or_else(|| "telegraph".into()),
+                    "group": cfg_opt(config, "barkGroup").unwrap_or_else(|| "ruptime".into()),
+                });
+                if let Some(icon) = nu::icon_url(ctx) {
+                    body["icon"] = icon.into();
+                }
+                ctx.http.post(endpoint).json(&body)
+            }
         };
         let resp = nu::send(req).await?;
         Ok(format!(
@@ -129,12 +135,11 @@ mod tests {
         assert_eq!(r.method, "GET");
         assert_eq!(
             r.path(),
-            "/key/UptimeKuma%20Monitor%20Down/%5BMy%20Site%5D%20%5B%F0%9F%94%B4%20Down%5D%20beat%20msg"
+            "/key/ruptime%20Monitor%20Down/%5BMy%20Site%5D%20%5B%F0%9F%94%B4%20Down%5D%20beat%20msg"
         );
         assert_eq!(
             r.query(),
             vec![
-                ("icon".into(), AVATAR.into()),
                 ("group".into(), "G".into()),
                 ("sound".into(), "bell".into())
             ]
@@ -151,8 +156,8 @@ mod tests {
         assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/push"));
         assert_eq!(
             r[0].json(),
-            json!({"title": "UptimeKuma Message", "body": "Test message", "icon": AVATAR, "sound": "telegraph", "group": "UptimeKuma"})
+            json!({"title": "ruptime Message", "body": "Test message", "sound": "telegraph", "group": "ruptime"})
         );
-        assert_eq!(r[1].json()["title"], "UptimeKuma Monitor Up");
+        assert_eq!(r[1].json()["title"], "ruptime Monitor Up");
     }
 }

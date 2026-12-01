@@ -1,8 +1,8 @@
 //! Notification provider `pushy`. Upstream: server/notification-providers/pushy.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{SENT, cfg_str, post_json};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, cfg_str, post_json};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::json;
 
 use crate::util::api;
@@ -30,7 +30,7 @@ impl Notifier for Pushy {
         ));
         let body = json!({
             "to": config.get("pushyToken"),
-            "data": {"message": "Uptime-Kuma"},
+            "data": {"message": "ruptime"},
             "notification": {"body": ctx.msg, "badge": 1, "sound": "ping.aiff"},
         });
         post_json(&ctx.http, &url, &body).await?;
@@ -56,7 +56,7 @@ mod tests {
         assert_eq!(r.query(), vec![("api_key".to_string(), "k".to_string())]);
         assert_eq!(
             r.json(),
-            json!({"to": "dev", "data": {"message": "Uptime-Kuma"},
+            json!({"to": "dev", "data": {"message": "ruptime"},
                 "notification": {"body": "[My Site] [🔴 Down] connection refused", "badge": 1, "sound": "ping.aiff"}})
         );
     }

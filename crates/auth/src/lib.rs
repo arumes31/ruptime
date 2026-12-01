@@ -12,11 +12,11 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use axum_extra::extract::CookieJar;
 use base64::Engine;
-use kuma_core::{
+use ruptime_core::{
     ApiError, AuthStatus, ChangePasswordRequest, LoginRequest, LoginResponse, Me, SetupRequest,
     TwoFaSetup,
 };
-use kuma_state::AppState;
+use ruptime_state::AppState;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -28,11 +28,11 @@ mod settings;
 
 pub use api_keys::verify_api_key;
 
-const COOKIE: &str = "kuma_session";
+const COOKIE: &str = "ruptime_session";
 // better-auth defaults (upstream sets no session options): 7 days, or 1 day + browser-session cookie without remember-me.
 const REMEMBER_SECS: i64 = 7 * 24 * 3600;
 const SESSION_SECS: i64 = 24 * 3600;
-const TOTP_ISSUER: &str = "Uptime Kuma";
+const TOTP_ISSUER: &str = "ruptime";
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -132,7 +132,7 @@ impl IntoResponse for Error {
 // ---------- helpers ----------
 
 pub(crate) async fn auth_disabled(db: &PgPool) -> sqlx::Result<bool> {
-    Ok(kuma_state::get_setting(db, "disableAuth").await? == Some(Value::Bool(true)))
+    Ok(ruptime_state::get_setting(db, "disableAuth").await? == Some(Value::Bool(true)))
 }
 
 fn sha256_hex(s: &str) -> String {
@@ -176,7 +176,7 @@ pub(crate) async fn hash_secret(secret: String) -> Result<String> {
 /// A real hash to verify against when the user/key does not exist, so timing does not reveal it.
 static DUMMY_HASH: LazyLock<String> = LazyLock::new(|| {
     Argon2::default()
-        .hash_password(b"kuma-dummy-password")
+        .hash_password(b"ruptime-dummy-password")
         .map(|h| h.to_string())
         .unwrap_or_default()
 });
@@ -399,7 +399,7 @@ async fn setup(
     if exists {
         return Err(err(
             StatusCode::CONFLICT,
-            "Uptime Kuma has been initialized. If you want to run setup again, please delete the database.",
+            "ruptime has been initialized. If you want to run setup again, please delete the database.",
         ));
     }
     let id: i64 = sqlx::query_scalar(

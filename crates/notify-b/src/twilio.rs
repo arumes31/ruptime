@@ -1,8 +1,8 @@
 //! Notification provider `twilio`. Upstream: server/notification-providers/twilio.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{SENT, cfg_opt, cfg_str, send};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, cfg_opt, cfg_str, send};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 
 use crate::util::api;
 
@@ -92,7 +92,7 @@ mod tests {
             vec![
                 ("To".into(), "+2".into()),
                 ("From".into(), "+1".into()),
-                ("Body".into(), "Uptime Kuma Testing".into()),
+                ("Body".into(), "ruptime Testing".into()),
                 ("MessagingServiceSid".into(), "MG1".into()),
             ]
         );

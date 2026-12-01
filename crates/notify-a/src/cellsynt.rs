@@ -1,8 +1,8 @@
 //! Notification provider `Cellsynt`. Upstream: server/notification-providers/cellsynt.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{self as nu, cfg_bool, cfg_str};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{self as nu, cfg_bool, cfg_str};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 
 pub struct Cellsynt;
 
@@ -52,7 +52,7 @@ impl Notifier for Cellsynt {
                 .help("Alphanumeric: max 11 alphanumeric characters, recipients can not reply. Telephone number: max 15 digits in international format without leading 00, recipients can reply."),
             Field::text("cellsyntOriginator", "Originator")
                 .required()
-                .default_value("uptimekuma")
+                .default_value("ruptime")
                 .help("Visible on recipient's mobile phone as originator of the message. Allowed values and function depends on parameter originatortype."),
             Field::text("cellsyntDestination", "Destination").required().help(
                 "Recipient's telephone number using international format with leading 00 followed by country code, e.g. 00447920110000 for the UK number 07920 110 000 (max 17 digits in total). Max 25000 comma separated recipients per HTTP request.",
@@ -74,7 +74,7 @@ mod tests {
     fn c() -> JsonMap {
         cfg(
             json!({"cellsyntLogin": "u", "cellsyntPassword": "p", "cellsyntDestination": "0046", "cellsyntOriginatortype": "alpha",
-            "cellsyntOriginator": "uptimekuma", "cellsyntAllowLongSMS": true}),
+            "cellsyntOriginator": "ruptime", "cellsyntAllowLongSMS": true}),
         )
     }
 
@@ -96,7 +96,7 @@ mod tests {
                 ("destination", "0046"),
                 ("text", t),
                 ("originatortype", "alpha"),
-                ("originator", "uptimekuma"),
+                ("originator", "ruptime"),
                 ("allowconcat", "6"),
             ]
             .iter()

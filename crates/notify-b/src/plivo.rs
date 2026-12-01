@@ -2,10 +2,10 @@
 use std::time::Duration;
 
 use base64::Engine as _;
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{SENT, cfg_str, send};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, cfg_str, send};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 use crate::util::{api, copy_keys};
@@ -126,7 +126,7 @@ mod tests {
         assert_eq!(r.path(), "/v1/Account/MA1/Call/");
         assert_eq!(
             r.json(),
-            json!({"from": "+1", "to": "+2", "answer_url": "https://example.com/a.xml?x=1&message=Uptime+Kuma+Testing",
+            json!({"from": "+1", "to": "+2", "answer_url": "https://example.com/a.xml?x=1&message=ruptime+Testing",
                 "answer_method": "GET"})
         );
     }

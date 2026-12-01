@@ -7,8 +7,8 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use kuma_core::{DockerHost, Proxy, RemoteBrowser};
-use kuma_state::{AppState, EngineCmd};
+use ruptime_core::{DockerHost, Proxy, RemoteBrowser};
+use ruptime_state::{AppState, EngineCmd};
 use sqlx::PgConnection;
 
 use crate::{Auth, Body, Msg, Result, bad, engine, not_found};
@@ -329,7 +329,7 @@ async fn delete_docker_h<A: Auth>(
 /// Upstream DockerHost.testDockerHost (socket, named pipe or tcp), shared with the docker monitor type.
 pub(crate) async fn test_docker(d: &DockerHost) -> Result<Msg> {
     validate_docker(d)?;
-    let msg = match kuma_monitors_svc::docker::test_docker_host(d)
+    let msg = match ruptime_monitors_svc::docker::test_docker_host(d)
         .await
         .map_err(|e| bad(format!("{e:#}")))?
     {

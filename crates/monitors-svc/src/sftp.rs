@@ -3,9 +3,9 @@ use std::io::ErrorKind;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, Monitor};
-use kuma_plugin::{CheckContext, CheckResult, MonitorType};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::ruptime_core::{Field, Monitor};
+use ruptime_plugin::{CheckContext, CheckResult, MonitorType};
 use russh::client;
 use russh::keys::{PrivateKeyWithHashAlg, decode_secret_key};
 use russh_sftp::client::SftpSession;

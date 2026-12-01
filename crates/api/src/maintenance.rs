@@ -7,8 +7,8 @@ use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{Datelike, NaiveTime, Utc};
-use kuma_core::{LiveEvent, Maintenance};
-use kuma_state::{AppState, EngineCmd};
+use ruptime_core::{LiveEvent, Maintenance};
+use ruptime_state::{AppState, EngineCmd};
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::types::Json as SqlJson;
@@ -99,7 +99,7 @@ async fn load(conn: &mut PgConnection, id: Option<i64>) -> Result<Vec<Maintenanc
     for m in &mut list {
         m.monitor_ids = monitors.remove(&m.id).unwrap_or_default();
         m.status_page_ids = pages.remove(&m.id).unwrap_or_default();
-        m.status = kuma_engine::maintenance::status(m, now);
+        m.status = ruptime_engine::maintenance::status(m, now);
     }
     Ok(list)
 }

@@ -1,8 +1,8 @@
 //! Notification provider `gtxmessaging`. Upstream: server/notification-providers/gtx-messaging.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{self as nu, cfg_str};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{self as nu, cfg_str};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 
 const BASE: &str = "https://rest.gtx-messaging.net";
 
@@ -61,7 +61,7 @@ mod tests {
     async fn sends_form() {
         let m = mock(200, "{}").await;
         let c = cfg(
-            json!({"gtxMessagingApiKey": "key", "gtxMessagingFrom": " Kuma ", "gtxMessagingTo": "+4912 "}),
+            json!({"gtxMessagingApiKey": "key", "gtxMessagingFrom": " ruptime ", "gtxMessagingTo": "+4912 "}),
         );
         for ctx in [test_ctx(), down_ctx()] {
             assert_eq!(
@@ -82,7 +82,7 @@ mod tests {
         assert_eq!(
             r[1].form(),
             vec![
-                ("from".into(), f("Kuma")),
+                ("from".into(), f("ruptime")),
                 ("to".into(), f("+4912")),
                 ("text".into(), f("[My Site] [Down] beat msg"))
             ]

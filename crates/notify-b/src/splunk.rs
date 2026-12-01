@@ -1,8 +1,8 @@
 //! Notification provider `Splunk`. Upstream: server/notification-providers/splunk.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap, Status};
-use kuma_plugin::notify_util::{cfg_str, send, status};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{cfg_str, send, status};
+use ruptime_plugin::ruptime_core::{Field, JsonMap, Status};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 use crate::util::copy_keys;
@@ -39,17 +39,14 @@ async fn post(
     );
     data.insert(
         "entity_display_name".into(),
-        json!(format!("Uptime Kuma Alert: {}", target.name)),
+        json!(format!("ruptime Alert: {}", target.name)),
     );
     copy_keys(
         &mut data,
         config,
         &[("routing_key", "pagerdutyIntegrationKey")],
     );
-    data.insert(
-        "entity_id".into(),
-        json!(format!("Uptime Kuma/{}", target.id)),
-    );
+    data.insert("entity_id".into(), json!(format!("ruptime/{}", target.id)));
     // upstream also sets `client`/`client_url` on the axios options (not the body), which axios ignores
     let resp = send(
         ctx.http
@@ -59,7 +56,7 @@ async fn post(
     .await?;
     Ok(match resp.status().canonical_reason() {
         Some(reason) => format!("Splunk notification succeed: {reason}"),
-        None => kuma_plugin::notify_util::SENT.into(),
+        None => ruptime_plugin::notify_util::SENT.into(),
     })
 }
 
@@ -97,11 +94,11 @@ impl Notifier for Splunk {
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
         let (Some(hb), Some(m)) = (&ctx.heartbeat, &ctx.monitor) else {
             let target = Target {
-                address: "Uptime Kuma Test Button".into(),
+                address: "ruptime Test Button".into(),
                 name: "undefined".into(),
                 id: "undefined".into(),
             };
-            return post(config, ctx, "Uptime Kuma Alert", &ctx.msg, target, false).await;
+            return post(config, ctx, "ruptime Alert", &ctx.msg, target, false).await;
         };
         let host = m.hostname.clone();
         let address = match (m.kind.as_str(), host) {
@@ -126,19 +123,9 @@ impl Notifier for Splunk {
             hb.msg.as_str()
         };
         match status(ctx) {
-            Some(Status::Up) => {
-                post(config, ctx, "Uptime Kuma Monitor ✅ Up", msg, target, true).await
-            }
+            Some(Status::Up) => post(config, ctx, "ruptime Monitor ✅ Up", msg, target, true).await,
             Some(Status::Down) => {
-                post(
-                    config,
-                    ctx,
-                    "Uptime Kuma Monitor 🔴 Down",
-                    msg,
-                    target,
-                    false,
-                )
-                .await
+                post(config, ctx, "ruptime Monitor 🔴 Down", msg, target, false).await
             }
             // upstream returns undefined for other statuses
             _ => Ok(String::new()),
@@ -173,8 +160,8 @@ mod tests {
         assert_eq!(
             r.json(),
             json!({"message_type": "CRITICAL",
-                "state_message": "[Uptime Kuma Alert] [Uptime Kuma Test Button] Uptime Kuma Testing",
-                "entity_display_name": "Uptime Kuma Alert: undefined", "entity_id": "Uptime Kuma/undefined"})
+                "state_message": "[ruptime Alert] [ruptime Test Button] ruptime Testing",
+                "entity_display_name": "ruptime Alert: undefined", "entity_id": "ruptime/undefined"})
         );
     }
 
@@ -187,8 +174,8 @@ mod tests {
         assert_eq!(
             r[0].json(),
             json!({"message_type": "CRITICAL",
-                "state_message": "[Uptime Kuma Monitor 🔴 Down] [https://example.com] connection refused",
-                "entity_display_name": "Uptime Kuma Alert: My Site", "entity_id": "Uptime Kuma/7"})
+                "state_message": "[ruptime Monitor 🔴 Down] [https://example.com] connection refused",
+                "entity_display_name": "ruptime Alert: My Site", "entity_id": "ruptime/7"})
         );
         assert_eq!(r[1].json()["message_type"], "RECOVERY");
     }

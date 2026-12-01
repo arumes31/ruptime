@@ -1,8 +1,8 @@
 //! Monitor type `oracledb`. Upstream: server/monitor-types/oracledb.js.
 //! Needs Oracle client libraries at runtime, so the driver sits behind the off-by-default `oracle` feature.
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{ConditionVariable, Field};
-use kuma_plugin::{CheckContext, CheckResult, MonitorType};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::ruptime_core::{ConditionVariable, Field};
+use ruptime_plugin::{CheckContext, CheckResult, MonitorType};
 
 use crate::util::string_var;
 

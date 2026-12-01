@@ -1,10 +1,10 @@
 //! Notification provider `squadcast`. Upstream: server/notification-providers/squadcast.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{
     SENT, cfg_str, ctx_heartbeat_json, extract_address, is_down, post_json,
 };
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 pub struct Squadcast;
@@ -27,7 +27,7 @@ impl Notifier for Squadcast {
         data.insert("description".into(), json!(""));
         data.insert("tags".into(), json!({}));
         data.insert("heartbeat".into(), heartbeat.clone());
-        data.insert("source".into(), json!("uptime-kuma"));
+        data.insert("source".into(), json!("ruptime"));
         if let (Some(m), false) = (&ctx.monitor, heartbeat.is_null()) {
             data.insert("description".into(), heartbeat["msg"].clone());
             data.insert("event_id".into(), heartbeat["monitorID"].clone());
@@ -59,7 +59,7 @@ impl Notifier for Squadcast {
 mod tests {
     use super::*;
     use crate::testutil::*;
-    use kuma_plugin::kuma_core::MonitorTag;
+    use ruptime_plugin::ruptime_core::MonitorTag;
 
     #[tokio::test]
     async fn test_message() {
@@ -73,7 +73,7 @@ mod tests {
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/sq"));
         assert_eq!(
             r.json(),
-            json!({"message": "Uptime Kuma Testing", "description": "", "tags": {}, "heartbeat": null, "source": "uptime-kuma"})
+            json!({"message": "ruptime Testing", "description": "", "tags": {}, "heartbeat": null, "source": "ruptime"})
         );
     }
 

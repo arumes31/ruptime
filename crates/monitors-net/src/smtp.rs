@@ -2,9 +2,9 @@
 //! Same handshake without sending mail: greeting, EHLO, STARTTLS per `smtpSecurity`, QUIT.
 use std::sync::Arc;
 
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::Field;
-use kuma_plugin::{CheckContext, CheckResult, MonitorType};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::ruptime_core::Field;
+use ruptime_plugin::{CheckContext, CheckResult, MonitorType};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 

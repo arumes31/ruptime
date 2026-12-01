@@ -7,10 +7,10 @@ use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
-use kuma_core::{
+use ruptime_core::{
     ChartPoint, Heartbeat, JsonMap, LiveEvent, Monitor, MonitorTag, Page, Status, UptimeSummary,
 };
-use kuma_state::{AppState, EngineCmd};
+use ruptime_state::{AppState, EngineCmd};
 use serde::Deserialize;
 use sqlx::postgres::PgRow;
 use sqlx::types::Json as SqlJson;
@@ -575,7 +575,7 @@ pub(crate) async fn uptime_all(db: &PgPool) -> Result<Vec<UptimeSummary>> {
         .await?;
     let mut out = Vec::with_capacity(ids.len());
     for id in ids {
-        out.push(kuma_engine::uptime::summary(db, id).await?);
+        out.push(ruptime_engine::uptime::summary(db, id).await?);
     }
     Ok(out)
 }
@@ -633,7 +633,7 @@ async fn check_domain_h<A: Auth>(
     State(s): State<AppState>,
     Body(m): Body<Monitor>,
 ) -> Json<serde_json::Value> {
-    use kuma_engine::domain_expiry::{IANA_RDAP_DNS, check_support};
+    use ruptime_engine::domain_expiry::{IANA_RDAP_DNS, check_support};
     Json(match check_support(&s.http, IANA_RDAP_DNS, &m).await {
         Ok(support) => {
             serde_json::json!({"ok": true, "domain": support.domain, "tld": support.tld})
@@ -756,7 +756,7 @@ async fn monitor_uptime_h<A: Auth>(
     Path(id): Path<i64>,
 ) -> Result<Json<UptimeSummary>> {
     ensure_exists(&s.db, id).await?;
-    Ok(Json(kuma_engine::uptime::summary(&s.db, id).await?))
+    Ok(Json(ruptime_engine::uptime::summary(&s.db, id).await?))
 }
 
 #[derive(Deserialize)]
@@ -775,5 +775,5 @@ async fn chart_h<A: Auth>(
     if !(1..=8760).contains(&hours) {
         return Err(bad("Invalid period."));
     }
-    Ok(Json(kuma_engine::uptime::chart(&s.db, id, hours).await?))
+    Ok(Json(ruptime_engine::uptime::chart(&s.db, id, hours).await?))
 }

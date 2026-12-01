@@ -4,7 +4,7 @@ Numbered in order, never renumbered. A changed decision gets a new ADR that supe
 
 ## ADR-001: Feature reference is upstream main at 7ad2b5b
 Status: accepted (2026-12-01)
-Context: The user asked to "pull" louislam/uptime-kuma; main is 3.0.0-beta.4 (commit 7ad2b5b, 2026-12-01).
+Context: The user asked to pull the upstream repository; its main is 3.0.0-beta.4 (commit 7ad2b5b, 2026-12-01).
 Decision: `upstream/` (gitignored clone) at 7ad2b5b is the behavior and feature reference.
 Consequences: Features added upstream later are out of scope until re-synced.
 
@@ -21,7 +21,7 @@ record/diff for pure-logic units where the bridge builds. Nothing is reported as
 Status: accepted (2026-12-01)
 Decision: sqlx 0.9 with Postgres; `sqlx::query`/`query_as` (no compile-time macros, so builds need no database).
 Migrations in /migrations (sqlx migrate), run at startup. Type-specific monitor and notification settings live in JSONB `config`.
-Consequences: No SQLite/MariaDB. No import from existing Uptime Kuma databases in this pass (open item in MAP.md);
+Consequences: No SQLite/MariaDB. No import from existing upstream databases in this pass (open item in MAP.md);
 the JSON backup import covers moving monitors/notifications over.
 
 ## ADR-004: Scope is everything upstream ships
@@ -44,7 +44,7 @@ These are the surface checked with `rust-anything app record --http` / `app repl
 
 ## ADR-007: Plugins describe their config as data
 Status: accepted (2026-12-01)
-Decision: Every monitor type and notification provider declares `fields()` (kuma_core::Field); the UI renders forms
+Decision: Every monitor type and notification provider declares `fields()` (ruptime_core::Field); the UI renders forms
 generically. Config keys keep upstream's camelCase names.
 
 ## ADR-008: Pure-Rust, rustls-only dependencies preferred; no CDNs
@@ -77,3 +77,17 @@ Status: accepted (2026-12-01), amends ADR-006
 Context: The status-page routes return `PublicStatusPage` (`config.groups`, `maintenance`) and snake_case heartbeat fields, while upstream returns `publicGroupList`/`maintenanceList` and its own heartbeat shape. `rust-anything app record --http` replay against the original was not run.
 Decision: The compatibility promise covers push (`/api/push/:token`), badges (`/api/badge/...`, byte-identical to badge-maker in tests), RSS and `/metrics` (checked against prom-client output). Status-page JSON keeps upstream's paths only. Public heartbeats expose status, time and ping only (msg hidden, as upstream `toPublicJSON`).
 Consequences: Third-party tools that scrape upstream's status-page JSON need adjusting. A replay against the original remains an open item in MAP.md.
+
+## ADR-012: Own name and logo; the upstream name only where third parties require it
+Status: accepted (2026-12-01)
+Context: The user asked to remove every mention of the upstream project name and replace the logo.
+Decision: User-facing text, notification titles and sender names, the TOTP issuer, the HTTP/Kafka/MQTT client
+ids, crate names (`ruptime-*`), env vars (`RUPTIME_*`), the session cookie (`ruptime_session`) and the cache-buster
+parameter (`ruptime_cachebuster`) use "ruptime"; comments and docs say "upstream". New logo (`crates/web/assets/icon.svg`,
+rendered to `icon.png` and `favicon.ico`). Notification avatars use `<Primary Base URL>/icon.png` and are left out
+without a base URL. Kept because a third party defines them: Keep `/alerts/event/uptimekuma`, OpsiMate
+`/api/v1/alerts/custom/uptimekuma`, Pinglet `rewrite=uptimekuma`, the HaloPSA payload field `uptime_kuma_version`,
+the sms.ir template parameter `uptkumaalert` and 360messenger's docs URL. The MIT copyright notice is kept in
+`LICENSE-THIRD-PARTY` and `crates/web/assets/LICENSE-third-party.txt` without the project name.
+Consequences: Existing upstream push URLs, badges and metrics are unaffected (their paths never contained the name).
+Users moving over must rename env vars; sms.ir and the listed integrations keep working unchanged.

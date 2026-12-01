@@ -1,8 +1,8 @@
 //! Notification provider `pumble`. Upstream: server/notification-providers/pumble.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{SENT, cfg_str, is_up, post_json};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, cfg_str, is_up, post_json};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::json;
 
 pub struct Pumble;
@@ -21,7 +21,7 @@ impl Notifier for Pumble {
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
         let attachment = match (&ctx.monitor, &ctx.heartbeat) {
             (None, None) => {
-                json!({"title": "Uptime Kuma Alert", "text": ctx.msg, "color": "#5BDD8B"})
+                json!({"title": "ruptime Alert", "text": ctx.msg, "color": "#5BDD8B"})
             }
             (m, h) => {
                 let up = is_up(ctx);
@@ -69,7 +69,7 @@ mod tests {
         assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/wh"));
         assert_eq!(
             r[0].json(),
-            json!({"attachments": [{"title": "Uptime Kuma Alert", "text": "Uptime Kuma Testing", "color": "#5BDD8B"}]})
+            json!({"attachments": [{"title": "ruptime Alert", "text": "ruptime Testing", "color": "#5BDD8B"}]})
         );
         assert_eq!(
             r[1].json(),

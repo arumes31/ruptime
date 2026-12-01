@@ -1,8 +1,8 @@
 //! Notification provider `Feishu`. Upstream: server/notification-providers/feishu.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, Heartbeat, JsonMap, Status};
-use kuma_plugin::notify_util::{self as nu, cfg_str};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{self as nu, cfg_str};
+use ruptime_plugin::ruptime_core::{Field, Heartbeat, JsonMap, Status};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 pub struct Feishu;
@@ -72,7 +72,7 @@ impl Notifier for Feishu {
             "card": {
                 "config": {"update_multi": false, "wide_screen_mode": true},
                 "header": {
-                    "title": {"tag": "plain_text", "content": format!("UptimeKuma Alert: [{word}] {name}")},
+                    "title": {"tag": "plain_text", "content": format!("ruptime Alert: [{word}] {name}")},
                     "template": template,
                 },
                 "elements": [{"tag": "div", "text": {"tag": "lark_md", "content": content(h, ctx)}}],
@@ -107,7 +107,7 @@ mod tests {
         let card = &r[1].json()["card"];
         assert_eq!(
             card["header"]["title"]["content"],
-            "UptimeKuma Alert: [Down] My Site"
+            "ruptime Alert: [Down] My Site"
         );
         assert_eq!(card["header"]["template"], "red");
         assert_eq!(
@@ -116,7 +116,7 @@ mod tests {
         );
         assert_eq!(
             r[2].json()["card"]["header"]["title"]["content"],
-            "UptimeKuma Alert: [UP] My Site"
+            "ruptime Alert: [UP] My Site"
         );
     }
 }

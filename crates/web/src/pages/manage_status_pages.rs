@@ -4,11 +4,11 @@ use crate::api;
 use crate::components::layout::Layout;
 use crate::components::toast::toast_error;
 use crate::i18n::t;
-use kuma_core::StatusPage;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
 use leptos_router::hooks::use_location;
+use ruptime_core::StatusPage;
 use serde_json::json;
 
 /// Slug rules shown on the form: a-z, 0-9 and "-", no "--".

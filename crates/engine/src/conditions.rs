@@ -2,7 +2,7 @@
 //! Operators keep JavaScript semantics: string operators use strict equality, numeric ones coerce
 //! the expected value with `Number()`, and string methods on non-strings are errors.
 use anyhow::{anyhow, bail};
-use kuma_core::JsonMap;
+use ruptime_core::JsonMap;
 use serde_json::Value;
 
 /// Operator ids in upstream `operatorMap` order (used in the "Expected one of" error).

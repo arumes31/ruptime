@@ -22,8 +22,8 @@ pub fn ReverseProxySettings() -> impl IntoView {
             <div>
                 {move || t("For example: nginx, Apache and Traefik.")}<br/>
                 {move || t("Please read ")}
-                <a href="https://github.com/louislam/uptime-kuma/wiki/Reverse-Proxy" target="_blank" rel="noopener">
-                    {move || t("https://github.com/louislam/uptime-kuma/wiki/Reverse-Proxy")}
+                <a href="https://github.com/arumes31/ruptime#reverse-proxy" target="_blank" rel="noopener">
+                    {move || t("the reverse proxy notes in the README")}
                 </a>{move || t(".")}
             </div>
             <h4 class="my-4">{move || t("HTTP Headers")}</h4>
@@ -32,7 +32,7 @@ pub fn ReverseProxySettings() -> impl IntoView {
                 {radio("trustProxyYes", "Yes", true)}
                 {radio("trustProxyNo", "No", false)}
                 <div class="form-text">
-                    {move || t("Trust 'X-Forwarded-*' headers. If you want to get the correct client IP and your Uptime Kuma is behind a proxy such as Nginx or Apache, you should enable this.")}
+                    {move || t("Trust 'X-Forwarded-*' headers. If you want to get the correct client IP and your ruptime is behind a proxy such as Nginx or Apache, you should enable this.")}
                 </div>
             </div>
             <button class="btn btn-primary" type="button" on:click=move |_| ctx.save(None, |_| ())>{move || t("Save")}</button>

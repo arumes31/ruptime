@@ -1,11 +1,11 @@
 //! Notification provider `webhook`. Upstream: server/notification-providers/webhook.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{
     SENT, cfg_opt, cfg_str, ctx_heartbeat_json, ctx_monitor_json, render_template, send,
 };
-use kuma_plugin::{Notifier, NotifyContext};
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 pub struct Webhook;
@@ -53,7 +53,7 @@ impl Notifier for Webhook {
             )
             .required(),
             Field::textarea("webhookCustomBody", "Custom Body").placeholder(
-                "{\n    \"Title\": \"Uptime Kuma Alert{% if monitorJSON %} - {{ monitorJSON['name'] }}{% endif %}\",\n    \"Body\": \"{{ msg }}\"\n}",
+                "{\n    \"Title\": \"ruptime Alert{% if monitorJSON %} - {{ monitorJSON['name'] }}{% endif %}\",\n    \"Body\": \"{{ msg }}\"\n}",
             ),
             Field::json("webhookAdditionalHeaders", "Additional Headers")
                 .help("Sets additional headers sent with the webhook. Each header should be defined as a JSON key/value.")
@@ -135,7 +135,7 @@ mod tests {
         Webhook.send(&c, &ctx_test()).await.ok();
         assert_eq!(
             m.one().json(),
-            json!({"heartbeat": null, "monitor": null, "msg": "Uptime Kuma Testing"})
+            json!({"heartbeat": null, "monitor": null, "msg": "ruptime Testing"})
         );
     }
 
@@ -165,7 +165,7 @@ mod tests {
                 .starts_with("multipart/form-data; boundary=")
         );
         assert!(r.text().contains("name=\"data\""));
-        assert!(r.text().contains("\"msg\":\"Uptime Kuma Testing\""));
+        assert!(r.text().contains("\"msg\":\"ruptime Testing\""));
     }
 
     #[tokio::test]

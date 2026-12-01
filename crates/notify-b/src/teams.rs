@@ -1,8 +1,10 @@
 //! Notification provider `teams`. Upstream: server/notification-providers/teams.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap, Monitor, Status};
-use kuma_plugin::notify_util::{SENT, cfg_bool, cfg_str, extract_address, post_json, status};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{
+    SENT, cfg_bool, cfg_str, extract_address, icon_url, post_json, status,
+};
+use ruptime_plugin::ruptime_core::{Field, JsonMap, Monitor, Status};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 use crate::util::{local_time, monitor_url};
@@ -34,13 +36,14 @@ fn payload(
     time: Option<(String, String)>,
     dashboard_url: Option<String>,
     enable_tags: bool,
+    icon: Option<String>,
 ) -> Value {
     let monitor_url = extract_address(monitor);
     let name = monitor.map(|m| m.name.as_str());
     let mut facts = vec![];
     let mut actions = vec![];
     if let Some(u) = dashboard_url {
-        actions.push(json!({"type": "Action.OpenUrl", "title": "Visit Uptime Kuma", "url": u}));
+        actions.push(json!({"type": "Action.OpenUrl", "title": "Visit ruptime", "url": u}));
     }
     if let Some(m) = msg.filter(|m| !m.is_empty()) {
         facts.push(json!({"title": "Description", "value": m}));
@@ -62,6 +65,18 @@ fn payload(
         };
         facts.push(json!({"title": "Time", "value": format!("{local}{tz}")}));
     }
+    // The server's icon (`<Primary Base URL>/icon.png`) as a column of its own; without a base URL the column is empty.
+    let icon_column = icon.map_or_else(
+        || json!({"type": "Column", "width": "auto", "items": []}),
+        |u| {
+            json!({
+                "type": "Column",
+                "width": "auto",
+                "verticalContentAlignment": "Center",
+                "items": [{"type": "Image", "width": "32px", "style": "Person", "url": u, "altText": "ruptime Logo"}],
+            })
+        },
+    );
     let mut body = vec![
         json!({
             "type": "Container",
@@ -70,18 +85,7 @@ fn payload(
                 "type": "ColumnSet",
                 "style": style(status),
                 "columns": [
-                    {
-                        "type": "Column",
-                        "width": "auto",
-                        "verticalContentAlignment": "Center",
-                        "items": [{
-                            "type": "Image",
-                            "width": "32px",
-                            "style": "Person",
-                            "url": "https://raw.githubusercontent.com/louislam/uptime-kuma/master/public/icon.png",
-                            "altText": "Uptime Kuma Logo",
-                        }],
-                    },
+                    icon_column,
                     {
                         "type": "Column",
                         "width": "stretch",
@@ -96,7 +100,7 @@ fn payload(
                                 "type": "TextBlock",
                                 "size": "Small",
                                 "weight": "Default",
-                                "text": "Uptime Kuma Alert",
+                                "text": "ruptime Alert",
                                 "isSubtle": true,
                                 "spacing": "None",
                             },
@@ -167,7 +171,7 @@ impl Notifier for Teams {
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
         let url = cfg_str(config, "webhookUrl");
         let body = match &ctx.heartbeat {
-            None => payload(Some(&ctx.msg), None, None, None, None, false),
+            None => payload(Some(&ctx.msg), None, None, None, None, false, icon_url(ctx)),
             Some(hb) => payload(
                 Some(if hb.msg.is_empty() { "N/A" } else { &hb.msg }),
                 status(ctx),
@@ -175,6 +179,7 @@ impl Notifier for Teams {
                 local_time(ctx),
                 monitor_url(ctx),
                 cfg_bool(config, "teamsEnableTags"),
+                icon_url(ctx),
             ),
         };
         post_json(&ctx.http, &url, &body).await?;
@@ -186,7 +191,7 @@ impl Notifier for Teams {
 mod tests {
     use super::*;
     use crate::testutil::*;
-    use kuma_plugin::kuma_core::MonitorTag;
+    use ruptime_plugin::ruptime_core::MonitorTag;
 
     #[tokio::test]
     async fn test_message() {
@@ -204,7 +209,7 @@ mod tests {
         assert_eq!(body[0]["items"][0]["style"], "emphasis");
         assert_eq!(
             body[1]["facts"],
-            json!([{"title": "Description", "value": "Uptime Kuma Testing"}])
+            json!([{"title": "Description", "value": "ruptime Testing"}])
         );
         assert_eq!(body[2], json!({"type": "ActionSet", "actions": []}));
     }
@@ -249,7 +254,7 @@ mod tests {
         assert_eq!(body[2]["items"][1]["text"], "web");
         assert_eq!(
             body[3]["actions"][0]["url"],
-            "https://kuma.example/dashboard/7"
+            "https://ruptime.example/dashboard/7"
         );
         assert_eq!(body[3]["actions"][1]["url"], "https://example.com");
     }

@@ -1,14 +1,14 @@
 //! Integration tests against real services (ported from upstream test/backend-test/monitors).
-//! Ignored by default; start the services and run `cargo test -p kuma-monitors-svc -- --ignored`:
-//! - Postgres: postgres://postgres:kuma@localhost:55432/agent_monsvc (override with KUMA_TEST_PG)
+//! Ignored by default; start the services and run `cargo test -p ruptime-monitors-svc -- --ignored`:
+//! - Postgres: postgres://postgres:ruptime@localhost:55432/agent_monsvc (override with RUPTIME_TEST_PG)
 //! - Redis: docker run -d --name ruptime-test-redis -p 56379:6379 redis:7-alpine
-//! - MariaDB: docker run -d --name ruptime-test-mysql -p 53306:3306 -e MARIADB_ROOT_PASSWORD=kuma mariadb:11
+//! - MariaDB: docker run -d --name ruptime-test-mysql -p 53306:3306 -e MARIADB_ROOT_PASSWORD=ruptime mariadb:11
 //! - Mosquitto (anonymous listener on 1883) published on port 51883
 use std::time::Duration;
 
-use kuma_monitors_svc::{mqtt::Mqtt, mysql::Mysql, postgres::Postgres, redis::Redis};
-use kuma_plugin::kuma_core::{Monitor, Status};
-use kuma_plugin::{CheckContext, MonitorType};
+use ruptime_monitors_svc::{mqtt::Mqtt, mysql::Mysql, postgres::Postgres, redis::Redis};
+use ruptime_plugin::ruptime_core::{Monitor, Status};
+use ruptime_plugin::{CheckContext, MonitorType};
 use serde_json::{Value, json};
 
 fn ctx(kind: &str, config: Value, conditions: Value) -> CheckContext {
@@ -36,8 +36,8 @@ fn ctx(kind: &str, config: Value, conditions: Value) -> CheckContext {
 }
 
 fn pg_url() -> String {
-    std::env::var("KUMA_TEST_PG")
-        .unwrap_or_else(|_| "postgres://postgres:kuma@localhost:55432/agent_monsvc".into())
+    std::env::var("RUPTIME_TEST_PG")
+        .unwrap_or_else(|_| "postgres://postgres:ruptime@localhost:55432/agent_monsvc".into())
 }
 
 fn result_condition(op: &str, value: &str) -> Value {
@@ -56,7 +56,7 @@ async fn postgres_up_and_down() {
         .await
         .unwrap();
     assert_eq!((r.status, r.msg.as_str()), (Status::Up, ""));
-    let bad = json!({"databaseConnectionString": "postgres://postgres:kuma@127.0.0.1:1/x"});
+    let bad = json!({"databaseConnectionString": "postgres://postgres:ruptime@127.0.0.1:1/x"});
     assert!(
         Postgres
             .check(&ctx("postgres", bad, json!([])))
@@ -79,14 +79,14 @@ async fn mysql_rows_and_conditions() {
     let r = Mysql
         .check(&ctx(
             "mysql",
-            json!({"databaseConnectionString": conn, "radiusPassword": "kuma"}),
+            json!({"databaseConnectionString": conn, "radiusPassword": "ruptime"}),
             json!([]),
         ))
         .await
         .unwrap();
     assert_eq!(r.msg, "Rows: 1");
 
-    let cfg = json!({"databaseConnectionString": conn, "radiusPassword": "kuma", "databaseQuery": "SELECT 42"});
+    let cfg = json!({"databaseConnectionString": conn, "radiusPassword": "ruptime", "databaseQuery": "SELECT 42"});
     let r = Mysql
         .check(&ctx("mysql", cfg.clone(), result_condition("equals", "42")))
         .await
@@ -94,7 +94,7 @@ async fn mysql_rows_and_conditions() {
     assert_eq!(r.msg, "Query did meet specified conditions");
     assert_eq!(r.vars.get("result"), Some(&json!("42")));
 
-    let multi = json!({"databaseConnectionString": conn, "radiusPassword": "kuma", "databaseQuery": "SELECT 1, 2"});
+    let multi = json!({"databaseConnectionString": conn, "radiusPassword": "ruptime", "databaseQuery": "SELECT 1, 2"});
     let e = Mysql
         .check(&ctx("mysql", multi, result_condition("equals", "1")))
         .await
@@ -170,7 +170,7 @@ async fn mqtt_check(
     extra: Value,
     conditions: Value,
 ) -> anyhow::Result<String> {
-    let unique = format!("kuma-{}", rand::random::<u32>());
+    let unique = format!("ruptime-{}", rand::random::<u32>());
     publish_retained(&format!("{unique}/{publish}"), payload).await;
     let mut cfg = json!({"mqttTopic": format!("{unique}/{sub}"), "mqttSuccessMessage": "KEYWORD", "jsonPath": "firstProp", "expectedValue": "KEYWORD"});
     if let (Some(c), Some(e)) = (cfg.as_object_mut(), extra.as_object()) {
@@ -217,7 +217,7 @@ async fn mqtt_keyword_and_wildcards() {
     .await
     .unwrap_err()
     .to_string();
-    assert!(e.starts_with("Message Mismatch - Topic: kuma-"), "{e}");
+    assert!(e.starts_with("Message Mismatch - Topic: ruptime-"), "{e}");
 }
 
 #[tokio::test]
@@ -272,7 +272,7 @@ async fn tls_paths_error_instead_of_panicking() {
     assert!(Redis.check(&ctx("redis", r, json!([]))).await.is_err());
     let m = json!({"databaseConnectionString": format!("mongodb://127.0.0.1:{port}/?tls=true&serverSelectionTimeoutMS=1000")});
     assert!(
-        kuma_monitors_svc::mongodb::Mongodb
+        ruptime_monitors_svc::mongodb::Mongodb
             .check(&ctx("mongodb", m, json!([])))
             .await
             .is_err()
@@ -288,7 +288,7 @@ async fn tls_paths_error_instead_of_panicking() {
 
 fn docker_ctx(container: &str) -> CheckContext {
     let mut c = ctx("docker", json!({"docker_container": container}), json!([]));
-    c.docker_host = Some(kuma_plugin::kuma_core::DockerHost {
+    c.docker_host = Some(ruptime_plugin::ruptime_core::DockerHost {
         id: 1,
         name: "local".into(),
         docker_type: "socket".into(),
@@ -306,12 +306,12 @@ fn docker_ctx(container: &str) -> CheckContext {
 async fn docker_socket() {
     let host = docker_ctx("x").docker_host.unwrap();
     assert!(
-        kuma_monitors_svc::docker::test_docker_host(&host)
+        ruptime_monitors_svc::docker::test_docker_host(&host)
             .await
             .unwrap()
             > 0
     );
-    let r = kuma_monitors_svc::docker::Docker
+    let r = ruptime_monitors_svc::docker::Docker
         .check(&docker_ctx("ruptime-test-redis"))
         .await
         .unwrap();
@@ -322,7 +322,7 @@ async fn docker_socket() {
         "{}",
         r.msg
     );
-    let e = kuma_monitors_svc::docker::Docker
+    let e = ruptime_monitors_svc::docker::Docker
         .check(&docker_ctx("no-such-container-xyz"))
         .await
         .unwrap_err();
@@ -343,7 +343,7 @@ fn sftp_ctx(extra: Value) -> CheckContext {
 #[tokio::test]
 #[ignore = "needs docker run -d --name ruptime-test-sftp -p 52222:22 atmoz/sftp foo:pass:::upload"]
 async fn sftp_password_and_paths() {
-    use kuma_monitors_svc::sftp::Sftp;
+    use ruptime_monitors_svc::sftp::Sftp;
     let r = Sftp.check(&sftp_ctx(json!({}))).await.unwrap();
     assert_eq!(r.msg, "SFTP connection successful");
     assert!(r.ping.is_some());

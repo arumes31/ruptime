@@ -1,8 +1,8 @@
 //! Notification provider `pushbullet`. Upstream: server/notification-providers/pushbullet.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap, Status};
-use kuma_plugin::notify_util::{SENT, cfg_str, send, status};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, cfg_str, send, status};
+use ruptime_plugin::ruptime_core::{Field, JsonMap, Status};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::json;
 
 use crate::util::{api, local_time};
@@ -39,14 +39,14 @@ impl Notifier for Pushbullet {
             .unwrap_or_default();
         let (tz, local) = local_time(ctx).unwrap_or_default();
         let data = match status(ctx) {
-            None => json!({"type": "note", "title": "Uptime Kuma Alert", "body": ctx.msg}),
+            None => json!({"type": "note", "title": "ruptime Alert", "body": ctx.msg}),
             Some(s @ (Status::Down | Status::Up)) => {
                 let tag = if s == Status::Down {
                     "[🔴 Down] "
                 } else {
                     "[✅ Up] "
                 };
-                json!({"type": "note", "title": format!("UptimeKuma Alert: {name}"),
+                json!({"type": "note", "title": format!("ruptime Alert: {name}"),
                     "body": format!("{tag}{hb_msg}\nTime ({tz}): {local}")})
             }
             // upstream sends nothing for other statuses but still reports success
@@ -83,11 +83,11 @@ mod tests {
         assert_eq!(r[0].header("access-token"), "tok");
         assert_eq!(
             r[0].json(),
-            json!({"type": "note", "title": "Uptime Kuma Alert", "body": "Uptime Kuma Testing"})
+            json!({"type": "note", "title": "ruptime Alert", "body": "ruptime Testing"})
         );
         assert_eq!(
             r[1].json(),
-            json!({"type": "note", "title": "UptimeKuma Alert: My Site",
+            json!({"type": "note", "title": "ruptime Alert: My Site",
                 "body": "[🔴 Down] connection refused\nTime (UTC): 2026-01-02 03:04:05"})
         );
         assert_eq!(

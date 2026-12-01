@@ -9,10 +9,10 @@ use crate::components::layout::Layout;
 use crate::components::toast::{toast_error, toast_result};
 use crate::i18n::{t, tf};
 use crate::state::app;
-use kuma_core::{Incident, StatusPage, StatusPageGroup, StatusPageMonitor};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::hooks::use_params_map;
+use ruptime_core::{Incident, StatusPage, StatusPageGroup, StatusPageMonitor};
 
 fn go(path: &str) {
     if let Some(w) = web_sys::window() {

@@ -2,8 +2,8 @@
 use super::common::{options, static_options};
 use super::crud::{CrudItem, CrudList, text_input};
 use crate::i18n::t;
-use kuma_core::Proxy;
 use leptos::prelude::*;
+use ruptime_core::Proxy;
 use serde_json::Value;
 
 impl CrudItem for Proxy {

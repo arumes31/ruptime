@@ -1,9 +1,9 @@
 //! Notification provider `Elks`. Upstream: server/notification-providers/46elks.js
 use base64::Engine as _;
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{self as nu, cfg_str};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{self as nu, cfg_str};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 
 pub struct P46elks;
 
@@ -61,7 +61,7 @@ mod tests {
     async fn sends_form() {
         let m = mock(200, "{}").await;
         let c = cfg(
-            json!({"elksUsername": "u", "elksAuthToken": "p", "elksFromNumber": "Kuma", "elksToNumber": "+46700"}),
+            json!({"elksUsername": "u", "elksAuthToken": "p", "elksFromNumber": "ruptime", "elksToNumber": "+46700"}),
         );
         for ctx in [test_ctx(), down_ctx()] {
             assert_eq!(
@@ -78,7 +78,7 @@ mod tests {
         );
         let f = |s: &str| {
             vec![
-                ("from".into(), "Kuma".into()),
+                ("from".into(), "ruptime".into()),
                 ("to".into(), "+46700".into()),
                 ("message".into(), s.to_string()),
             ]

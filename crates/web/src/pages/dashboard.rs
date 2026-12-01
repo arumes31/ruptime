@@ -1,9 +1,9 @@
 //! Dashboard home: quick stats and important events (upstream Dashboard.vue + DashboardHome.vue). OWNER: web-core agent.
 use std::collections::BTreeMap;
 
-use kuma_core::{Heartbeat, Monitor, Page, Status};
 use leptos::prelude::*;
 use leptos_router::components::A;
+use ruptime_core::{Heartbeat, Monitor, Page, Status};
 
 use crate::components::confirm::confirm;
 use crate::components::events_table::{EventsTable, PER_PAGE, Pager};

@@ -6,11 +6,11 @@ use axum::Router;
 use axum::extract::State;
 use axum::routing::get;
 use chrono::{DateTime, Duration, Utc};
-use kuma_core::{JsonMap, Monitor};
-use kuma_engine::domain_expiry::handle;
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::{MonitorRegistry, Notifier, NotifierRegistry, NotifyContext};
-use kuma_state::{AppState, Config};
+use ruptime_core::{JsonMap, Monitor};
+use ruptime_engine::domain_expiry::handle;
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::{MonitorRegistry, Notifier, NotifierRegistry, NotifyContext};
+use ruptime_state::{AppState, Config};
 use serde_json::json;
 
 #[derive(Default)]
@@ -57,7 +57,7 @@ fn sent(r: &Recorder) -> Vec<String> {
 #[tokio::test]
 async fn caches_expiry_notifies_once_per_threshold_and_resets_on_renewal() -> anyhow::Result<()> {
     let base = std::env::var("TEST_DATABASE_BASE")
-        .unwrap_or_else(|_| "postgres://postgres:kuma@localhost:55432".into());
+        .unwrap_or_else(|_| "postgres://postgres:ruptime@localhost:55432".into());
     let url = format!("{base}/agent_domexp");
     let db = sqlx::postgres::PgPoolOptions::new()
         .max_connections(2)
@@ -95,16 +95,16 @@ async fn caches_expiry_notifies_once_per_threshold_and_resets_on_renewal() -> an
             "/dns.json",
             get(move || async move { axum::Json(services) }),
         )
-        .route("/rdap/domain/kuma-domexp.com", get(rdap_domain))
+        .route("/rdap/domain/ruptime-domexp.com", get(rdap_domain))
         .with_state(rdap.clone());
     tokio::spawn(async move { axum::serve(listener, app).await });
     let bootstrap = format!("{addr}/dns.json");
 
-    sqlx::query("DELETE FROM domain_expiry WHERE domain = 'kuma-domexp.com'")
+    sqlx::query("DELETE FROM domain_expiry WHERE domain = 'ruptime-domexp.com'")
         .execute(&db)
         .await?;
-    kuma_state::set_setting(&db, "domainExpiryNotifyDays", &json!([21, 7, 14])).await?;
-    let target = "https://www.kuma-domexp.com/";
+    ruptime_state::set_setting(&db, "domainExpiryNotifyDays", &json!([21, 7, 14])).await?;
+    let target = "https://www.ruptime-domexp.com/";
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO monitors (name, type, url) VALUES ('Site', 'http', $1) RETURNING id",
     )
@@ -133,7 +133,7 @@ async fn caches_expiry_notifies_once_per_threshold_and_resets_on_renewal() -> an
         }
     };
     let expire_cache = || {
-        sqlx::query("UPDATE domain_expiry SET last_check = now() - interval '2 days' WHERE domain = 'kuma-domexp.com'")
+        sqlx::query("UPDATE domain_expiry SET last_check = now() - interval '2 days' WHERE domain = 'ruptime-domexp.com'")
             .execute(&db)
     };
     let hits = || rdap.hits.load(Ordering::SeqCst);
@@ -149,10 +149,10 @@ async fn caches_expiry_notifies_once_per_threshold_and_resets_on_renewal() -> an
     assert_eq!(hits(), 1);
     assert_eq!(
         sent(&recorder),
-        ["Domain name kuma-domexp.com will expire in 5 days"]
+        ["Domain name ruptime-domexp.com will expire in 5 days"]
     );
     let (expiry, error): (Option<DateTime<Utc>>, Option<String>) = sqlx::query_as(
-        "SELECT expiry, last_error FROM domain_expiry WHERE domain = 'kuma-domexp.com'",
+        "SELECT expiry, last_error FROM domain_expiry WHERE domain = 'ruptime-domexp.com'",
     )
     .fetch_one(&db)
     .await?;
@@ -185,7 +185,7 @@ async fn caches_expiry_notifies_once_per_threshold_and_resets_on_renewal() -> an
     assert_eq!(hits(), 4);
     assert_eq!(
         sent(&recorder).last().map(String::as_str),
-        Some("Domain name kuma-domexp.com will expire in 10 days")
+        Some("Domain name ruptime-domexp.com will expire in 10 days")
     );
     assert_eq!(sent(&recorder).len(), 2);
 
@@ -199,13 +199,13 @@ async fn caches_expiry_notifies_once_per_threshold_and_resets_on_renewal() -> an
     handle(&state, &m, &bootstrap).await?;
     assert_eq!((hits(), sent(&recorder).len()), (5, 2));
     let expiry: Option<DateTime<Utc>> =
-        sqlx::query_scalar("SELECT expiry FROM domain_expiry WHERE domain = 'kuma-domexp.com'")
+        sqlx::query_scalar("SELECT expiry FROM domain_expiry WHERE domain = 'ruptime-domexp.com'")
             .fetch_one(&db)
             .await?;
     assert_eq!(expiry, None);
 
     // A TLD without an RDAP service is skipped quietly.
-    m.url = Some("https://kuma-domexp.org".into());
+    m.url = Some("https://ruptime-domexp.org".into());
     handle(&state, &m, &bootstrap).await?;
     assert_eq!((hits(), sent(&recorder).len()), (5, 2));
 

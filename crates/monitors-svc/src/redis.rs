@@ -1,9 +1,9 @@
 //! Monitor type `redis`. Upstream: server/monitor-types/redis.js.
 use std::time::Instant;
 
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::Field;
-use kuma_plugin::{CheckContext, CheckResult, MonitorType};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::ruptime_core::Field;
+use ruptime_plugin::{CheckContext, CheckResult, MonitorType};
 
 use crate::util::{cfg_str, elapsed_ms};
 

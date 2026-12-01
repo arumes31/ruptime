@@ -1,7 +1,7 @@
 //! Monitor conditions editor (upstream EditMonitorConditions.vue). Edits the upstream JSON tree:
 //! `[{type:"expression", andOr, variable, operator, value} | {type:"group", andOr, children:[...]}]`.
-use kuma_core::ConditionVariable;
 use leptos::prelude::*;
+use ruptime_core::ConditionVariable;
 use serde_json::{Value, json};
 
 use super::icons::Icon;

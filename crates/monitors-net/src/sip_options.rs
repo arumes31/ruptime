@@ -3,9 +3,9 @@
 //! waits up to 3 s like upstream, and reports the "200 OK" status line as the message.
 use std::time::{Duration, Instant};
 
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::Field;
-use kuma_plugin::{CheckContext, CheckResult, MonitorType};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::ruptime_core::Field;
+use ruptime_plugin::{CheckContext, CheckResult, MonitorType};
 use tokio::net::UdpSocket;
 
 use crate::common;

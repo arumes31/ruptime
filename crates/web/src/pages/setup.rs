@@ -1,8 +1,8 @@
 //! First-run admin account (upstream pages/Setup.vue). OWNER: web-core agent.
-use kuma_core::{AuthStatus, Me, SetupRequest};
 use leptos::prelude::*;
 use leptos_router::NavigateOptions;
 use leptos_router::hooks::use_navigate;
+use ruptime_core::{AuthStatus, Me, SetupRequest};
 
 use crate::components::toast::toast_success;
 use crate::i18n::{LANGUAGES, locale, set_locale, t};

@@ -1,9 +1,9 @@
 //! Monitor details (upstream pages/Details.vue). OWNER: web-core agent.
-use kuma_core::{Heartbeat, Page, UptimeSummary};
 use leptos::prelude::*;
 use leptos_router::NavigateOptions;
 use leptos_router::components::A;
 use leptos_router::hooks::{use_navigate, use_params_map};
+use ruptime_core::{Heartbeat, Page, UptimeSummary};
 
 use super::dashboard::DashboardShell;
 use crate::components::confirm::confirm;
@@ -150,7 +150,7 @@ fn Details(id: i64) -> impl IntoView {
                 }
                 match api::delete(&format!("/api/monitors/{id}")).await {
                     Ok(()) => {
-                        state::apply(kuma_core::LiveEvent::MonitorDeleted { id });
+                        state::apply(ruptime_core::LiveEvent::MonitorDeleted { id });
                         toast_success(t("Deleted Successfully."));
                         navigate("/dashboard", NavigateOptions::default());
                     }

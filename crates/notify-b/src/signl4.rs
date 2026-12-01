@@ -1,10 +1,10 @@
 //! Notification provider `SIGNL4`. Upstream: server/notification-providers/signl4.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap, Status};
-use kuma_plugin::notify_util::{
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{
     SENT, cfg_str, ctx_heartbeat_json, ctx_monitor_json, extract_address, post_json, status,
 };
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::ruptime_core::{Field, JsonMap, Status};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 pub struct Signl4;
@@ -25,24 +25,24 @@ impl Notifier for Signl4 {
             "heartbeat": ctx_heartbeat_json(ctx),
             "monitor": ctx_monitor_json(ctx),
             "msg": ctx.msg,
-            "X-S4-SourceSystem": "UptimeKuma",
+            "X-S4-SourceSystem": "ruptime",
             "monitorUrl": extract_address(ctx.monitor.as_ref()),
         });
         let id = ctx.monitor.as_ref().map(|m| m.id).unwrap_or_default();
         let (title, s4_status) = match (ctx.heartbeat.is_some(), status(ctx)) {
             (false, _) => {
-                data["title"] = json!("Uptime Kuma Alert");
+                data["title"] = json!("ruptime Alert");
                 data["message"] = json!(ctx.msg);
                 (None, None)
             }
-            (true, Some(Status::Up)) => (Some("Uptime Kuma Monitor ✅ Up"), Some("resolved")),
-            (true, Some(Status::Down)) => (Some("Uptime Kuma Monitor 🔴 Down"), Some("new")),
+            (true, Some(Status::Up)) => (Some("ruptime Monitor ✅ Up"), Some("resolved")),
+            (true, Some(Status::Down)) => (Some("ruptime Monitor 🔴 Down"), Some("new")),
             _ => (None, None),
         };
         if let (Some(t), Some(s)) = (title, s4_status) {
             data["title"] = json!(t);
             // SIGNL4 resolves the alerts whose external ID matches, so the ID differs per monitor
-            data["X-S4-ExternalID"] = json!(format!("UptimeKuma-{id}"));
+            data["X-S4-ExternalID"] = json!(format!("ruptime-{id}"));
             data["X-S4-Status"] = Value::from(s);
         }
         post_json(&ctx.http, &cfg_str(config, "webhookURL"), &data).await?;
@@ -85,9 +85,9 @@ mod tests {
         assert_eq!(
             got,
             vec![
-                (json!("UptimeKuma-7"), json!("new")),
-                (json!("UptimeKuma-8"), json!("new")),
-                (json!("UptimeKuma-7"), json!("resolved")),
+                (json!("ruptime-7"), json!("new")),
+                (json!("ruptime-8"), json!("new")),
+                (json!("ruptime-7"), json!("resolved")),
             ]
         );
     }
@@ -104,8 +104,8 @@ mod tests {
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/webhook/x"));
         assert_eq!(
             r.json(),
-            json!({"heartbeat": null, "monitor": null, "msg": "Uptime Kuma Testing", "X-S4-SourceSystem": "UptimeKuma",
-                "monitorUrl": "", "title": "Uptime Kuma Alert", "message": "Uptime Kuma Testing"})
+            json!({"heartbeat": null, "monitor": null, "msg": "ruptime Testing", "X-S4-SourceSystem": "ruptime",
+                "monitorUrl": "", "title": "ruptime Alert", "message": "ruptime Testing"})
         );
     }
 }

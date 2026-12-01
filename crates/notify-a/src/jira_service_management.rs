@@ -1,9 +1,9 @@
 //! Notification provider `JiraServiceManagement`. Upstream: server/notification-providers/jira-service-management.js
 use base64::Engine as _;
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap, Status};
-use kuma_plugin::notify_util::{self as nu, cfg_opt, cfg_str};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{self as nu, cfg_opt, cfg_str};
+use ruptime_plugin::ruptime_core::{Field, JsonMap, Status};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 const BASE: &str = "https://api.atlassian.com";
@@ -49,18 +49,18 @@ async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::R
         .unwrap_or_default();
     match nu::status(ctx) {
         None => {
-            let data = json!({"message": ctx.msg, "alias": "uptime-kuma-notification-test", "source": "Uptime Kuma",
-                "priority": "P5", "tags": ["Uptime Kuma"]});
+            let data = json!({"message": ctx.msg, "alias": "ruptime-notification-test", "source": "ruptime",
+                "priority": "P5", "tags": ["ruptime"]});
             post(&ctx.http, config, &format!("{base_url}/alerts"), &data).await
         }
         Some(Status::Down) => {
             let message = if ctx.monitor.is_some() {
-                format!("Uptime Kuma Alert: {name}")
+                format!("ruptime Alert: {name}")
             } else {
-                "Uptime Kuma Alert".into()
+                "ruptime Alert".into()
             };
-            let data = json!({"message": message, "alias": name, "description": ctx.msg, "source": "Uptime Kuma",
-                "priority": format!("P{priority}"), "tags": ["Uptime Kuma"]});
+            let data = json!({"message": message, "alias": name, "description": ctx.msg, "source": "ruptime",
+                "priority": format!("P{priority}"), "tags": ["ruptime"]});
             post(&ctx.http, config, &format!("{base_url}/alerts"), &data).await
         }
         Some(Status::Up) => {
@@ -87,7 +87,7 @@ async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::R
                 &ctx.http,
                 config,
                 &format!("{base_url}/alerts/{id}/close"),
-                &json!({"source": "Uptime Kuma"}),
+                &json!({"source": "ruptime"}),
             )
             .await
         }
@@ -142,11 +142,11 @@ mod tests {
         );
         assert_eq!(r[0].header("authorization"), "Basic YUBiLmM6dA==");
         assert_eq!(r[0].json()["priority"], "P5");
-        assert_eq!(r[0].json()["alias"], "uptime-kuma-notification-test");
+        assert_eq!(r[0].json()["alias"], "ruptime-notification-test");
         assert_eq!(
             r[1].json(),
-            json!({"message": "Uptime Kuma Alert: My Site", "alias": "My Site", "description": "[My Site] [🔴 Down] beat msg",
-                "source": "Uptime Kuma", "priority": "P2", "tags": ["Uptime Kuma"]})
+            json!({"message": "ruptime Alert: My Site", "alias": "My Site", "description": "[My Site] [🔴 Down] beat msg",
+                "source": "ruptime", "priority": "P2", "tags": ["ruptime"]})
         );
     }
 
@@ -166,6 +166,6 @@ mod tests {
             (r[1].method.as_str(), r[1].path()),
             ("POST", "/jsm/ops/api/cid/v1/alerts/abc/close")
         );
-        assert_eq!(r[1].json(), json!({"source": "Uptime Kuma"}));
+        assert_eq!(r[1].json(), json!({"source": "ruptime"}));
     }
 }

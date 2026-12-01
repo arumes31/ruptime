@@ -1,7 +1,7 @@
 //! Row of coloured beat blocks, newest on the right (upstream HeartbeatBar.vue).
 use chrono::{DateTime, Utc};
-use kuma_core::{Heartbeat, Status};
 use leptos::prelude::*;
+use ruptime_core::{Heartbeat, Status};
 
 use super::format::fmt_datetime;
 use crate::i18n::{t, tf};

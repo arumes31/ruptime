@@ -1,8 +1,8 @@
 //! Notification provider `serwersms`. Upstream: server/notification-providers/serwersms.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{SENT, cfg_str, json_body, post_json};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, cfg_str, json_body, post_json};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 use crate::util::{api, copy_keys};
@@ -101,7 +101,7 @@ mod tests {
         let m = mock(200, r#"{"success":true}"#).await;
         let c = cfg(
             json!({"serwersmsUsername": "webapi_u", "serwersmsPassword": "p", "serwersmsPhoneNumber": "48500",
-            "serwersmsSenderName": "Kuma", "serwersmsRecipientType": "phone"}),
+            "serwersmsSenderName": "ruptime", "serwersmsRecipientType": "phone"}),
         );
         assert_eq!(
             Serwersms.send(&c, &ctx_down()).await.ok().as_deref(),
@@ -115,7 +115,7 @@ mod tests {
         assert_eq!(
             r.json(),
             json!({"username": "webapi_u", "password": "p", "text": "[My Site] [ Down] connection refused",
-                "sender": "Kuma", "phone": "48500"})
+                "sender": "ruptime", "phone": "48500"})
         );
     }
 

@@ -2,7 +2,7 @@
 //! globalping, grpc) and the passive types (push, group, manual). OWNER: monitors-net agent.
 use std::sync::Arc;
 
-use kuma_plugin::MonitorType;
+use ruptime_plugin::MonitorType;
 
 mod common;
 pub mod dns;

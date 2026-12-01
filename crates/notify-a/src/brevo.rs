@@ -1,8 +1,8 @@
 //! Notification provider `Brevo`. Upstream: server/notification-providers/brevo.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{self as nu, cfg_opt, cfg_str};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{self as nu, cfg_opt, cfg_str};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 pub struct Brevo;
@@ -19,10 +19,10 @@ async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::R
     let mut data = json!({
         "sender": {
             "email": cfg_str(config, "brevoFromEmail").trim(),
-            "name": cfg_opt(config, "brevoFromName").unwrap_or_else(|| "Uptime Kuma".into()),
+            "name": cfg_opt(config, "brevoFromName").unwrap_or_else(|| "ruptime".into()),
         },
         "to": [{"email": config.get("brevoToEmail")}],
-        "subject": cfg_opt(config, "brevoSubject").unwrap_or_else(|| "Notification from Your Uptime Kuma".into()),
+        "subject": cfg_opt(config, "brevoSubject").unwrap_or_else(|| "Notification from Your ruptime".into()),
         "htmlContent": format!("<html><head></head><body><p>{}</p></body></html>", ctx.msg.replace('\n', "<br>")),
     });
     if let Value::Object(d) = &mut data {
@@ -58,12 +58,11 @@ impl Notifier for Brevo {
         vec![
             Field::password("brevoApiKey", "Brevo API Key").required(),
             Field::text("brevoFromEmail", "From Email").required(),
-            Field::text("brevoFromName", "From Name").default_value("Uptime Kuma"),
+            Field::text("brevoFromName", "From Name").default_value("ruptime"),
             Field::text("brevoToEmail", "To Email").required(),
             Field::text("brevoCcEmail", "CC Email"),
             Field::text("brevoBccEmail", "BCC Email"),
-            Field::text("brevoSubject", "Subject")
-                .default_value("Notification from Your Uptime Kuma"),
+            Field::text("brevoSubject", "Subject").default_value("Notification from Your ruptime"),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
@@ -96,8 +95,8 @@ mod tests {
         assert_eq!(r[0].header("api-key"), "k");
         assert_eq!(
             r[0].json(),
-            json!({"sender": {"email": "a@x.test", "name": "Uptime Kuma"}, "to": [{"email": "b@x.test"}],
-                "subject": "Notification from Your Uptime Kuma",
+            json!({"sender": {"email": "a@x.test", "name": "ruptime"}, "to": [{"email": "b@x.test"}],
+                "subject": "Notification from Your ruptime",
                 "htmlContent": "<html><head></head><body><p>Test message</p></body></html>",
                 "cc": [{"email": "c@x.test"}, {"email": "d@x.test"}]})
         );

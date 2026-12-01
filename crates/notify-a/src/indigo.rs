@@ -1,8 +1,8 @@
 //! Notification provider `Indigo`. Upstream: server/notification-providers/indigo.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{self as nu, cfg_str};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{self as nu, cfg_str};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 pub struct Indigo;
@@ -51,10 +51,10 @@ impl Notifier for Indigo {
         // The variable is written first so the action group can read it.
         let mut commands = vec![];
         if variable_id != 0 {
-            commands.push(json!({"id": "uptime-kuma", "message": "indigo.variable.updateValue", "objectId": variable_id, "parameters": {"value": ctx.msg}}));
+            commands.push(json!({"id": "ruptime", "message": "indigo.variable.updateValue", "objectId": variable_id, "parameters": {"value": ctx.msg}}));
         }
         if action_group_id != 0 {
-            commands.push(json!({"id": "uptime-kuma", "message": "indigo.actionGroup.execute", "objectId": action_group_id}));
+            commands.push(json!({"id": "ruptime", "message": "indigo.actionGroup.execute", "objectId": action_group_id}));
         }
         // The Indigo Web Server on a LAN uses a self-signed certificate.
         // shortcut: the TLS-ignoring client does not carry the shared client's proxy settings.
@@ -129,8 +129,8 @@ mod tests {
         assert_eq!(
             reqs.iter().map(|r| r.json()).collect::<Vec<_>>(),
             vec![
-                json!({"id": "uptime-kuma", "message": "indigo.variable.updateValue", "objectId": 111, "parameters": {"value": "[MQTT] [🔴 Down] timeout"}}),
-                json!({"id": "uptime-kuma", "message": "indigo.actionGroup.execute", "objectId": 222}),
+                json!({"id": "ruptime", "message": "indigo.variable.updateValue", "objectId": 111, "parameters": {"value": "[MQTT] [🔴 Down] timeout"}}),
+                json!({"id": "ruptime", "message": "indigo.actionGroup.execute", "objectId": 222}),
             ]
         );
         assert_eq!(reqs[0].header("authorization"), "Bearer key");
@@ -151,7 +151,7 @@ mod tests {
 
     #[tokio::test]
     async fn reports_http_400_validation_errors() {
-        let body = r#"{"id":"uptime-kuma","validationErrors":{"objectId":"id is not a valid Indigo Action Group"},"error":"invalid command payload received, id: 'uptime-kuma'"}"#;
+        let body = r#"{"id":"ruptime","validationErrors":{"objectId":"id is not a valid Indigo Action Group"},"error":"invalid command payload received, id: 'ruptime'"}"#;
         let m = mock(400, body).await;
         let e = Indigo
             .send(
@@ -169,7 +169,7 @@ mod tests {
 
     #[tokio::test]
     async fn reports_errors_in_response_body() {
-        let m = mock(200, r#"{"error":"object not found","id":"uptime-kuma"}"#).await;
+        let m = mock(200, r#"{"error":"object not found","id":"ruptime"}"#).await;
         let e = Indigo
             .send(
                 &config(&m.url, json!({"indigoActionGroupId": "999"})),

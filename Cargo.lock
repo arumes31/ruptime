@@ -3226,314 +3226,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kuma-api"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "base64 0.23.1",
- "chrono",
- "chrono-tz",
- "croner",
- "futures",
- "iana-time-zone",
- "kuma-auth",
- "kuma-core",
- "kuma-engine",
- "kuma-monitors-svc",
- "kuma-notify-b",
- "kuma-plugin",
- "kuma-state",
- "rand 0.10.4",
- "reqwest",
- "rustls",
- "serde",
- "serde_json",
- "sqlx",
- "thiserror 2.0.21",
- "tokio",
- "tokio-tungstenite 0.29.0",
- "tower",
- "tracing",
- "uuid",
- "webpki-roots 1.0.12",
-]
-
-[[package]]
-name = "kuma-auth"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "argon2",
- "axum",
- "axum-extra",
- "base64 0.23.1",
- "chrono",
- "kuma-core",
- "kuma-plugin",
- "kuma-state",
- "rand 0.10.4",
- "reqwest",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "sqlx",
- "thiserror 2.0.21",
- "tokio",
- "totp-rs",
- "tower",
- "tracing",
-]
-
-[[package]]
-name = "kuma-core"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "kuma-engine"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "chrono",
- "chrono-tz",
- "croner",
- "kuma-core",
- "kuma-plugin",
- "kuma-state",
- "psl",
- "reqwest",
- "serde",
- "serde_json",
- "sqlx",
- "tokio",
- "tracing",
- "url",
-]
-
-[[package]]
-name = "kuma-monitors-net"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-snmp",
- "async-trait",
- "base64 0.23.1",
- "chrono",
- "futures",
- "hickory-resolver",
- "jsonata-core",
- "kuma-plugin",
- "prost",
- "prost-reflect",
- "protox",
- "rand 0.10.4",
- "rcgen",
- "regex",
- "reqwest",
- "rustls",
- "serde",
- "serde_json",
- "tokio",
- "tokio-rustls",
- "tokio-tungstenite 0.30.0",
- "tonic",
- "tracing",
- "url",
- "webpki-roots 1.0.12",
- "x509-parser",
-]
-
-[[package]]
-name = "kuma-monitors-svc"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "chromiumoxide",
- "chrono",
- "futures",
- "gamedig",
- "jsonata-core",
- "kuma-plugin",
- "md-5",
- "mongodb",
- "oracle",
- "rand 0.10.4",
- "redis",
- "reqwest",
- "rskafka",
- "rumqttc",
- "russh",
- "russh-sftp",
- "rustls",
- "serde",
- "serde_json",
- "sqlx",
- "tiberius",
- "tokio",
- "tokio-util",
- "tracing",
- "url",
- "webpki-roots 1.0.12",
-]
-
-[[package]]
-name = "kuma-notify-a"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "axum",
- "base64 0.23.1",
- "bech32",
- "chacha20",
- "chrono",
- "futures",
- "hex",
- "hkdf 0.13.0",
- "hmac 0.13.0",
- "k256 0.14.0",
- "kuma-plugin",
- "rand 0.10.4",
- "reqwest",
- "serde",
- "serde_json",
- "sha1 0.11.0",
- "sha2 0.11.3",
- "tokio",
- "tokio-tungstenite 0.30.0",
- "tracing",
- "url",
-]
-
-[[package]]
-name = "kuma-notify-b"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "axum",
- "base64 0.23.1",
- "chrono",
- "hmac 0.13.0",
- "kuma-plugin",
- "lettre",
- "reqwest",
- "rsa 0.9.10",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "tokio",
- "tracing",
- "url",
- "web-push-native",
-]
-
-[[package]]
-name = "kuma-plugin"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "chrono",
- "chrono-tz",
- "kuma-core",
- "liquid",
- "reqwest",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "kuma-public"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "base64 0.23.1",
- "chrono",
- "kuma-auth",
- "kuma-core",
- "kuma-engine",
- "kuma-plugin",
- "kuma-state",
- "reqwest",
- "serde",
- "serde_json",
- "sqlx",
- "thiserror 2.0.21",
- "tokio",
- "tower",
- "tracing",
-]
-
-[[package]]
-name = "kuma-server"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "kuma-api",
- "kuma-auth",
- "kuma-core",
- "kuma-engine",
- "kuma-monitors-net",
- "kuma-monitors-svc",
- "kuma-notify-a",
- "kuma-notify-b",
- "kuma-plugin",
- "kuma-public",
- "kuma-state",
- "reqwest",
- "rustls",
- "tokio",
- "tower-http 0.7.1",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "kuma-state"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "kuma-core",
- "kuma-plugin",
- "reqwest",
- "serde_json",
- "sqlx",
- "tokio",
-]
-
-[[package]]
-name = "kuma-web"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "console_error_panic_hook",
- "futures",
- "gloo-net 0.8.0",
- "gloo-timers",
- "js-sys",
- "kuma-core",
- "leptos",
- "leptos_router",
- "qrcode",
- "serde",
- "serde_json",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
-]
-
-[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5675,6 +5367,314 @@ dependencies = [
  "tokio-stream",
  "tokio-util",
  "ws_stream_tungstenite",
+]
+
+[[package]]
+name = "ruptime-api"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.23.1",
+ "chrono",
+ "chrono-tz",
+ "croner",
+ "futures",
+ "iana-time-zone",
+ "rand 0.10.4",
+ "reqwest",
+ "ruptime-auth",
+ "ruptime-core",
+ "ruptime-engine",
+ "ruptime-monitors-svc",
+ "ruptime-notify-b",
+ "ruptime-plugin",
+ "ruptime-state",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite 0.29.0",
+ "tower",
+ "tracing",
+ "uuid",
+ "webpki-roots 1.0.12",
+]
+
+[[package]]
+name = "ruptime-auth"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "argon2",
+ "axum",
+ "axum-extra",
+ "base64 0.23.1",
+ "chrono",
+ "rand 0.10.4",
+ "reqwest",
+ "ruptime-core",
+ "ruptime-plugin",
+ "ruptime-state",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "sqlx",
+ "thiserror 2.0.21",
+ "tokio",
+ "totp-rs",
+ "tower",
+ "tracing",
+]
+
+[[package]]
+name = "ruptime-core"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "ruptime-engine"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "chrono",
+ "chrono-tz",
+ "croner",
+ "psl",
+ "reqwest",
+ "ruptime-core",
+ "ruptime-plugin",
+ "ruptime-state",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "ruptime-monitors-net"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-snmp",
+ "async-trait",
+ "base64 0.23.1",
+ "chrono",
+ "futures",
+ "hickory-resolver",
+ "jsonata-core",
+ "prost",
+ "prost-reflect",
+ "protox",
+ "rand 0.10.4",
+ "rcgen",
+ "regex",
+ "reqwest",
+ "ruptime-plugin",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite 0.30.0",
+ "tonic",
+ "tracing",
+ "url",
+ "webpki-roots 1.0.12",
+ "x509-parser",
+]
+
+[[package]]
+name = "ruptime-monitors-svc"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chromiumoxide",
+ "chrono",
+ "futures",
+ "gamedig",
+ "jsonata-core",
+ "md-5",
+ "mongodb",
+ "oracle",
+ "rand 0.10.4",
+ "redis",
+ "reqwest",
+ "rskafka",
+ "rumqttc",
+ "ruptime-plugin",
+ "russh",
+ "russh-sftp",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tiberius",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
+ "webpki-roots 1.0.12",
+]
+
+[[package]]
+name = "ruptime-notify-a"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "base64 0.23.1",
+ "bech32",
+ "chacha20",
+ "chrono",
+ "futures",
+ "hex",
+ "hkdf 0.13.0",
+ "hmac 0.13.0",
+ "k256 0.14.0",
+ "rand 0.10.4",
+ "reqwest",
+ "ruptime-plugin",
+ "serde",
+ "serde_json",
+ "sha1 0.11.0",
+ "sha2 0.11.3",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "ruptime-notify-b"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "base64 0.23.1",
+ "chrono",
+ "hmac 0.13.0",
+ "lettre",
+ "reqwest",
+ "rsa 0.9.10",
+ "ruptime-plugin",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tokio",
+ "tracing",
+ "url",
+ "web-push-native",
+]
+
+[[package]]
+name = "ruptime-plugin"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "chrono-tz",
+ "liquid",
+ "reqwest",
+ "ruptime-core",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "ruptime-public"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.23.1",
+ "chrono",
+ "reqwest",
+ "ruptime-auth",
+ "ruptime-core",
+ "ruptime-engine",
+ "ruptime-plugin",
+ "ruptime-state",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror 2.0.21",
+ "tokio",
+ "tower",
+ "tracing",
+]
+
+[[package]]
+name = "ruptime-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "reqwest",
+ "ruptime-api",
+ "ruptime-auth",
+ "ruptime-core",
+ "ruptime-engine",
+ "ruptime-monitors-net",
+ "ruptime-monitors-svc",
+ "ruptime-notify-a",
+ "ruptime-notify-b",
+ "ruptime-plugin",
+ "ruptime-public",
+ "ruptime-state",
+ "rustls",
+ "tokio",
+ "tower-http 0.7.1",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "ruptime-state"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "reqwest",
+ "ruptime-core",
+ "ruptime-plugin",
+ "serde_json",
+ "sqlx",
+ "tokio",
+]
+
+[[package]]
+name = "ruptime-web"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "console_error_panic_hook",
+ "futures",
+ "gloo-net 0.8.0",
+ "gloo-timers",
+ "js-sys",
+ "leptos",
+ "leptos_router",
+ "qrcode",
+ "ruptime-core",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

@@ -1,6 +1,6 @@
-//! Small helpers private to this crate (shared ones live in `kuma_plugin::notify_util`).
-use kuma_plugin::NotifyContext;
-use kuma_plugin::notify_util::heartbeat_json;
+//! Small helpers private to this crate (shared ones live in `ruptime_plugin::notify_util`).
+use ruptime_plugin::NotifyContext;
+use ruptime_plugin::notify_util::heartbeat_json;
 
 #[cfg(test)]
 thread_local! {
@@ -49,8 +49,8 @@ pub fn local_time(ctx: &NotifyContext) -> Option<(String, String)> {
 /// Copy config values into a JSON payload under new names, skipping missing keys
 /// (JavaScript drops `undefined` properties when serializing).
 pub fn copy_keys(
-    out: &mut kuma_plugin::kuma_core::JsonMap,
-    config: &kuma_plugin::kuma_core::JsonMap,
+    out: &mut ruptime_plugin::ruptime_core::JsonMap,
+    config: &ruptime_plugin::ruptime_core::JsonMap,
     pairs: &[(&str, &str)],
 ) {
     for (to, from) in pairs {

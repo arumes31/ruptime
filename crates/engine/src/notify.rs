@@ -1,8 +1,8 @@
 use std::sync::OnceLock;
 
-use kuma_core::Notification;
-use kuma_plugin::NotifyContext;
-use kuma_state::AppState;
+use ruptime_core::Notification;
+use ruptime_plugin::NotifyContext;
+use ruptime_state::AppState;
 
 /// Client for env `notification_proxy` / `NOTIFICATION_PROXY` (upstream `getAxiosConfigWithProxy`).
 /// `None` when unset; an invalid proxy URL is logged once and ignored.
@@ -47,7 +47,7 @@ pub async fn send(
         // VAPID keys live in settings, not in the notification row.
         let mut config = n.config.clone();
         for key in ["webpushPublicVapidKey", "webpushPrivateVapidKey"] {
-            if let Some(v) = kuma_state::get_setting(&state.db, key).await? {
+            if let Some(v) = ruptime_state::get_setting(&state.db, key).await? {
                 config.insert(key.into(), v);
             }
         }

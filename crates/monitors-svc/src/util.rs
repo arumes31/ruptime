@@ -1,7 +1,7 @@
 //! Small helpers shared by the monitor types of this crate.
 use std::time::Instant;
 
-use kuma_plugin::kuma_core::{ConditionVariable, JsonMap, Monitor};
+use ruptime_plugin::ruptime_core::{ConditionVariable, JsonMap, Monitor};
 use serde_json::Value;
 
 /// String config value; numbers and bools are stringified, missing/null is "".

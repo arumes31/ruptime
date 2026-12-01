@@ -4,9 +4,9 @@ use crate::api;
 use crate::components::toast::toast_error;
 use crate::i18n::t;
 use crate::state::{local_get, local_set};
-use kuma_core::StatusPage;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use ruptime_core::StatusPage;
 
 #[component]
 fn RadioPair(

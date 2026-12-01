@@ -1,8 +1,8 @@
 //! Notification provider `notifyapp`. Upstream: server/notification-providers/notifyapp.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap, Status};
-use kuma_plugin::notify_util::{self as nu, cfg_opt, cfg_str, encode_uri_component as enc};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{self as nu, cfg_opt, cfg_str, encode_uri_component as enc};
+use ruptime_plugin::ruptime_core::{Field, JsonMap, Status};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::json;
 
 pub struct Notifyapp;
@@ -37,7 +37,7 @@ async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::R
         .as_ref()
         .map(|m| m.name.clone())
         .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| "Uptime Kuma".into());
+        .unwrap_or_else(|| "ruptime".into());
     if let Some(hb) = &ctx.heartbeat {
         title += if hb.status == Status::Up {
             " is UP"
@@ -84,7 +84,7 @@ mod tests {
         );
         assert_eq!(
             r[0].json(),
-            json!({"text": "Test message", "title": "Uptime Kuma"})
+            json!({"text": "Test message", "title": "ruptime"})
         );
         assert_eq!(
             r[1].json(),

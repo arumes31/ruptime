@@ -1,8 +1,8 @@
 //! Notification provider `SMSPartner`. Upstream: server/notification-providers/smspartner.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{SENT, cfg_str, json_body, send};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, cfg_str, json_body, send};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::json;
 
 use crate::util::api;
@@ -69,7 +69,7 @@ mod tests {
 
     fn conf() -> JsonMap {
         cfg(
-            json!({"smspartnerApikey": "k", "smspartnerPhoneNumber": "+33600000000", "smspartnerSenderName": "UptimeKumaAlerts"}),
+            json!({"smspartnerApikey": "k", "smspartnerPhoneNumber": "+33600000000", "smspartnerSenderName": "ruptimeAlerts"}),
         )
     }
 
@@ -85,7 +85,7 @@ mod tests {
         assert_eq!(r.header("cache-control"), "no-cache");
         assert_eq!(
             r.json(),
-            json!({"apiKey": "k", "sender": "UptimeKumaA", "phoneNumbers": "+33600000000",
+            json!({"apiKey": "k", "sender": "ruptimeAler", "phoneNumbers": "+33600000000",
                 "message": "[My Site] [ Down] connection refused"})
         );
     }

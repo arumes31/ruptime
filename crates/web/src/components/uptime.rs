@@ -1,6 +1,6 @@
 //! Uptime percentage pill (upstream Uptime.vue).
-use kuma_core::Status;
 use leptos::prelude::*;
+use ruptime_core::Status;
 
 use super::status_badge::status_class;
 use crate::i18n::t;

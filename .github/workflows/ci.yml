@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  rust:
+    name: fmt, clippy, tests
+    runs-on: [self-hosted, docker-x64]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          rustup show active-toolchain
+          rustup target add wasm32-unknown-unknown
+      # Each runner has its own Docker engine, so the fixed port cannot clash with other jobs.
+      # Readiness over TCP: during first start the image runs a socket-only temporary server.
+      - name: Postgres for integration tests
+        run: |
+          docker rm -f ruptime-ci-pg >/dev/null 2>&1 || true
+          docker run -d --name ruptime-ci-pg -e POSTGRES_PASSWORD=ruptime -p 55432:5432 postgres:18 -c max_connections=300
+          for i in $(seq 1 60); do docker exec ruptime-ci-pg pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 && break; sleep 1; done
+          for db in agent_api agent_auth agent_domexp agent_engine agent_engine_run agent_monsvc agent_public; do
+            docker exec ruptime-ci-pg psql -U postgres -qc "CREATE DATABASE $db"
+          done
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Clippy (UI, wasm)
+        run: cargo clippy -p ruptime-web --target wasm32-unknown-unknown --locked -- -D warnings
+      - name: Tests
+        run: cargo test --workspace --locked --no-fail-fast
+      - name: Stop Postgres
+        if: always()
+        run: docker rm -f ruptime-ci-pg >/dev/null 2>&1 || true

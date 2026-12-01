@@ -1,9 +1,11 @@
 //! Add / edit / clone a monitor (upstream pages/EditMonitor.vue). OWNER: web-core agent.
-use kuma_core::{DockerHost, JsonMap, Monitor, MonitorTag, MonitorTypeInfo, Proxy, RemoteBrowser};
 use leptos::prelude::*;
 use leptos_router::NavigateOptions;
 use leptos_router::components::A;
 use leptos_router::hooks::{use_location, use_navigate, use_params_map};
+use ruptime_core::{
+    DockerHost, JsonMap, Monitor, MonitorTag, MonitorTypeInfo, Proxy, RemoteBrowser,
+};
 use serde_json::Value;
 
 use super::dashboard::DashboardShell;
@@ -851,11 +853,12 @@ mod tests {
 
         // A config value equal to the old type's default is replaced by the new type's default.
         let mut a = info("mysql");
-        a.fields =
-            vec![kuma_core::Field::text("databaseConnectionString", "c").default_value("mysql://")];
+        a.fields = vec![
+            ruptime_core::Field::text("databaseConnectionString", "c").default_value("mysql://"),
+        ];
         let mut b = info("postgres");
         b.fields = vec![
-            kuma_core::Field::text("databaseConnectionString", "c").default_value("postgres://"),
+            ruptime_core::Field::text("databaseConnectionString", "c").default_value("postgres://"),
         ];
         let mut m = Monitor {
             kind: "postgres".into(),

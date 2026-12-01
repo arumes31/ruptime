@@ -1,8 +1,8 @@
 //! Notification provider `openwa`. Upstream: server/notification-providers/openwa.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{SENT, cfg_bool, cfg_str, render_template, send};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, cfg_bool, cfg_str, render_template, send};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::json;
 
 pub struct Openwa;
@@ -113,7 +113,7 @@ mod tests {
         assert_eq!(r[0].header("x-api-key"), "k");
         assert_eq!(
             r[0].json(),
-            json!({"chatId": "1@c.us", "text": "Uptime Kuma Testing"})
+            json!({"chatId": "1@c.us", "text": "ruptime Testing"})
         );
         assert_eq!(r[1].json()["chatId"], "2@g.us");
     }

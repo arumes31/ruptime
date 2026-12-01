@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use axum::extract::{Path, Query, State};
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
-use kuma_core::Status;
-use kuma_state::AppState;
+use ruptime_core::Status;
+use ruptime_state::AppState;
 use sqlx::PgPool;
 
 use crate::badge::{Badge, filter_and_join, make_badge, percentage_to_color, to_precision4};
@@ -103,7 +103,7 @@ fn duration_param(path: &HashMap<String, String>) -> String {
     }
 }
 
-/// upstream `UptimeCalculator.getDataByDuration` units, converted to the hours kuma-engine takes.
+/// upstream `UptimeCalculator.getDataByDuration` units, converted to the hours ruptime-engine takes.
 fn duration_hours(duration: &str) -> Result<i64, Fail> {
     let split = duration.len().saturating_sub(1);
     let (num, unit) = (
@@ -117,7 +117,7 @@ fn duration_hours(duration: &str) -> Result<i64, Fail> {
         .parse()
         .map_err(|_| Fail(format!("Invalid duration: {duration}")))?;
     let hours = match unit {
-        // shortcut: kuma-engine works in whole hours, so minute windows round up to the next hour.
+        // shortcut: ruptime-engine works in whole hours, so minute windows round up to the next hour.
         // (minute windows need a minute-based engine API; see the public agent's report)
         "m" => Some(n / 60 + i64::from(n % 60 != 0)),
         "h" => Some(n),
@@ -201,7 +201,9 @@ pub async fn uptime(
             .map(|s| parse_float(s).unwrap_or(f64::NAN));
         let uptime = match override_value {
             Some(u) => u,
-            None => kuma_engine::uptime::uptime(&state.db, id, duration_hours(&duration)?).await?,
+            None => {
+                ruptime_engine::uptime::uptime(&state.db, id, duration_hours(&duration)?).await?
+            }
         };
         let default_label = format!(
             "Uptime ({}{})",
@@ -240,7 +242,8 @@ pub async fn ping(
     let duration = duration_param(&path);
     let mut v = Values::na(style);
     if is_monitor_public(&state.db, id).await? {
-        let avg = kuma_engine::uptime::avg_ping(&state.db, id, duration_hours(&duration)?).await?;
+        let avg =
+            ruptime_engine::uptime::avg_ping(&state.db, id, duration_hours(&duration)?).await?;
         let value = p("value")
             .filter(|s| !s.is_empty())
             .map(parse_float)
@@ -280,7 +283,7 @@ pub async fn avg_response(
     let public = is_monitor_public(&state.db, id).await?;
     let hours = if public { hours.map_err(Fail)? } else { 24 };
     let avg = if public {
-        kuma_engine::uptime::avg_ping(&state.db, id, hours)
+        ruptime_engine::uptime::avg_ping(&state.db, id, hours)
             .await?
             .filter(|a| *a != 0.0)
     } else {

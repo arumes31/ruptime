@@ -1,8 +1,8 @@
 //! Notification provider `fluxer`. Upstream: server/notification-providers/fluxer.js
 //! Same webhook format as Discord without threads, flags and embed timestamps.
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 
 use crate::discord::{Flavor, format_options, send_webhook};
 
@@ -19,11 +19,11 @@ impl Notifier for Fluxer {
     fn fields(&self) -> Vec<Field> {
         vec![
             Field::password("fluxerWebhookUrl", "Fluxer Webhook URL").required(),
-            Field::text("fluxerUsername", "Bot Display Name").placeholder("Uptime Kuma"),
+            Field::text("fluxerUsername", "Bot Display Name").placeholder("ruptime"),
             Field::text("fluxerPrefixMessage", "Prefix Custom Message").placeholder("Hello @everyone is…"),
             Field::select("fluxerMessageFormat", "Message Format", &format_options()).default_value("normal"),
             Field::textarea("fluxerMessageTemplate", "Message Template").help(
-                "If enabled, the message will be sent using a custom template (LiquidJS). Leave blank to use the default Uptime Kuma format.",
+                "If enabled, the message will be sent using a custom template (LiquidJS). Leave blank to use the default ruptime format.",
             ),
         ]
     }

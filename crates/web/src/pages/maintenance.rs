@@ -7,10 +7,10 @@ use crate::components::layout::Layout;
 use crate::components::toast::{toast_error, toast_result};
 use crate::i18n::t;
 use crate::state::app;
-use kuma_core::Maintenance as Item;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
+use ruptime_core::Maintenance as Item;
 
 #[component]
 pub fn Maintenance() -> impl IntoView {

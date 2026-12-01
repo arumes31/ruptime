@@ -1,8 +1,8 @@
 //! ruptime server binary. OWNER: orchestrator.
 use std::sync::Arc;
 
-use kuma_plugin::{MonitorRegistry, NotifierRegistry};
-use kuma_state::{AppState, Config};
+use ruptime_plugin::{MonitorRegistry, NotifierRegistry};
+use ruptime_state::{AppState, Config};
 use tokio::sync::{broadcast, mpsc};
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -16,15 +16,17 @@ async fn main() -> anyhow::Result<()> {
     // Both ring and aws-lc-rs are linked; pick one process-wide so rustls never has to guess.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let config = Config::from_env()?;
-    let db = kuma_state::connect(&config.database_url).await?;
+    let db = ruptime_state::connect(&config.database_url).await?;
 
     let monitors = MonitorRegistry::from_types(
-        kuma_monitors_net::all()
+        ruptime_monitors_net::all()
             .into_iter()
-            .chain(kuma_monitors_svc::all()),
+            .chain(ruptime_monitors_svc::all()),
     );
     let notifiers = NotifierRegistry::from_providers(
-        kuma_notify_a::all().into_iter().chain(kuma_notify_b::all()),
+        ruptime_notify_a::all()
+            .into_iter()
+            .chain(ruptime_notify_b::all()),
     );
     let (events, _) = broadcast::channel(1024);
     let (engine_tx, engine_rx) = mpsc::unbounded_channel();
@@ -41,13 +43,13 @@ async fn main() -> anyhow::Result<()> {
         engine: engine_tx,
         http,
     };
-    tokio::spawn(kuma_engine::run(state.clone(), engine_rx));
+    tokio::spawn(ruptime_engine::run(state.clone(), engine_rx));
 
     let index = format!("{}/index.html", config.web_dir);
     let app = axum::Router::new()
-        .merge(kuma_auth::router())
-        .merge(kuma_api::router())
-        .merge(kuma_public::router())
+        .merge(ruptime_auth::router())
+        .merge(ruptime_api::router())
+        .merge(ruptime_public::router())
         .with_state(state)
         // SPA: unknown paths serve index.html so the client router handles them.
         .fallback_service(ServeDir::new(&config.web_dir).fallback(ServeFile::new(index)))

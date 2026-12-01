@@ -7,10 +7,10 @@
 
 use std::fmt::Write as _;
 
-use kuma_core::{Heartbeat, JsonMap, Monitor, Status};
 use liquid::ObjectView;
 use liquid::model::{DisplayCow, KString, KStringCow, State, Value as LValue, ValueView};
 use reqwest::{RequestBuilder, Response};
+use ruptime_core::{Heartbeat, JsonMap, Monitor, Status};
 use serde_json::{Value, json};
 
 use crate::NotifyContext;
@@ -19,6 +19,14 @@ use crate::NotifyContext;
 pub const SENT: &str = "Sent Successfully.";
 
 /// Upstream `extractAddress`: the human-readable target of a monitor.
+/// The server's icon for providers that show an avatar: `<Primary Base URL>/icon.png`, when that setting is set.
+pub fn icon_url(ctx: &NotifyContext) -> Option<String> {
+    ctx.base_url
+        .as_deref()
+        .filter(|b| !b.is_empty())
+        .map(|b| format!("{}/icon.png", b.trim_end_matches('/')))
+}
+
 pub fn extract_address(monitor: Option<&Monitor>) -> String {
     monitor
         .map(|m| extract_address_json(&monitor_json(m)))

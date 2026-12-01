@@ -1,8 +1,10 @@
 //! Notification provider `PagerTree`. Upstream: server/notification-providers/pagertree.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap, Status};
-use kuma_plugin::notify_util::{cfg_str, ctx_heartbeat_json, ctx_monitor_json, post_json, status};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{
+    cfg_str, ctx_heartbeat_json, ctx_monitor_json, post_json, status,
+};
+use ruptime_plugin::ruptime_core::{Field, JsonMap, Status};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 use crate::util::copy_keys;
@@ -54,7 +56,7 @@ impl Notifier for Pagertree {
                     .unwrap_or_default();
                 (
                     "create",
-                    json!(format!("Uptime Kuma Monitor \"{name}\" is DOWN")),
+                    json!(format!("ruptime Monitor \"{name}\" is DOWN")),
                 )
             }
             // upstream returns undefined otherwise
@@ -62,7 +64,7 @@ impl Notifier for Pagertree {
         };
         let id = match ctx.heartbeat.as_ref().map(|h| h.monitor_id) {
             Some(id) if id != 0 => json!(id),
-            _ => json!("uptime-kuma"),
+            _ => json!("ruptime"),
         };
         let mut data = JsonMap::new();
         data.insert("event_type".into(), json!(event));
@@ -108,7 +110,7 @@ mod tests {
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/int"));
         assert_eq!(
             r.json(),
-            json!({"event_type": "create", "id": "uptime-kuma", "title": "Uptime Kuma Testing", "urgency": "high",
+            json!({"event_type": "create", "id": "ruptime", "title": "ruptime Testing", "urgency": "high",
                 "heartbeat": null, "monitor": null})
         );
     }
@@ -121,7 +123,7 @@ mod tests {
         Pagertree.send(&c, &ctx_up()).await.ok();
         let r = m.reqs();
         let (d, u) = (r[0].json(), r[1].json());
-        assert_eq!(d["title"], "Uptime Kuma Monitor \"My Site\" is DOWN");
+        assert_eq!(d["title"], "ruptime Monitor \"My Site\" is DOWN");
         assert_eq!(d["id"], 7);
         assert_eq!(d["monitor"]["name"], "My Site");
         assert_eq!(

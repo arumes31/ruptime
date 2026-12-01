@@ -5,9 +5,9 @@
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, Monitor};
-use kuma_plugin::{CheckContext, CheckResult, MonitorType, TlsInfo};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::ruptime_core::{Field, Monitor};
+use ruptime_plugin::{CheckContext, CheckResult, MonitorType, TlsInfo};
 use serde_json::{Map, Value, json};
 
 use crate::common::{self, cfg_bool, cfg_num, cfg_str};
@@ -138,7 +138,7 @@ pub fn http_options(m: &Monitor, auth_header: Option<String>) -> anyhow::Result<
     }
     if cfg_bool(cfg, "cacheBust") {
         url.query_pairs_mut().append_pair(
-            "uptime_kuma_cachebuster",
+            "ruptime_cachebuster",
             &format!("{:x}", rand::random::<u64>()),
         );
     }

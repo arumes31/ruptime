@@ -1,8 +1,8 @@
 //! Notification provider `PagerDuty`. Upstream: server/notification-providers/pagerduty.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap, Status};
-use kuma_plugin::notify_util::{cfg_opt, cfg_str, post_json, status};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{cfg_opt, cfg_str, post_json, status};
+use ruptime_plugin::ruptime_core::{Field, JsonMap, Status};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::json;
 
 pub struct Pagerduty;
@@ -52,26 +52,26 @@ impl Notifier for Pagerduty {
             }
         });
         let (title, body, action) = match status(ctx) {
-            None => ("Uptime Kuma Alert", ctx.msg.clone(), "trigger"),
+            None => ("ruptime Alert", ctx.msg.clone(), "trigger"),
             Some(Status::Up) => (
-                "Uptime Kuma Monitor ✅ Up",
+                "ruptime Monitor ✅ Up",
                 hb_msg.unwrap_or_default(),
                 "resolve",
             ),
             Some(Status::Down) => (
-                "Uptime Kuma Monitor 🔴 Down",
+                "ruptime Monitor 🔴 Down",
                 hb_msg.unwrap_or_default(),
                 "trigger",
             ),
             // upstream returns undefined for other statuses
             Some(_) => return Ok(String::new()),
         };
-        // test sends use a fake monitor {type: "ping", url: "Uptime Kuma Test Button"}
+        // test sends use a fake monitor {type: "ping", url: "ruptime Test Button"}
         let (source, name, dedup) = match &ctx.monitor {
             None => (
-                "Uptime Kuma Test Button".to_string(),
+                "ruptime Test Button".to_string(),
                 None,
-                "Uptime Kuma/test".to_string(),
+                "ruptime/test".to_string(),
             ),
             Some(m) => {
                 let host = m.hostname.clone();
@@ -85,9 +85,9 @@ impl Notifier for Pagerduty {
                     host.unwrap_or_else(|| m.url.clone().unwrap_or_default())
                 };
                 let dedup = if m.id != 0 {
-                    format!("Uptime Kuma/{}", m.id)
+                    format!("ruptime/{}", m.id)
                 } else {
-                    "Uptime Kuma/test".into()
+                    "ruptime/test".into()
                 };
                 (
                     source,
@@ -158,8 +158,8 @@ mod tests {
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/v2/enqueue"));
         assert_eq!(
             r.json(),
-            json!({"payload": {"summary": "[Uptime Kuma Alert] Uptime Kuma Testing", "severity": "warning",
-                "source": "Uptime Kuma Test Button"}, "routing_key": "rk", "dedup_key": "Uptime Kuma/test",
+            json!({"payload": {"summary": "[ruptime Alert] ruptime Testing", "severity": "warning",
+                "source": "ruptime Test Button"}, "routing_key": "rk", "dedup_key": "ruptime/test",
                 "event_action": "trigger"})
         );
     }
@@ -173,10 +173,10 @@ mod tests {
         let r = m.reqs();
         assert_eq!(
             r[0].json()["payload"]["summary"],
-            "[Uptime Kuma Monitor 🔴 Down] [My Site] connection refused"
+            "[ruptime Monitor 🔴 Down] [My Site] connection refused"
         );
         assert_eq!(r[0].json()["payload"]["source"], "https://example.com");
-        assert_eq!(r[0].json()["dedup_key"], "Uptime Kuma/7");
+        assert_eq!(r[0].json()["dedup_key"], "ruptime/7");
         assert_eq!(r[1].json()["event_action"], "resolve");
     }
 

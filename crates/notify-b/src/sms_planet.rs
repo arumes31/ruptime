@@ -1,9 +1,9 @@
 //! Notification provider `SMSPlanet`. Upstream: server/notification-providers/sms-planet.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{SENT, cfg_str, json_body, send};
-use kuma_plugin::{Notifier, NotifyContext};
 use reqwest::multipart::Form;
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, cfg_str, json_body, send};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::Value;
 
 use crate::util::api;
@@ -76,7 +76,7 @@ mod tests {
     async fn sends_multipart() {
         let m = mock(200, r#"{"messageId":123}"#).await;
         let c = cfg(
-            json!({"smsplanetApiToken": "tok", "smsplanetPhoneNumbers": "+48123", "smsplanetSenderName": "Kuma"}),
+            json!({"smsplanetApiToken": "tok", "smsplanetPhoneNumbers": "+48123", "smsplanetSenderName": "ruptime"}),
         );
         assert_eq!(
             SmsPlanet.send(&c, &ctx_down()).await.ok().as_deref(),
@@ -87,7 +87,7 @@ mod tests {
         assert_eq!(r.header("authorization"), "Bearer tok");
         assert!(r.header("content-type").starts_with("multipart/form-data"));
         let t = r.text();
-        assert!(t.contains("name=\"from\"\r\n\r\nKuma"));
+        assert!(t.contains("name=\"from\"\r\n\r\nruptime"));
         assert!(t.contains("name=\"to\"\r\n\r\n+48123"));
         assert!(t.contains("name=\"msg\"\r\n\r\n[My Site] [❌ Down] connection refused"));
     }

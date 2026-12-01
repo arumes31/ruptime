@@ -4,13 +4,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, Monitor};
-use kuma_plugin::{CheckContext, CheckResult, MonitorType};
 use rskafka::client::error::ProtocolError;
 use rskafka::client::partition::{Compression, UnknownTopicHandling};
 use rskafka::client::{ClientBuilder, Credentials, SaslConfig};
 use rskafka::record::Record;
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::ruptime_core::{Field, Monitor};
+use ruptime_plugin::{CheckContext, CheckResult, MonitorType};
 use serde_json::{Value, json};
 
 use crate::util::{cfg_bool, cfg_json, cfg_str, elapsed_ms, interval_deadline};
@@ -67,7 +67,7 @@ async fn produce(m: &Monitor) -> anyhow::Result<String> {
         cfg_json(m, "kafkaProducerSaslOptions").unwrap_or_else(|_| json!({"mechanism": "None"}));
     let connect_timeout = Duration::from_secs_f64(m.timeout.max(1.0));
     let mut builder = ClientBuilder::new(brokers(m)?)
-        .client_id(format!("Uptime-Kuma/{}", env!("CARGO_PKG_VERSION")))
+        .client_id(format!("ruptime/{}", env!("CARGO_PKG_VERSION")))
         // kafkajs `retry: { retries: 0 }`: give up quickly instead of retrying forever.
         .backoff_config(rskafka::BackoffConfig {
             deadline: Some(connect_timeout),
@@ -189,7 +189,7 @@ mod tests {
 
     #[tokio::test]
     async fn unreachable_broker_rejects() {
-        let mut config = kuma_plugin::kuma_core::JsonMap::new();
+        let mut config = ruptime_plugin::ruptime_core::JsonMap::new();
         config.insert("kafkaProducerBrokers".into(), json!("[\"127.0.0.1:1\"]"));
         config.insert("kafkaProducerTopic".into(), json!("test"));
         config.insert("kafkaProducerMessage".into(), json!("hi"));

@@ -4,16 +4,16 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use kuma_plugin::{MonitorRegistry, NotifierRegistry};
-use kuma_state::{AppState, Config, sqlx};
+use ruptime_plugin::{MonitorRegistry, NotifierRegistry};
+use ruptime_state::{AppState, Config, sqlx};
 use serde_json::Value;
 use tower::ServiceExt;
 
-const DEFAULT_DB: &str = "postgres://postgres:kuma@localhost:55432/agent_public";
+const DEFAULT_DB: &str = "postgres://postgres:ruptime@localhost:55432/agent_public";
 
 async fn state() -> AppState {
     let url = std::env::var("DATABASE_URL").unwrap_or_else(|_| DEFAULT_DB.into());
-    let db = kuma_state::connect(&url)
+    let db = ruptime_state::connect(&url)
         .await
         .unwrap_or_else(|e| panic!("connect + migrate: {e:?}"));
     let (events, _) = tokio::sync::broadcast::channel(16);
@@ -62,7 +62,7 @@ impl Res {
 }
 
 async fn send(state: &AppState, method: &str, uri: &str, auth: Option<&str>) -> Res {
-    let app = kuma_public::router().with_state(state.clone());
+    let app = ruptime_public::router().with_state(state.clone());
     let mut req = Request::builder()
         .method(method)
         .uri(uri)
@@ -363,7 +363,7 @@ async fn metrics_gate_auth_and_format() {
     let set = |k: &'static str, v: bool| {
         let db = s.db.clone();
         async move {
-            kuma_state::set_setting(&db, k, &Value::Bool(v))
+            ruptime_state::set_setting(&db, k, &Value::Bool(v))
                 .await
                 .unwrap_or_else(|e| panic!("setting: {e:?}"))
         }

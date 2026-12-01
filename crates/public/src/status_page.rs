@@ -8,11 +8,11 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
-use kuma_core::{
+use ruptime_core::{
     Heartbeat, Incident, Maintenance, MonitorTag, PublicStatusPage, Status, StatusPage,
     StatusPageGroup, StatusPageHeartbeats, StatusPageMonitor,
 };
-use kuma_state::AppState;
+use ruptime_state::AppState;
 use serde_json::{Value, json};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
@@ -93,7 +93,7 @@ pub async fn entry_page(
             json!({ "type": "statusPageMatchedDomain", "statusPageSlug": slug }),
         ));
     }
-    let entry_page = kuma_state::get_setting(&state.db, "entryPage")
+    let entry_page = ruptime_state::get_setting(&state.db, "entryPage")
         .await?
         .unwrap_or_else(|| json!("dashboard"));
     Ok(Json(
@@ -265,7 +265,7 @@ async fn active_maintenance(db: &PgPool, page_id: i64) -> anyhow::Result<Vec<Mai
             timezone: r.try_get("timezone")?,
             ..Default::default()
         };
-        m.status = kuma_engine::maintenance::status(&m, now);
+        m.status = ruptime_engine::maintenance::status(&m, now);
         if m.status == "under-maintenance" {
             out.push(m);
         }
@@ -328,7 +328,7 @@ pub async fn heartbeats(
         out.heartbeat_list.insert(id.to_string(), list);
         out.uptime_list.insert(
             format!("{id}_24"),
-            kuma_engine::uptime::uptime(&state.db, id, 24).await?,
+            ruptime_engine::uptime::uptime(&state.db, id, 24).await?,
         );
     }
     Ok(Json(out))
@@ -535,7 +535,7 @@ pub async fn rss(
         }
     }
     let title = if data.config.title.is_empty() {
-        "Uptime Kuma RSS Feed".to_string()
+        "ruptime RSS Feed".to_string()
     } else {
         format!("{} RSS Feed", data.config.title)
     };

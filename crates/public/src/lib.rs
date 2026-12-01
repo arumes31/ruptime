@@ -12,8 +12,8 @@ use axum::extract::Query;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
-use kuma_core::{Heartbeat, Status};
-use kuma_state::AppState;
+use ruptime_core::{Heartbeat, Status};
+use ruptime_state::AppState;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 
@@ -90,7 +90,7 @@ impl<E: Into<anyhow::Error>> From<E> for Fail {
 }
 
 async fn setting_is_true(db: &PgPool, key: &str) -> sqlx::Result<bool> {
-    Ok(kuma_state::get_setting(db, key).await? == Some(serde_json::Value::Bool(true)))
+    Ok(ruptime_state::get_setting(db, key).await? == Some(serde_json::Value::Bool(true)))
 }
 
 fn heartbeat_from_row(r: &PgRow) -> sqlx::Result<Heartbeat> {
@@ -122,7 +122,7 @@ async fn latest_heartbeat(db: &PgPool, monitor_id: i64) -> sqlx::Result<Option<H
     .transpose()
 }
 
-/// Latest TLS info written by kuma-engine (table `monitor_tls_info`, upstream `monitor_tls_info`).
+/// Latest TLS info written by ruptime-engine (table `monitor_tls_info`, upstream `monitor_tls_info`).
 struct TlsInfo {
     valid: bool,
     valid_to: Option<chrono::DateTime<chrono::Utc>>,
@@ -203,7 +203,7 @@ fn parse_int(s: &str) -> Option<i64> {
 async fn robots(
     axum::extract::State(state): axum::extract::State<AppState>,
 ) -> impl axum::response::IntoResponse {
-    let allow = kuma_state::get_setting(&state.db, "searchEngineIndex")
+    let allow = ruptime_state::get_setting(&state.db, "searchEngineIndex")
         .await
         .ok()
         .flatten()

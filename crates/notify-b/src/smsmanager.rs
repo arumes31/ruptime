@@ -1,10 +1,10 @@
 //! Notification provider `SMSManager`. Upstream: server/notification-providers/smsmanager.js
 use std::fmt::Write as _;
 
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{SENT, cfg_str, send};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, cfg_str, send};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 
 use crate::util::api;
 
@@ -81,7 +81,7 @@ mod tests {
         let c = cfg(
             json!({"smsmanagerApiKey": "key", "numbers": "420777123456", "messageType": "economy"}),
         );
-        let ctx = kuma_plugin::NotifyContext {
+        let ctx = ruptime_plugin::NotifyContext {
             msg: "Test".into(),
             ..ctx_test()
         };
@@ -97,7 +97,7 @@ mod tests {
         let c = cfg(
             json!({"smsmanagerApiKey": "key", "numbers": "+420777123456", "messageType": "high"}),
         );
-        let ctx = kuma_plugin::NotifyContext {
+        let ctx = ruptime_plugin::NotifyContext {
             msg: "[R&D API] [🔴 Down] Error #5: 100% packet loss".into(),
             ..ctx_test()
         };

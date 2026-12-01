@@ -1,9 +1,9 @@
 //! Monitor type `rabbitmq`. Upstream: server/monitor-types/rabbitmq.js.
 use std::time::Duration;
 
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::Field;
-use kuma_plugin::{CheckContext, CheckResult, MonitorType};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::ruptime_core::Field;
+use ruptime_plugin::{CheckContext, CheckResult, MonitorType};
 use serde_json::Value;
 
 use crate::util::{cfg_json, cfg_str};
@@ -121,7 +121,7 @@ impl MonitorType for Rabbitmq {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kuma_plugin::kuma_core::Monitor;
+    use ruptime_plugin::ruptime_core::Monitor;
     use serde_json::json;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -160,7 +160,7 @@ mod tests {
     }
 
     fn ctx(nodes: Value) -> CheckContext {
-        let mut config = kuma_plugin::kuma_core::JsonMap::new();
+        let mut config = ruptime_plugin::ruptime_core::JsonMap::new();
         config.insert("rabbitmqNodes".into(), Value::String(nodes.to_string()));
         CheckContext {
             monitor: Monitor {

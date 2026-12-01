@@ -3,8 +3,8 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
-use kuma_core::ApiKey;
-use kuma_state::AppState;
+use ruptime_core::ApiKey;
+use ruptime_state::AppState;
 use serde_json::Value;
 use sqlx::PgPool;
 
@@ -81,7 +81,7 @@ pub(crate) async fn create(
     .fetch_one(&state.db)
     .await?;
     // Upstream turns on API key auth once a key exists.
-    kuma_state::set_setting(&state.db, "apiKeysEnabled", &Value::Bool(true)).await?;
+    ruptime_state::set_setting(&state.db, "apiKeysEnabled", &Value::Bool(true)).await?;
     let key = format!("uk{}_{secret}", row.0);
     Ok(Json(to_dto(row, Some(key))))
 }

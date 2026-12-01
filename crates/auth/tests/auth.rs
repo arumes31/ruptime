@@ -4,8 +4,8 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
-use kuma_plugin::{MonitorRegistry, NotifierRegistry};
-use kuma_state::{AppState, Config};
+use ruptime_plugin::{MonitorRegistry, NotifierRegistry};
+use ruptime_state::{AppState, Config};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, broadcast, mpsc};
 use tower::ServiceExt;
@@ -14,8 +14,8 @@ static SERIAL: Mutex<()> = Mutex::const_new(());
 
 async fn app() -> (Router, AppState) {
     let url = std::env::var("AUTH_TEST_DATABASE_URL")
-        .unwrap_or_else(|_| "postgres://postgres:kuma@localhost:55432/agent_auth".into());
-    let db = kuma_state::connect(&url).await.expect("connect test db");
+        .unwrap_or_else(|_| "postgres://postgres:ruptime@localhost:55432/agent_auth".into());
+    let db = ruptime_state::connect(&url).await.expect("connect test db");
     sqlx::query("TRUNCATE users, settings, sessions, api_keys CASCADE")
         .execute(&db)
         .await
@@ -36,7 +36,7 @@ async fn app() -> (Router, AppState) {
         engine: mpsc::unbounded_channel().0,
         http: reqwest::Client::new(),
     };
-    (kuma_auth::router().with_state(state.clone()), state)
+    (ruptime_auth::router().with_state(state.clone()), state)
 }
 
 /// Sends a request; returns status, Set-Cookie header (if any) and JSON body (Null when empty).
@@ -77,7 +77,7 @@ async fn call(
     (status, set_cookie, json)
 }
 
-/// "kuma_session=abc; HttpOnly; ..." -> "kuma_session=abc"
+/// "ruptime_session=abc; HttpOnly; ..." -> "ruptime_session=abc"
 fn cookie_pair(set_cookie: &str) -> String {
     set_cookie.split(';').next().unwrap_or_default().to_string()
 }
@@ -261,7 +261,7 @@ async fn twofa_flow() {
         setup["uri"]
             .as_str()
             .expect("uri")
-            .starts_with("otpauth://totp/Uptime%20Kuma:admin?"),
+            .starts_with("otpauth://totp/ruptime:admin?"),
         "{setup}"
     );
 
@@ -390,16 +390,19 @@ async fn api_keys() {
         .await
         .expect("user");
     assert_eq!(
-        kuma_auth::verify_api_key(&state.db, &key).await,
+        ruptime_auth::verify_api_key(&state.db, &key).await,
         Some(user_id)
     );
     assert_eq!(
-        kuma_auth::verify_api_key(&state.db, &format!("{key}x")).await,
+        ruptime_auth::verify_api_key(&state.db, &format!("{key}x")).await,
         None
     );
-    assert_eq!(kuma_auth::verify_api_key(&state.db, "garbage").await, None);
     assert_eq!(
-        kuma_state::get_setting(&state.db, "apiKeysEnabled")
+        ruptime_auth::verify_api_key(&state.db, "garbage").await,
+        None
+    );
+    assert_eq!(
+        ruptime_state::get_setting(&state.db, "apiKeysEnabled")
             .await
             .expect("setting"),
         Some(json!(true))
@@ -418,7 +421,7 @@ async fn api_keys() {
     )
     .await;
     assert_eq!(s, StatusCode::NO_CONTENT);
-    assert_eq!(kuma_auth::verify_api_key(&state.db, &key).await, None);
+    assert_eq!(ruptime_auth::verify_api_key(&state.db, &key).await, None);
     call(
         &app,
         "POST",
@@ -428,7 +431,7 @@ async fn api_keys() {
     )
     .await;
     assert_eq!(
-        kuma_auth::verify_api_key(&state.db, &key).await,
+        ruptime_auth::verify_api_key(&state.db, &key).await,
         Some(user_id)
     );
 
@@ -437,7 +440,7 @@ async fn api_keys() {
         .await
         .expect("expire");
     assert_eq!(
-        kuma_auth::verify_api_key(&state.db, &key).await,
+        ruptime_auth::verify_api_key(&state.db, &key).await,
         None,
         "expired key"
     );
@@ -479,12 +482,12 @@ async fn settings_and_disable_auth() {
         "PUT",
         "/api/settings",
         Some(&cookie),
-        Some(json!({"settings": {"primaryBaseURL": "https://kuma.example"}})),
+        Some(json!({"settings": {"primaryBaseURL": "https://ruptime.example"}})),
     )
     .await;
     assert_eq!(s, StatusCode::NO_CONTENT);
     let (_, _, st) = call(&app, "GET", "/api/settings", Some(&cookie), None).await;
-    assert_eq!(st["primaryBaseURL"], "https://kuma.example");
+    assert_eq!(st["primaryBaseURL"], "https://ruptime.example");
 
     let (s, _, body) = call(
         &app,
@@ -583,7 +586,7 @@ async fn login_rate_limit_not_bypassed_by_xff() {
             >= 1
     );
     // Behind a proxy: the client-controlled left part rotates, the proxy-appended hop does not.
-    kuma_state::set_setting(&state.db, "trustProxy", &json!(true))
+    ruptime_state::set_setting(&state.db, "trustProxy", &json!(true))
         .await
         .expect("set");
     assert!(

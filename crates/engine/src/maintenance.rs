@@ -6,7 +6,7 @@ use std::str::FromStr;
 use chrono::{DateTime, Duration, NaiveTime, Utc};
 use chrono_tz::Tz;
 use croner::Cron;
-use kuma_core::Maintenance;
+use ruptime_core::Maintenance;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 
@@ -23,7 +23,7 @@ pub(crate) async fn server_timezone(db: &PgPool) -> anyhow::Result<Tz> {
     if let Some(tz) = std::env::var("TZ").ok().and_then(|tz| tz.parse().ok()) {
         return Ok(tz);
     }
-    let setting = kuma_state::get_setting(db, "serverTimezone").await?;
+    let setting = ruptime_state::get_setting(db, "serverTimezone").await?;
     Ok(setting
         .as_ref()
         .and_then(Value::as_str)

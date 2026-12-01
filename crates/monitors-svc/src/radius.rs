@@ -2,10 +2,10 @@
 //! server/radius-client.js. Hand-written RFC 2865 Access-Request with PAP User-Password.
 use std::time::{Duration, Instant};
 
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::Field;
-use kuma_plugin::{CheckContext, CheckResult, MonitorType};
 use md5::{Digest, Md5};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::ruptime_core::Field;
+use ruptime_plugin::{CheckContext, CheckResult, MonitorType};
 use tokio::net::UdpSocket;
 
 use crate::util::{cfg_str, elapsed_ms};

@@ -1,9 +1,9 @@
 //! Notification provider `clicksendsms`. Upstream: server/notification-providers/clicksendsms.js
 use base64::Engine as _;
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
-use kuma_plugin::notify_util::{self as nu, cfg_str};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{self as nu, cfg_str};
+use ruptime_plugin::ruptime_core::{Field, JsonMap};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 pub struct Clicksendsms;
@@ -19,7 +19,7 @@ async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::R
     let data = json!({"messages": [{
         "body": ctx.msg.chars().filter(char::is_ascii).collect::<String>(),
         "to": config.get("clicksendsmsToNumber"),
-        "source": "uptime-kuma",
+        "source": "ruptime",
         "from": config.get("clicksendsmsSenderName"),
     }]});
     let req = ctx
@@ -72,7 +72,7 @@ mod tests {
 
     fn c() -> JsonMap {
         cfg(
-            json!({"clicksendsmsLogin": "u", "clicksendsmsPassword": "p", "clicksendsmsToNumber": "+61", "clicksendsmsSenderName": "Kuma"}),
+            json!({"clicksendsmsLogin": "u", "clicksendsmsPassword": "p", "clicksendsmsToNumber": "+61", "clicksendsmsSenderName": "ruptime"}),
         )
     }
 
@@ -94,7 +94,7 @@ mod tests {
         assert_eq!(r[0].header("accept"), "text/json");
         assert_eq!(
             r[0].json(),
-            json!({"messages": [{"body": "Test message", "to": "+61", "source": "uptime-kuma", "from": "Kuma"}]})
+            json!({"messages": [{"body": "Test message", "to": "+61", "source": "ruptime", "from": "ruptime"}]})
         );
         assert_eq!(
             r[1].json()["messages"][0]["body"],

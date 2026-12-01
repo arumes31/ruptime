@@ -1,9 +1,9 @@
 //! Monitor type `sqlserver`. Upstream: server/monitor-types/mssql.js.
 use std::time::Instant;
 
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{ConditionVariable, Field};
-use kuma_plugin::{CheckContext, CheckResult, MonitorType};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::ruptime_core::{ConditionVariable, Field};
+use ruptime_plugin::{CheckContext, CheckResult, MonitorType};
 use tiberius::{Client, ColumnData, Config, Row};
 use tokio::net::TcpStream;
 use tokio_util::compat::TokioAsyncWriteCompatExt;

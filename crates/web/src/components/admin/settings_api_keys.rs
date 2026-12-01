@@ -8,9 +8,9 @@ use crate::components::modal::Modal;
 use crate::components::toast::{toast_error, toast_result};
 use crate::i18n::t;
 use chrono::{NaiveDateTime, Utc};
-use kuma_core::ApiKey;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use ruptime_core::ApiKey;
 
 fn key_status(k: &ApiKey) -> (&'static str, &'static str) {
     if k.expires.is_some_and(|e| e <= Utc::now()) {

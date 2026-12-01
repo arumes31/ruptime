@@ -1,7 +1,7 @@
 //! Monitor types. OWNER: monitors-svc agent. Add a module per type; keep `all()` listing every type.
 use std::sync::Arc;
 
-use kuma_plugin::MonitorType;
+use ruptime_plugin::MonitorType;
 
 mod util;
 

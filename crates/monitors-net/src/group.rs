@@ -1,8 +1,8 @@
 //! Monitor type `group`. Upstream: `server/monitor-types/group.js`.
 //! Paused children are left out by the engine; a child without a beat arrives as PENDING.
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, Status};
-use kuma_plugin::{CheckContext, CheckResult, MonitorType};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::ruptime_core::{Field, Status};
+use ruptime_plugin::{CheckContext, CheckResult, MonitorType};
 
 pub struct Group;
 

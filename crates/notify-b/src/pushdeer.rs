@@ -1,8 +1,8 @@
 //! Notification provider `PushDeer`. Upstream: server/notification-providers/pushdeer.js
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap, Status};
-use kuma_plugin::notify_util::{SENT, cfg_opt, json_body, post_json, status};
-use kuma_plugin::{Notifier, NotifyContext};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::notify_util::{SENT, cfg_opt, json_body, post_json, status};
+use ruptime_plugin::ruptime_core::{Field, JsonMap, Status};
+use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
 
 use crate::openwa::trim_trailing_slashes;
@@ -39,9 +39,9 @@ impl Notifier for Pushdeer {
             .unwrap_or_default();
         let valid = ctx.monitor.is_some();
         let title = match status(ctx) {
-            Some(Status::Up) if valid => format!("## Uptime Kuma: {name} up"),
-            Some(Status::Down) if valid => format!("## Uptime Kuma: {name} down"),
-            _ => "## Uptime Kuma Message".into(),
+            Some(Status::Up) if valid => format!("## ruptime: {name} up"),
+            Some(Status::Down) if valid => format!("## ruptime: {name} down"),
+            _ => "## ruptime Message".into(),
         };
         let mut data = JsonMap::new();
         if let Some(k) = config.get("pushdeerKey") {
@@ -97,7 +97,7 @@ mod tests {
         assert_eq!((r.method.as_str(), r.path()), ("POST", "/message/push"));
         assert_eq!(
             r.json(),
-            json!({"pushkey": "PDU1", "text": "## Uptime Kuma: My Site down",
+            json!({"pushkey": "PDU1", "text": "## ruptime: My Site down",
                 "desp": "[My Site] [🔴 Down] connection refused", "type": "markdown"})
         );
     }
@@ -107,7 +107,7 @@ mod tests {
         let m = mock(200, OK).await;
         let c = cfg(json!({"pushdeerKey": "PDU1"}));
         Pushdeer.send(&c, &ctx_test()).await.ok();
-        assert_eq!(m.one().json()["text"], "## Uptime Kuma Message");
+        assert_eq!(m.one().json()["text"], "## ruptime Message");
     }
 
     #[tokio::test]

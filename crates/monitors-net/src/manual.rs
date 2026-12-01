@@ -1,8 +1,8 @@
 //! Monitor type `manual`. Upstream: `server/monitor-types/manual.js`.
 //! The status set in the form is returned as is (DOWN without the retry path, as upstream).
-use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, Status};
-use kuma_plugin::{CheckContext, CheckResult, MonitorType};
+use ruptime_plugin::async_trait::async_trait;
+use ruptime_plugin::ruptime_core::{Field, Status};
+use ruptime_plugin::{CheckContext, CheckResult, MonitorType};
 
 use crate::common::cfg_num;
 

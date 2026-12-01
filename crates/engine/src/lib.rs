@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::str::FromStr;
 use std::time::Duration;
 
-use kuma_state::{AppState, EngineCmd};
+use ruptime_state::{AppState, EngineCmd};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::JoinHandle;
 
@@ -74,7 +74,7 @@ async fn start(state: &AppState, tasks: &mut HashMap<i64, JoinHandle<()>>, id: i
     }
 }
 
-async fn monitor_loop(state: AppState, monitor: kuma_core::Monitor) {
+async fn monitor_loop(state: AppState, monitor: ruptime_core::Monitor) {
     let interval = Duration::from_secs(u64::try_from(monitor.interval.max(1)).unwrap_or(1));
     let mut ls = beat::LoopState::default();
     // Push monitors wait one interval before the first check.

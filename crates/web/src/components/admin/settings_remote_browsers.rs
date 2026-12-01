@@ -2,8 +2,8 @@
 //! OWNER: web-admin agent.
 use super::crud::{CrudItem, CrudList, text_input};
 use crate::i18n::t;
-use kuma_core::RemoteBrowser;
 use leptos::prelude::*;
+use ruptime_core::RemoteBrowser;
 
 impl CrudItem for RemoteBrowser {
     fn id(&self) -> i64 {
