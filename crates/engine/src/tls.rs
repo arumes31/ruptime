@@ -1,6 +1,6 @@
 //! TLS info storage and certificate expiry notifications (upstream `updateTlsInfo`,
 //! `checkCertExpiryNotifications`, `sendCertNotificationByTargetDays`).
-use kuma_core::Monitor;
+use kuma_core::{Monitor, Notification};
 use kuma_plugin::{NotifyContext, TlsInfo};
 use kuma_state::AppState;
 use sqlx::{PgPool, Row};
@@ -60,9 +60,10 @@ fn common_name(subject: &str) -> &str {
         .unwrap_or(subject)
 }
 
-/// Upstream `tlsExpiryNotifyDays` setting, default [7, 14, 21].
-async fn notify_days(db: &PgPool) -> anyhow::Result<Vec<i64>> {
-    let value = kuma_state::get_setting(db, "tlsExpiryNotifyDays").await?;
+/// Day thresholds from setting `key` (`tlsExpiryNotifyDays`, `domainExpiryNotifyDays`), reset to
+/// the upstream default [7, 14, 21] when missing or invalid.
+pub(crate) async fn notify_days(db: &PgPool, key: &str) -> anyhow::Result<Vec<i64>> {
+    let value = kuma_state::get_setting(db, key).await?;
     let parsed = value.as_ref().and_then(|v| match v {
         serde_json::Value::String(s) => serde_json::from_str::<Vec<i64>>(s).ok(),
         other => serde_json::from_value::<Vec<i64>>(other.clone()).ok(),
@@ -70,11 +71,64 @@ async fn notify_days(db: &PgPool) -> anyhow::Result<Vec<i64>> {
     match parsed {
         Some(days) => Ok(days),
         None => {
-            kuma_state::set_setting(db, "tlsExpiryNotifyDays", &serde_json::json!([7, 14, 21]))
-                .await?;
+            kuma_state::set_setting(db, key, &serde_json::json!([7, 14, 21])).await?;
             Ok(vec![7, 14, 21])
         }
     }
+}
+
+/// Whether an expiry notification of `kind` was already sent at `target` days or closer.
+pub(crate) async fn sent_within(
+    db: &PgPool,
+    kind: &str,
+    monitor_id: i64,
+    target: i64,
+) -> anyhow::Result<bool> {
+    let sent: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM notification_sent_history WHERE type = $1 AND monitor_id = $2 AND days <= $3 LIMIT 1",
+    )
+    .bind(kind)
+    .bind(monitor_id)
+    .bind(target)
+    .fetch_optional(db)
+    .await?;
+    Ok(sent.is_some())
+}
+
+pub(crate) async fn mark_sent(
+    db: &PgPool,
+    kind: &str,
+    monitor_id: i64,
+    target: i64,
+) -> anyhow::Result<()> {
+    sqlx::query("INSERT INTO notification_sent_history (type, monitor_id, days) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
+        .bind(kind)
+        .bind(monitor_id)
+        .bind(i32::try_from(target)?)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Send `msg` to every notification; true when at least one succeeded.
+pub(crate) async fn send_all(state: &AppState, notifications: &[Notification], msg: &str) -> bool {
+    let mut any_sent = false;
+    for n in notifications {
+        let ctx = NotifyContext {
+            msg: msg.to_string(),
+            monitor: None,
+            heartbeat: None,
+            http: state.http.clone(),
+            base_url: None,
+            timezone: crate::beat::notify_timezone(&state.db).await,
+            last_down_time: None,
+        };
+        match crate::notify::send(state, n, ctx).await {
+            Ok(_) => any_sent = true,
+            Err(e) => tracing::error!("Cannot send expiry notification to {}: {e}", n.name),
+        }
+    }
+    any_sent
 }
 
 /// Upstream `handleTlsInfo`.
@@ -95,18 +149,10 @@ pub(crate) async fn handle(
         return Ok(());
     }
     let cn = common_name(tls.subject.as_deref().unwrap_or_default()).to_string();
-    for target in notify_days(&state.db).await? {
-        if days_remaining > target {
-            continue;
-        }
-        let sent: Option<i64> = sqlx::query_scalar(
-            "SELECT id FROM notification_sent_history WHERE type = 'certificate' AND monitor_id = $1 AND days <= $2 LIMIT 1",
-        )
-        .bind(monitor.id)
-        .bind(target)
-        .fetch_optional(&state.db)
-        .await?;
-        if sent.is_some() {
+    for target in notify_days(&state.db, "tlsExpiryNotifyDays").await? {
+        if days_remaining > target
+            || sent_within(&state.db, "certificate", monitor.id, target).await?
+        {
             continue;
         }
         let msg = format!(
@@ -114,28 +160,8 @@ pub(crate) async fn handle(
             monitor.name,
             monitor.url.as_deref().unwrap_or("undefined")
         );
-        let mut any_sent = false;
-        for n in &notifications {
-            let ctx = NotifyContext {
-                msg: msg.clone(),
-                monitor: None,
-                heartbeat: None,
-                http: state.http.clone(),
-                base_url: None,
-                timezone: crate::beat::notify_timezone(&state.db).await,
-                last_down_time: None,
-            };
-            match crate::notify::send(state, n, ctx).await {
-                Ok(_) => any_sent = true,
-                Err(e) => tracing::error!("Cannot send cert notification to {}: {e}", n.name),
-            }
-        }
-        if any_sent {
-            sqlx::query("INSERT INTO notification_sent_history (type, monitor_id, days) VALUES ('certificate', $1, $2) ON CONFLICT DO NOTHING")
-                .bind(monitor.id)
-                .bind(i32::try_from(target)?)
-                .execute(&state.db)
-                .await?;
+        if send_all(state, &notifications, &msg).await {
+            mark_sent(&state.db, "certificate", monitor.id, target).await?;
         }
     }
     Ok(())

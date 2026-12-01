@@ -31,10 +31,15 @@ pub async fn metrics(
         let ip = extensions
             .get::<ConnectInfo<SocketAddr>>()
             .map(|c| c.0.ip());
-        let ok =
-            !FAILED_AUTH.is_limited(ip, Instant::now()) && authorized(&state.db, &headers).await;
-        if !ok {
-            FAILED_AUTH.record_failure(ip, Instant::now());
+        // Count the attempt before checking so concurrent bad logins cannot overshoot the limit.
+        let window = FAILED_AUTH.try_attempt(ip, Instant::now());
+        let ok = match window {
+            Some(w) => authorized(&state.db, &headers).await.then_some(w),
+            None => None,
+        };
+        if let Some(w) = ok {
+            FAILED_AUTH.succeeded(ip, w);
+        } else {
             return Ok((
                 StatusCode::UNAUTHORIZED,
                 [(header::WWW_AUTHENTICATE, "Basic")],
@@ -59,13 +64,8 @@ const WINDOW: Duration = Duration::from_secs(60);
 static FAILED_AUTH: LazyLock<FailedAuth> = LazyLock::new(|| FailedAuth(Mutex::new(HashMap::new())));
 
 impl FailedAuth {
-    fn is_limited(&self, ip: Option<IpAddr>, now: Instant) -> bool {
-        let map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        map.get(&ip)
-            .is_some_and(|(start, n)| now.duration_since(*start) < WINDOW && *n >= MAX_FAILURES)
-    }
-
-    fn record_failure(&self, ip: Option<IpAddr>, now: Instant) {
+    /// Records an attempt and returns its window start; `None` when the IP is at the limit (nothing recorded).
+    fn try_attempt(&self, ip: Option<IpAddr>, now: Instant) -> Option<Instant> {
         let mut map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if map.len() > 10_000 {
             map.retain(|_, (start, _)| now.duration_since(*start) < WINDOW);
@@ -74,7 +74,19 @@ impl FailedAuth {
         if now.duration_since(entry.0) >= WINDOW {
             *entry = (now, 0);
         }
+        if entry.1 >= MAX_FAILURES {
+            return None;
+        }
         entry.1 += 1;
+        Some(entry.0)
+    }
+
+    /// A successful login does not count against the limit; only the window that counted it is refunded.
+    fn succeeded(&self, ip: Option<IpAddr>, window: Instant) {
+        let mut map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = map.get_mut(&ip).filter(|e| e.0 == window) {
+            entry.1 = entry.1.saturating_sub(1);
+        }
     }
 }
 
@@ -323,12 +335,25 @@ mod tests {
         let ip = Some(IpAddr::from([10, 0, 0, 1]));
         let t0 = Instant::now();
         for _ in 0..MAX_FAILURES {
-            assert!(!limiter.is_limited(ip, t0));
-            limiter.record_failure(ip, t0);
+            assert_eq!(limiter.try_attempt(ip, t0), Some(t0));
         }
-        assert!(limiter.is_limited(ip, t0));
-        assert!(!limiter.is_limited(Some(IpAddr::from([10, 0, 0, 2])), t0));
-        assert!(!limiter.is_limited(ip, t0 + WINDOW));
+        assert_eq!(limiter.try_attempt(ip, t0), None);
+        limiter.succeeded(ip, t0);
+        assert!(limiter.try_attempt(ip, t0).is_some());
+        assert!(limiter.try_attempt(ip, t0).is_none());
+        assert!(
+            limiter
+                .try_attempt(Some(IpAddr::from([10, 0, 0, 2])), t0)
+                .is_some()
+        );
+        let t1 = t0 + WINDOW;
+        assert_eq!(limiter.try_attempt(ip, t1), Some(t1));
+        // A late success from the old window must not refund the new one.
+        limiter.succeeded(ip, t0);
+        for _ in 1..MAX_FAILURES {
+            assert!(limiter.try_attempt(ip, t1).is_some());
+        }
+        assert!(limiter.try_attempt(ip, t1).is_none());
     }
 
     #[test]

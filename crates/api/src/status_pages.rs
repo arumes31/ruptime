@@ -308,7 +308,9 @@ async fn move_entry_page(conn: &mut PgConnection, from: &str, to: &str) -> Resul
 
 pub(crate) async fn update(s: &AppState, slug: &str, sp: StatusPage) -> Result<StatusPage> {
     let mut tx = s.db.begin().await?;
-    let id = sqlx::query_scalar::<_, i64>("SELECT id FROM status_pages WHERE slug = $1")
+    // FOR UPDATE: a concurrent rename of the same page waits, then finds the old slug gone (404),
+    // so the entry page setting cannot be left pointing at a stale slug.
+    let id = sqlx::query_scalar::<_, i64>("SELECT id FROM status_pages WHERE slug = $1 FOR UPDATE")
         .bind(slug)
         .fetch_optional(&mut *tx)
         .await?

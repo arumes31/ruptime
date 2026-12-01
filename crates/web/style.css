@@ -273,3 +273,19 @@ dialog.modal::backdrop { background: rgba(0, 0, 0, .5); }
 /* heartbeatBarTheme = normal: bar beside the name in the monitor list */
 .monitor-link.bar-normal { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 .5rem; align-items: center; }
 .monitor-link.bar-normal .hp-bar { grid-column: 2; grid-row: 1 / span 2; }
+
+/* Minimal grid for the two-column layouts (settings, status page editor). */
+.row { display: flex; flex-wrap: wrap; }
+.row > * { width: 100%; min-width: 0; }
+@media (min-width: 768px) { .col-md-5 { width: 41.667%; } .col-md-7 { width: 58.333%; } }
+@media (min-width: 992px) { .col-lg-3 { width: 25%; } .col-lg-9 { width: 75%; } }
+
+.shadow-box-settings { padding: 20px 0; }
+.settings-menu { padding: 0 12px; }
+.settings-content { padding: 0 24px; }
+.settings-menu a { display: block; color: var(--text); text-decoration: none; }
+.settings-menu .menu-item { padding: 8px 16px; margin-bottom: 4px; border-radius: var(--radius); }
+.settings-menu a:hover .menu-item { background: var(--hover); }
+.settings-menu a[aria-current="page"] .menu-item { background: var(--primary); color: var(--primary-text); font-weight: 600; }
+.settings-content-header { font-size: 1.4rem; font-weight: 500; padding-bottom: 12px; margin-bottom: 16px; border-bottom: 1px solid var(--border); }
+@media (min-width: 768px) { .settings-menu { border-right: 1px solid var(--border); } }

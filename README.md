@@ -2,8 +2,8 @@
 
 A Rust rewrite of [Uptime Kuma](https://github.com/louislam/uptime-kuma) (MIT) with PostgreSQL and a Leptos (WASM) UI.
 
-Feature reference: upstream `main` at 7ad2b5b (3.0.0-beta.4). 34 monitor types, 112 notification providers (Nostr is not implemented), status
-pages, maintenance, incidents, tags, proxies, Docker hosts, remote browsers, API keys, TOTP 2FA, badges, Prometheus
+Feature reference: upstream `main` at 7ad2b5b (3.0.0-beta.4). 34 monitor types, 113 notification providers, status
+pages, maintenance, incidents, certificate and domain (RDAP) expiry notifications, tags, proxies, Docker hosts, remote browsers, API keys, TOTP 2FA, badges, Prometheus
 metrics, push, backup/restore and 49 UI languages. See `port/MAP.md` for the state of every unit, `port/DECISIONS.md`
 for the design and every deliberate difference from upstream (ADR-010), and `port/API.md` for the REST contract.
 

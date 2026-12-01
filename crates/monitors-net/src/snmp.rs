@@ -56,7 +56,7 @@ impl MonitorType for Snmp {
                 .help("Enter the OID for the sensor or status you want to monitor. Use network management tools like MIB browsers or SNMP software if you're unsure about the OID."),
             Field::select("snmpVersion", "SNMP Version", &[("1", "SNMPv1"), ("2c", "SNMPv2c"), ("3", "SNMPv3")])
                 .default_value("2c"),
-            Field::text("snmpV3Username", "SNMPv3 Username").help("snmpVersion: 3"),
+            Field::text("snmpV3Username", "SNMPv3 Username").show_when("snmpVersion", &["3"]),
         ];
         f.extend(json_query::json_query_fields());
         f

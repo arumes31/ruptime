@@ -777,6 +777,13 @@ pub async fn beat_once(
         tracing::warn!("monitor {}: TLS info: {e:#}", monitor.id);
     }
 
+    if bean.status != Status::Maintenance
+        && let Err(e) =
+            crate::domain_expiry::handle(state, &monitor, crate::domain_expiry::IANA_RDAP_DNS).await
+    {
+        tracing::warn!("monitor {}: domain expiry: {e:#}", monitor.id);
+    }
+
     if is_important_beat(first, prev_status, bean.status) {
         bean.important = true;
         if is_important_for_notification(first, prev_status, bean.status) {

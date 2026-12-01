@@ -77,6 +77,16 @@ pub struct Field {
     pub help: Option<String>,
     #[serde(default)]
     pub placeholder: Option<String>,
+    /// Show the field only while another field's value is one of `values` (the form still keeps its value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_when: Option<FieldCond>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FieldCond {
+    pub key: String,
+    /// Values as the form shows them; "" matches a missing key.
+    pub values: Vec<String>,
 }
 
 impl Field {
@@ -89,6 +99,7 @@ impl Field {
             default: None,
             help: None,
             placeholder: None,
+            show_when: None,
         }
     }
     pub fn text(key: impl Into<String>, label: impl Into<String>) -> Self {
@@ -144,6 +155,13 @@ impl Field {
     }
     pub fn placeholder(mut self, p: impl Into<String>) -> Self {
         self.placeholder = Some(p.into());
+        self
+    }
+    pub fn show_when(mut self, key: impl Into<String>, values: &[&str]) -> Self {
+        self.show_when = Some(FieldCond {
+            key: key.into(),
+            values: values.iter().map(|v| (*v).to_string()).collect(),
+        });
         self
     }
 }

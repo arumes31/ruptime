@@ -21,6 +21,7 @@ use crate::{Auth, Body, Result, bad, emit, engine, gen_secret, not_found};
 pub(crate) fn routes<A: Auth>() -> Router<AppState> {
     Router::new()
         .route("/api/monitors", get(list_h::<A>).post(create_h::<A>))
+        .route("/api/check-domain", post(check_domain_h::<A>))
         .route(
             "/api/monitors/{id}",
             get(get_h::<A>).put(update_h::<A>).delete(delete_h::<A>),
@@ -156,11 +157,11 @@ fn path_name(tree: &HashMap<i64, (String, Option<i64>)>, m: &Monitor) -> String 
     parts.join(" / ")
 }
 
-async fn load(conn: &mut PgConnection, id: Option<i64>) -> Result<Vec<Monitor>> {
+async fn load(conn: &mut PgConnection, ids: Option<&[i64]>) -> Result<Vec<Monitor>> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {COLS} FROM monitors WHERE $1::bigint IS NULL OR id = $1 ORDER BY weight DESC, name, id"
+        "SELECT {COLS} FROM monitors WHERE $1::bigint[] IS NULL OR id = ANY($1) ORDER BY weight DESC, name, id"
     )))
-    .bind(id)
+    .bind(ids)
     .fetch_all(&mut *conn)
     .await?;
     let mut list = rows
@@ -176,7 +177,7 @@ pub(crate) async fn list(conn: &mut PgConnection) -> Result<Vec<Monitor>> {
 }
 
 pub(crate) async fn get_in(conn: &mut PgConnection, id: i64) -> Result<Monitor> {
-    load(conn, Some(id))
+    load(conn, Some(&[id]))
         .await?
         .pop()
         .ok_or_else(|| not_found("Monitor not found"))
@@ -376,11 +377,9 @@ pub(crate) async fn update(state: &AppState, id: i64, mut m: Monitor) -> Result<
 }
 
 async fn emit_changed(state: &AppState, ids: &[i64]) -> Result<()> {
-    for &id in ids {
-        emit(
-            state,
-            LiveEvent::MonitorChanged(get_one(&state.db, id).await?),
-        );
+    // One load for all ids: a large group pause would otherwise re-read the tree per child.
+    for m in load(&mut *state.db.acquire().await?, Some(ids)).await? {
+        emit(state, LiveEvent::MonitorChanged(m));
     }
     Ok(())
 }
@@ -626,6 +625,21 @@ async fn delete_h<A: Auth>(
 ) -> Result<StatusCode> {
     remove(&s, id, q.delete_children).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Upstream `checkDomain`: whether the (unsaved) monitor's target supports domain expiry.
+async fn check_domain_h<A: Auth>(
+    _: A,
+    State(s): State<AppState>,
+    Body(m): Body<Monitor>,
+) -> Json<serde_json::Value> {
+    use kuma_engine::domain_expiry::{IANA_RDAP_DNS, check_support};
+    Json(match check_support(&s.http, IANA_RDAP_DNS, &m).await {
+        Ok(support) => {
+            serde_json::json!({"ok": true, "domain": support.domain, "tld": support.tld})
+        }
+        Err(e) => serde_json::json!({"ok": false, "msg": e.key, "msgi18n": true, "meta": e.meta}),
+    })
 }
 
 async fn pause_h<A: Auth>(

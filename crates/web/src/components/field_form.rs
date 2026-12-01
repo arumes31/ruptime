@@ -27,11 +27,19 @@ pub fn apply_defaults(fields: &[Field], map: &mut JsonMap) {
     }
 }
 
-/// Check required fields. Returns the translated label of the first missing one.
+/// Whether `f` is shown for the current values (`Field.show_when`).
+pub fn visible(f: &Field, map: &JsonMap) -> bool {
+    f.show_when.as_ref().is_none_or(|c| {
+        let v = display(&FieldKind::Text, map.get(&c.key));
+        c.values.contains(&v)
+    })
+}
+
+/// Check required fields that are shown. Returns the translated label of the first missing one.
 pub fn validate(fields: &[Field], map: &JsonMap) -> Result<(), String> {
     for f in fields
         .iter()
-        .filter(|f| f.required && !matches!(f.kind, FieldKind::Bool))
+        .filter(|f| f.required && !matches!(f.kind, FieldKind::Bool) && visible(f, map))
     {
         let missing = match map.get(&f.key) {
             None | Some(Value::Null) => true,
@@ -85,7 +93,16 @@ pub fn FieldForm(
         fields
             .get()
             .into_iter()
-            .map(|f| field_row(f, value))
+            .map(|f| {
+                if f.show_when.is_none() {
+                    return field_row(f, value);
+                }
+                let shown = Memo::new({
+                    let f = f.clone();
+                    move |_| value.with(|m| visible(&f, m))
+                });
+                (move || shown.get().then(|| field_row(f.clone(), value))).into_any()
+            })
             .collect::<Vec<_>>()
     }
 }
@@ -128,7 +145,7 @@ fn field_row(f: Field, value: RwSignal<JsonMap>) -> AnyView {
                         let v = event_target_value(&e);
                         value.update(|m| { if v.is_empty() { m.remove(&key); } else { m.insert(key.clone(), Value::String(v)); } });
                     }>
-                    {(!required).then(|| view! { <option value=""></option> })}
+                    {(!required && !options.iter().any(|o| o.value.is_empty())).then(|| view! { <option value=""></option> })}
                     {options.into_iter().map(|o| {
                         let (k, v) = (k2.clone(), o.value.clone());
                         view! { <option value=o.value.clone() prop:selected=move || value.with(|m| display(&FieldKind::Text, m.get(&k)) == v)>{t(&o.label)}</option> }
@@ -265,5 +282,19 @@ mod tests {
         assert!(validate(&fields, &m).is_err());
         m.insert("a".into(), Value::from("x"));
         assert!(validate(&fields, &m).is_ok());
+    }
+
+    #[test]
+    fn show_when_hides_and_skips_validation() {
+        let f = Field::text("user", "User")
+            .required()
+            .show_when("authMethod", &["basic"]);
+        let none = Field::text("x", "X").show_when("authMethod", &[""]);
+        let mut m = JsonMap::new();
+        assert!(!visible(&f, &m) && visible(&none, &m));
+        assert!(validate(std::slice::from_ref(&f), &m).is_ok());
+        m.insert("authMethod".into(), Value::from("basic"));
+        assert!(visible(&f, &m) && !visible(&none, &m));
+        assert!(validate(std::slice::from_ref(&f), &m).is_err());
     }
 }

@@ -27,9 +27,13 @@ anyhow = "1.0.105"
 async-trait = "0.1.92"
 axum = { version = "0.8.9", features = ["ws", "macros"] }
 base64 = "0.23.1"
+bech32 = "0.12.0"
+chacha20 = "0.10.2"
 chrono = { version = "0.4.45", features = ["serde"] }
 futures = "0.3.34"
+hkdf = "0.13.0"
 hmac = "0.13.0"
+k256 = { version = "0.14.0", features = ["schnorr", "ecdh"] }
 liquid = "0.26.11"
 rand = "0.10.4"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "form", "socks", "gzip", "brotli", "deflate", "multipart"] }
@@ -39,6 +43,7 @@ sha2 = "0.11.3"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "chrono", "json", "migrate", "macros", "uuid"] }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["full"] }
+tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
 tower = "0.5.3"
 tower-http = { version = "0.7.1", features = ["fs", "trace", "cors", "compression-full"] }
 tracing = "0.1.44"

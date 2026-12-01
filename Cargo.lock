@@ -595,6 +595,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "bech32"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "efbd3e1070bbdf4cd88a75264e18e8a26f7cb5c6949eadf0ceb85fb159cf08f8"
+
+[[package]]
 name = "binstring"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3134,7 +3140,7 @@ dependencies = [
  "hmac-sha1-compact",
  "hmac-sha256",
  "hmac-sha512",
- "k256",
+ "k256 0.13.4",
  "p256 0.13.2",
  "p384 0.13.1",
  "rand 0.8.8",
@@ -3157,6 +3163,21 @@ dependencies = [
  "once_cell",
  "sha2 0.10.9",
  "signature 2.2.0",
+]
+
+[[package]]
+name = "k256"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93f50113171a713f4a4231ef82eb26703607139b35dcb56241f0ceab2ae1f7d8"
+dependencies = [
+ "cpubits",
+ "ecdsa 0.17.0",
+ "elliptic-curve 0.14.3",
+ "primeorder 0.14.0",
+ "sha2 0.11.3",
+ "signature 3.0.0",
+ "wnaf",
 ]
 
 [[package]]
@@ -3278,12 +3299,14 @@ name = "kuma-engine"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "chrono",
  "chrono-tz",
  "croner",
  "kuma-core",
  "kuma-plugin",
  "kuma-state",
+ "psl",
  "reqwest",
  "serde",
  "serde_json",
@@ -3368,9 +3391,14 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.23.1",
+ "bech32",
+ "chacha20",
  "chrono",
+ "futures",
  "hex",
+ "hkdf 0.13.0",
  "hmac 0.13.0",
+ "k256 0.14.0",
  "kuma-plugin",
  "rand 0.10.4",
  "reqwest",
@@ -3379,6 +3407,7 @@ dependencies = [
  "sha1 0.11.0",
  "sha2 0.11.3",
  "tokio",
+ "tokio-tungstenite 0.30.0",
  "tracing",
  "url",
 ]
@@ -5090,6 +5119,21 @@ dependencies = [
  "prost-types",
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "psl"
+version = "2.1.269"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "26479a87ea843315db315c144b32ce4a45e0ee4d07309e226d4e97cc11c62285"
+dependencies = [
+ "psl-types",
+]
+
+[[package]]
+name = "psl-types"
+version = "2.0.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33cb294fe86a74cbcf50d4445b37da762029549ebeea341421c7c70370f86cac"
 
 [[package]]
 name = "psm"

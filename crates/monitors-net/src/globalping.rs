@@ -449,19 +449,19 @@ impl MonitorType for Globalping {
                 "Protocol",
                 &[("ICMP", "ICMP (ping)"), ("TCP", "TCP (ping, dns)"), ("UDP", "UDP (dns)"), ("", "Auto Select (http)"), ("HTTP2", "HTTP2 (http)")],
             ),
-            Field::number("ping_count", "Max Packets").default_value(3).help("subtype: ping"),
-            Field::text("dns_resolve_server", "Resolver Server(s)").help("subtype: http, dns"),
-            Field::select("dns_resolve_type", "Resource Record Type", &dns_types).default_value("A").help("subtype: dns"),
+            Field::number("ping_count", "Max Packets").default_value(3).show_when("subtype", &["ping"]),
+            Field::text("dns_resolve_server", "Resolver Server(s)").show_when("subtype", &["http", "dns"]),
+            Field::select("dns_resolve_type", "Resource Record Type", &dns_types).default_value("A").show_when("subtype", &["dns"]),
             Field::text("keyword", "Keyword").help("dns: record value match (regex); http: keyword in the response"),
-            Field::bool("invertKeyword", "Invert Keyword").default_value(false).help("subtype: http"),
-            common::http_method_field(),
-            common::headers_field(),
-            Field::bool("cacheBust", "Cache Buster").default_value(false).help("subtype: http"),
+            Field::bool("invertKeyword", "Invert Keyword").default_value(false).show_when("subtype", &["http"]),
+            common::http_method_field().show_when("subtype", &["http"]),
+            common::headers_field().show_when("subtype", &["http"]),
+            Field::bool("cacheBust", "Cache Buster").default_value(false).show_when("subtype", &["http"]),
         ];
         f.extend(json_query::json_query_fields().into_iter().map(|mut x| {
             x.required = false;
-            x.help = Some("subtype: http (json query check when an expected value is set)".into());
-            x
+            x.help = Some("JSON query check when an expected value is set".into());
+            x.show_when("subtype", &["http"])
         }));
         f.extend(common::auth_fields(&[
             ("", "None"),

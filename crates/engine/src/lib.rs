@@ -10,6 +10,7 @@ use tokio::task::JoinHandle;
 
 pub mod beat;
 pub mod conditions;
+pub mod domain_expiry;
 pub mod maintenance;
 pub mod notify;
 pub mod retention;

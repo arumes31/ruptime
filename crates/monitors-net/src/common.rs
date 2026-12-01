@@ -198,9 +198,9 @@ pub fn headers_field() -> Field {
 pub fn auth_fields(methods: &[(&str, &str)]) -> Vec<Field> {
     let mut f = vec![
         Field::select("authMethod", "Authentication Method", methods).default_value(""),
-        Field::text("basic_auth_user", "Username").help("authMethod: basic"),
-        Field::password("basic_auth_pass", "Password").help("authMethod: basic"),
-        Field::password("bearer_token", "Bearer Token").help("authMethod: bearer"),
+        Field::text("basic_auth_user", "Username").show_when("authMethod", &["basic"]),
+        Field::password("basic_auth_pass", "Password").show_when("authMethod", &["basic"]),
+        Field::password("bearer_token", "Bearer Token").show_when("authMethod", &["bearer"]),
         Field::select(
             "oauth_auth_method",
             "Authentication Method",
@@ -210,18 +210,25 @@ pub fn auth_fields(methods: &[(&str, &str)]) -> Vec<Field> {
             ],
         )
         .default_value("client_secret_basic")
-        .help("authMethod: oauth2-cc"),
-        Field::url("oauth_token_url", "OAuth Token URL").help("authMethod: oauth2-cc"),
-        Field::text("oauth_client_id", "Client ID").help("authMethod: oauth2-cc"),
-        Field::password("oauth_client_secret", "Client Secret").help("authMethod: oauth2-cc"),
-        Field::text("oauth_scopes", "OAuth Scope").help("authMethod: oauth2-cc"),
-        Field::text("oauth_audience", "OAuth Audience").help("authMethod: oauth2-cc"),
+        .show_when("authMethod", &["oauth2-cc"]),
+        Field::url("oauth_token_url", "OAuth Token URL").show_when("authMethod", &["oauth2-cc"]),
+        Field::text("oauth_client_id", "Client ID").show_when("authMethod", &["oauth2-cc"]),
+        Field::password("oauth_client_secret", "Client Secret")
+            .show_when("authMethod", &["oauth2-cc"]),
+        Field::text("oauth_scopes", "OAuth Scope").show_when("authMethod", &["oauth2-cc"]),
+        Field::text("oauth_audience", "OAuth Audience").show_when("authMethod", &["oauth2-cc"]),
     ];
     if methods.iter().any(|(v, _)| *v == "mtls") {
         f.extend([
-            Field::textarea("tlsCert", "Cert").help("authMethod: mtls (PEM)"),
-            Field::textarea("tlsKey", "Key").help("authMethod: mtls (PEM)"),
-            Field::textarea("tlsCa", "CA").help("authMethod: mtls (PEM)"),
+            Field::textarea("tlsCert", "Cert")
+                .help("PEM")
+                .show_when("authMethod", &["mtls"]),
+            Field::textarea("tlsKey", "Key")
+                .help("PEM")
+                .show_when("authMethod", &["mtls"]),
+            Field::textarea("tlsCa", "CA")
+                .help("PEM")
+                .show_when("authMethod", &["mtls"]),
         ]);
     }
     f

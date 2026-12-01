@@ -39,6 +39,7 @@ Public helper used by other crates: `kuma_auth::AuthUser` (axum extractor), `kum
 | GET | /api/monitors | – | Vec<Monitor> |
 | POST | /api/monitors | Monitor | Monitor (engine Restart) |
 | GET | /api/monitors/:id | – | Monitor |
+| POST | /api/check-domain | Monitor (partial: type, url, hostname, config.grpcUrl) | `{ok: true, domain, tld}` or `{ok: false, msg: <i18n key>, msgi18n: true, meta}` (upstream checkDomain; check results are HTTP 200 either way, auth and malformed requests get the usual 4xx) |
 | PUT | /api/monitors/:id | Monitor (replaces tags + notification_ids) | Monitor (engine Restart) |
 | DELETE | /api/monitors/:id | – | 204 (engine Stop) |
 | POST | /api/monitors/:id/pause, /resume | – | 204 |

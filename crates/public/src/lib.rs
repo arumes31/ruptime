@@ -190,7 +190,13 @@ fn parse_int(s: &str) -> Option<i64> {
     if digits == 0 {
         return None;
     }
-    s[..sign_len + digits].parse().ok()
+    // JS parseInt never overflows; saturate so huge inputs clamp instead of becoming NaN.
+    let n = &s[..sign_len + digits];
+    Some(n.parse().unwrap_or(if n.starts_with('-') {
+        i64::MIN
+    } else {
+        i64::MAX
+    }))
 }
 
 /// Upstream: `Disallow: /` unless the searchEngineIndex setting is true.
@@ -228,5 +234,6 @@ mod tests {
         assert_eq!(parse_int("12abc"), Some(12));
         assert_eq!(parse_int("-3"), Some(-3));
         assert_eq!(parse_int("x1"), None);
+        assert_eq!(parse_int("99999999999999999999h"), Some(i64::MAX));
     }
 }

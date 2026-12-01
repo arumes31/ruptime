@@ -106,6 +106,42 @@ fn group_types(
     out
 }
 
+/// Upstream `TYPES_WITH_DOMAIN_EXPIRY_SUPPORT_VIA_FIELD` keys.
+const DOMAIN_EXPIRY_TYPES: &[&str] = &[
+    "http",
+    "keyword",
+    "json-query",
+    "real-browser",
+    "websocket-upgrade",
+    "port",
+    "ping",
+    "grpc-keyword",
+    "dns",
+    "smtp",
+    "snmp",
+    "gamedig",
+    "steam",
+    "mqtt",
+    "radius",
+    "tailscale-ping",
+    "sip-options",
+];
+const DOMAIN_EXPIRY_KEY: &str = "domainExpiryNotification";
+
+/// Text for a failed `/api/check-domain` response: the translated key with `{name}` placeholders from `meta`.
+fn domain_check_reason(res: &Value) -> Option<String> {
+    if res.get("ok").and_then(Value::as_bool) != Some(false) {
+        return None;
+    }
+    let mut text = t(res.get("msg").and_then(Value::as_str).unwrap_or_default());
+    if let Some(meta) = res.get("meta").and_then(Value::as_object) {
+        for (k, v) in meta {
+            text = text.replace(&format!("{{{k}}}"), v.as_str().unwrap_or_default());
+        }
+    }
+    Some(text)
+}
+
 /// Upstream defaultValueList: (url, accepted status codes) for http-like and websocket-upgrade types.
 const HTTP_DEFAULTS: (&str, &str) = ("https://", "200-299");
 const WS_DEFAULTS: (&str, &str) = ("wss://", "1000");
@@ -286,6 +322,8 @@ fn EditForm(mode: Mode) -> impl IntoView {
                     proxy_id: default_proxy,
                     ..Default::default()
                 };
+                // Upstream enables domain expiry for new monitors.
+                m.config.insert(DOMAIN_EXPIRY_KEY.into(), Value::Bool(true));
                 m.notification_ids = s
                     .notifications
                     .with_untracked(|n| n.iter().filter(|n| n.is_default).map(|n| n.id).collect());
@@ -336,6 +374,51 @@ fn EditForm(mode: Mode) -> impl IntoView {
     let fields = Signal::derive(move || {
         info.with(|i| i.as_ref().map(|i| i.fields.clone()).unwrap_or_default())
     });
+
+    // Why the target can't use domain expiry (upstream checkDomain), checked 500 ms after the last edit.
+    let domain_probe = Memo::new(move |_| {
+        let grpc = config.with(|c| c.get("grpcUrl").cloned());
+        form.with(|m| {
+            m.as_ref()
+                .filter(|m| DOMAIN_EXPIRY_TYPES.contains(&m.kind.as_str()))
+                .map(|m| (m.kind.clone(), m.url.clone(), m.hostname.clone(), grpc))
+        })
+    });
+    let domain_reason = RwSignal::new(None::<String>);
+    let domain_check_gen = StoredValue::new(0u32);
+    Effect::new(move |_| {
+        let probe = domain_probe.get();
+        // Drop the previous target's warning; a new one appears only once this probe answers.
+        domain_reason.set(None);
+        domain_check_gen.update_value(|g| *g = g.wrapping_add(1));
+        let generation = domain_check_gen.get_value();
+        let Some((kind, url, hostname, grpc)) = probe else {
+            domain_reason.set(None);
+            return;
+        };
+        let mut m = Monitor {
+            kind,
+            url,
+            hostname,
+            ..Default::default()
+        };
+        if let Some(g) = grpc {
+            m.config.insert("grpcUrl".into(), g);
+        }
+        leptos::task::spawn_local(async move {
+            gloo_timers::future::TimeoutFuture::new(500).await;
+            if domain_check_gen.try_get_value() != Some(generation) {
+                return;
+            }
+            if let Ok(res) = api::post::<_, Value>("/api/check-domain", &m).await
+                && domain_check_gen.try_get_value() == Some(generation)
+            {
+                domain_reason.try_set(domain_check_reason(&res));
+            }
+        });
+    });
+    let domain_expiry_on =
+        move || config.with(|c| c.get(DOMAIN_EXPIRY_KEY).and_then(Value::as_bool) == Some(true));
 
     let set_kind = move |new_kind: String| {
         let new_info = s.type_info(&new_kind);
@@ -608,6 +691,19 @@ fn EditForm(mode: Mode) -> impl IntoView {
                                 {check("expiry-notification", "Certificate Expiry Notification", |m| m.expiry_notification, |m, v| m.expiry_notification = v, None)}
                                 {check("ignore-tls", "ignoreTLSError", |m| m.ignore_tls, |m, v| m.ignore_tls = v, None)}
                             </Show>
+                            <Show when=move || DOMAIN_EXPIRY_TYPES.contains(&kind.get().as_str())>
+                                <div class="mb-3 form-check">
+                                    <input id="domain-expiry-notification" type="checkbox" class="form-check-input"
+                                        prop:checked=domain_expiry_on
+                                        on:change=move |e| {
+                                            let v = event_target_checked(&e);
+                                            config.update(|c| { c.insert(DOMAIN_EXPIRY_KEY.into(), Value::Bool(v)); });
+                                        }/>
+                                    <label class="form-check-label" for="domain-expiry-notification">{move || t("labelDomainNameExpiryNotification")}</label>
+                                    <div class="form-text">{move || t("domainExpiryNotificationHelp")}</div>
+                                    {move || domain_reason.get().filter(|_| domain_expiry_on()).map(|r| view! { <div class="form-text">{r}</div> })}
+                                </div>
+                            </Show>
                             {check("upside-down", "Upside Down Mode", |m| m.upside_down, |m, v| m.upside_down = v, Some("upsideDownModeDescription"))}
                             <Show when=move || has("url")>
                                 <div class="mb-3">
@@ -780,5 +876,16 @@ mod tests {
     fn codes() {
         assert_eq!(parse_codes("200-299, 404"), vec!["200-299", "404"]);
         assert!(parse_codes(" ").is_empty());
+    }
+
+    #[test]
+    fn domain_reason_fills_named_placeholders() {
+        let res = serde_json::json!({"ok": false, "msg": "{domain} / .{publicSuffix}", "msgi18n": true,
+            "meta": {"domain": "example.local", "publicSuffix": "local"}});
+        assert_eq!(
+            domain_check_reason(&res).as_deref(),
+            Some("example.local / .local")
+        );
+        assert_eq!(domain_check_reason(&serde_json::json!({"ok": true})), None);
     }
 }

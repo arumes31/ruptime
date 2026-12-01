@@ -1222,7 +1222,12 @@ async fn revision2_routes_and_group_cascade() {
         "{cmds:?}"
     );
 
-    // Important heartbeats across all monitors, newest first.
+    // Important heartbeats across all monitors, newest first. Far-future beats from an earlier run
+    // would sort ahead of these, so clear them first.
+    sqlx::query("DELETE FROM heartbeats WHERE time > now() + interval '900 days'")
+        .execute(&ctx.state.db)
+        .await
+        .expect("clear future beats");
     for (id, mins) in [(gid, 2), (cid, 1)] {
         sqlx::query("INSERT INTO heartbeats (monitor_id, status, time, important) VALUES ($1, 1, now() + make_interval(days => 1000, mins => $2), TRUE)")
             .bind(id)
@@ -1300,4 +1305,30 @@ async fn backup_rejects_parent_cycles_and_repairs_entry_page() {
         .await
         .expect("setting");
     assert_eq!(entry, Some(json!("dashboard")));
+}
+
+#[tokio::test]
+async fn check_domain_reports_unsupported_targets() {
+    let _g = LOCK.lock().await;
+    let ctx = setup().await;
+    let (st, v) = ctx
+        .call("POST", "/api/check-domain", Some(json!({"type": "push"})))
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        v,
+        json!({"ok": false, "msg": "domain_expiry_unsupported_monitor_type", "msgi18n": true, "meta": {}})
+    );
+    let (_, v) = ctx
+        .call(
+            "POST",
+            "/api/check-domain",
+            Some(json!({"type": "http", "url": "https://example.local/x"})),
+        )
+        .await;
+    assert_eq!(v["msg"], "domain_expiry_unsupported_is_icann");
+    assert_eq!(
+        v["meta"],
+        json!({"domain": "example.local", "publicSuffix": "local"})
+    );
 }
