@@ -60,6 +60,8 @@ pub mod onebot;
 pub mod onechat;
 pub mod onesender;
 pub mod ooredoo;
+#[cfg(test)]
+mod test_util;
 
 pub fn all() -> Vec<Arc<dyn Notifier>> {
     vec![
@@ -96,7 +98,7 @@ pub fn all() -> Vec<Arc<dyn Notifier>> {
         Arc::new(grafana_oncall::GrafanaOncall),
         Arc::new(gtx_messaging::GtxMessaging),
         Arc::new(halopsa::HaloPSA),
-        Arc::new(heii_oncall::HeiiOncall),
+        Arc::new(heii_oncall::HeiiOnCall),
         Arc::new(home_assistant::HomeAssistant),
         Arc::new(indigo::Indigo),
         Arc::new(jira_service_management::JiraServiceManagement),

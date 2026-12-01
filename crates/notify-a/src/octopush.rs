@@ -1,9 +1,19 @@
 //! Notification provider `octopush`. Upstream: server/notification-providers/octopush.js
 use kuma_plugin::async_trait::async_trait;
 use kuma_plugin::kuma_core::{Field, JsonMap};
+use kuma_plugin::notify_util::{self as nu, cfg_str};
 use kuma_plugin::{Notifier, NotifyContext};
+use serde_json::{json, Value};
 
 pub struct Octopush;
+
+const URL_V2: &str = "https://api.octopush.com/v1/public/sms-campaign/send";
+const URL_V1: &str = "https://www.octopush-dm.com/api/sms/json";
+
+/// Octopush does not support non-ASCII characters.
+fn ascii(msg: &str) -> String {
+    msg.chars().filter(char::is_ascii).collect()
+}
 
 #[async_trait]
 impl Notifier for Octopush {
@@ -11,13 +21,111 @@ impl Notifier for Octopush {
         "octopush"
     }
     fn name(&self) -> &'static str {
-        "octopush"
+        "Octopush"
     }
     fn fields(&self) -> Vec<Field> {
-        vec![]
+        vec![
+            Field::select(
+                "octopushVersion",
+                "Octopush API Version",
+                &[("2", "Octopush (endpoint: api.octopush.com)"), ("1", "Legacy Octopush-DM (endpoint: www.octopush-dm.com)")],
+            )
+            .default_value("2"),
+            Field::password("octopushAPIKey", "\"API key\" from HTTP API credentials in control panel").required(),
+            Field::text("octopushLogin", "\"Login\" from HTTP API credentials in control panel").required(),
+            Field::select(
+                "octopushSMSType",
+                "SMS Type",
+                &[("sms_premium", "Premium (Fast - recommended for alerting)"), ("sms_low_cost", "Low Cost (Slow - sometimes blocked by operator)")],
+            ),
+            Field::text("octopushPhoneNumber", "Phone number (intl format, eg : +33612345678)").required(),
+            Field::text("octopushSenderName", "SMS Sender Name : 3-11 alphanumeric characters and space (a-zA-Z0-9)"),
+        ]
     }
-    async fn send(&self, _config: &JsonMap, _ctx: &NotifyContext) -> anyhow::Result<String> {
-        // STUB
-        anyhow::bail!("notification provider 'octopush' is not implemented yet")
+    async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
+        send_to(URL_V2, URL_V1, config, ctx).await
+    }
+}
+
+async fn send_to(url_v2: &str, url_v1: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
+    match cfg_str(config, "octopushVersion").as_str() {
+        "2" | "" => {
+            let data = json!({
+                "recipients": [{"phone_number": config.get("octopushPhoneNumber")}],
+                "text": ascii(&ctx.msg),
+                "type": config.get("octopushSMSType"),
+                "purpose": "alert",
+                "sender": config.get("octopushSenderName"),
+            });
+            let req = ctx
+                .http
+                .post(url_v2)
+                .header("api-key", cfg_str(config, "octopushAPIKey"))
+                .header("api-login", cfg_str(config, "octopushLogin"))
+                .header("cache-control", "no-cache")
+                .json(&data);
+            nu::send(req).await?;
+        }
+        "1" => {
+            let sms_type = if cfg_str(config, "octopushDMSMSType") == "sms_premium" { "FR" } else { "XXX" };
+            let params = [
+                ("user_login", cfg_str(config, "octopushDMLogin")),
+                ("api_key", cfg_str(config, "octopushDMAPIKey")),
+                ("sms_recipients", cfg_str(config, "octopushDMPhoneNumber")),
+                ("sms_sender", cfg_str(config, "octopushDMSenderName")),
+                ("sms_type", sms_type.into()),
+                ("transactional", "1".into()),
+                ("sms_text", ascii(&ctx.msg)),
+            ];
+            let req = ctx.http.post(url_v1).query(&params).header("cache-control", "no-cache").json(&json!({}));
+            // V1 API returns 200 even on error so we must check the response data
+            let data = nu::json_body(nu::send(req).await?).await?;
+            if let Some(code) = data.get("error_code")
+                && code != &Value::from("000")
+            {
+                anyhow::bail!("Octopush error {data}");
+            }
+        }
+        _ => anyhow::bail!("Unknown Octopush version!"),
+    }
+    Ok(nu::SENT.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_util::*;
+
+    #[tokio::test]
+    async fn v2_strips_non_ascii() {
+        let m = mock(200, "{}").await;
+        let c = cfg(json!({"octopushAPIKey": "k", "octopushLogin": "l", "octopushSMSType": "sms_premium",
+            "octopushPhoneNumber": "+33600000000", "octopushSenderName": "Kuma"}));
+        assert_eq!(send_to(&m.url, "", &c, &down_ctx()).await.ok().as_deref(), Some("Sent Successfully."));
+        send_to(&m.url, "", &c, &test_ctx()).await.ok();
+        let r = m.requests();
+        assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/"));
+        assert_eq!((r[0].header("api-key").as_str(), r[0].header("api-login").as_str()), ("k", "l"));
+        assert_eq!(
+            r[0].json(),
+            json!({"recipients": [{"phone_number": "+33600000000"}], "text": "[My Site] [ Down] beat msg", "type": "sms_premium",
+                "purpose": "alert", "sender": "Kuma"})
+        );
+        assert_eq!(r[1].json()["text"], "Test message");
+    }
+
+    #[tokio::test]
+    async fn v1_query_params_and_error_code() {
+        let ok = mock(200, r#"{"error_code":"000"}"#).await;
+        let c = cfg(json!({"octopushVersion": "1", "octopushDMLogin": "u", "octopushDMAPIKey": "k", "octopushDMPhoneNumber": "+33",
+            "octopushDMSenderName": "S", "octopushDMSMSType": "sms_premium"}));
+        assert_eq!(send_to("", &ok.url, &c, &up_ctx()).await.ok().as_deref(), Some("Sent Successfully."));
+        let q = ok.one().query();
+        assert!(q.contains(&("sms_type".into(), "FR".into())));
+        assert!(q.contains(&("sms_text".into(), "[My Site] [ Up] beat msg".into())));
+        assert!(q.contains(&("user_login".into(), "u".into())));
+        let bad = mock(200, r#"{"error_code":"101"}"#).await;
+        let e = send_to("", &bad.url, &c, &test_ctx()).await.err().map(|e| e.to_string());
+        assert_eq!(e.as_deref(), Some(r#"Octopush error {"error_code":"101"}"#));
     }
 }

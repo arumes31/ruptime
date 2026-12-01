@@ -15,3 +15,24 @@ serde_json = { workspace = true }
 chrono = { workspace = true }
 url = { workspace = true }
 tracing = { workspace = true }
+base64.workspace = true
+rand.workspace = true
+futures.workspace = true
+hickory-resolver = "0.26.4"
+tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
+x509-parser = "0.18.1"
+tokio-rustls = "0.26.6"
+webpki-roots = "1.0.12"
+async-snmp = "0.19.0"
+prost = "0.14.6"
+prost-reflect = { version = "0.16.5", features = ["serde"] }
+protox = "0.10.0"
+tonic = { version = "0.14.9", default-features = false, features = ["transport", "codegen", "tls-aws-lc", "tls-webpki-roots"] }
+regex = "1.13.2"
+jsonata-core = { version = "2.3.0", default-features = false }
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+
+[dev-dependencies]
+rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
+# router: tonic test server for the grpc-keyword tests
+tonic = { version = "0.14.9", default-features = false, features = ["router"] }

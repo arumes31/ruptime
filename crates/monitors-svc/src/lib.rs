@@ -3,6 +3,8 @@ use std::sync::Arc;
 
 use kuma_plugin::MonitorType;
 
+mod util;
+
 pub mod postgres;
 pub mod mysql;
 pub mod sqlserver;
@@ -21,7 +23,9 @@ pub mod real_browser;
 pub mod oracledb;
 pub mod radius;
 
+/// Also installs the process-wide rustls crypto provider the TLS drivers need (see `util`).
 pub fn all() -> Vec<Arc<dyn MonitorType>> {
+    util::install_crypto_provider();
     vec![
         Arc::new(postgres::Postgres),
         Arc::new(mysql::Mysql),

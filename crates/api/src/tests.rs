@@ -1,0 +1,1109 @@
+//! Integration tests against Postgres (DATABASE_URL or postgres://postgres:kuma@localhost:55432/agent_api).
+//! Routes run with an auth extractor that always passes; one test checks the production router rejects anonymous calls.
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::FromRequestParts;
+use axum::http::request::Parts;
+use axum::http::{Request, StatusCode};
+use kuma_core::{JsonMap, LiveEvent};
+use kuma_plugin::async_trait::async_trait;
+use kuma_plugin::{
+    CheckContext, CheckResult, MonitorRegistry, MonitorType, Notifier, NotifierRegistry,
+    NotifyContext,
+};
+use kuma_state::{AppState, Config, EngineCmd};
+use serde_json::{Value, json};
+use tokio::sync::{Mutex, broadcast, mpsc};
+use tower::ServiceExt;
+
+/// Tests share one database and some wipe global tables, so they run one at a time.
+static LOCK: Mutex<()> = Mutex::const_new(());
+
+struct NoAuth;
+
+impl FromRequestParts<AppState> for NoAuth {
+    type Rejection = StatusCode;
+    async fn from_request_parts(_: &mut Parts, _: &AppState) -> Result<Self, StatusCode> {
+        Ok(NoAuth)
+    }
+}
+
+struct Dummy(&'static str);
+
+#[async_trait]
+impl MonitorType for Dummy {
+    fn id(&self) -> &'static str {
+        self.0
+    }
+    fn name(&self) -> &'static str {
+        self.0
+    }
+    async fn check(&self, _: &CheckContext) -> anyhow::Result<CheckResult> {
+        Ok(CheckResult::up("ok", None))
+    }
+}
+
+struct Echo;
+
+#[async_trait]
+impl Notifier for Echo {
+    fn id(&self) -> &'static str {
+        "echo"
+    }
+    fn name(&self) -> &'static str {
+        "Echo"
+    }
+    async fn send(&self, _: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
+        Ok(format!("sent: {}", ctx.msg))
+    }
+}
+
+struct Ctx {
+    app: Router,
+    state: AppState,
+    engine: mpsc::UnboundedReceiver<EngineCmd>,
+    events: broadcast::Receiver<LiveEvent>,
+}
+
+impl Ctx {
+    async fn call(&self, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+        call(&self.app, method, uri, body).await
+    }
+    fn commands(&mut self) -> Vec<EngineCmd> {
+        std::iter::from_fn(|| self.engine.try_recv().ok()).collect()
+    }
+    fn events(&mut self) -> Vec<LiveEvent> {
+        std::iter::from_fn(|| self.events.try_recv().ok()).collect()
+    }
+}
+
+async fn call(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+    let req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .body(Body::from(body.map(|b| b.to_string()).unwrap_or_default()))
+        .expect("request");
+    let res = app.clone().oneshot(req).await.expect("response");
+    let status = res.status();
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .expect("body");
+    let value = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+    (status, value)
+}
+
+async fn setup() -> Ctx {
+    let url = std::env::var("DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://postgres:kuma@localhost:55432/agent_api".into());
+    let db = kuma_state::connect(&url).await.expect("connect + migrate");
+    let (events, events_rx) = broadcast::channel(1024);
+    let (engine_tx, engine) = mpsc::unbounded_channel();
+    let state = AppState {
+        db,
+        config: Arc::new(Config {
+            database_url: url,
+            host: "127.0.0.1".into(),
+            port: 0,
+            web_dir: ".".into(),
+            data_dir: ".".into(),
+            cookie_secure: false,
+        }),
+        monitors: Arc::new(MonitorRegistry::from_types([
+            Arc::new(Dummy("http")) as Arc<dyn MonitorType>,
+            Arc::new(Dummy("push")),
+            Arc::new(Dummy("group")),
+        ])),
+        notifiers: Arc::new(NotifierRegistry::from_providers([
+            Arc::new(Echo) as Arc<dyn Notifier>
+        ])),
+        events,
+        engine: engine_tx,
+        http: reqwest::Client::new(),
+    };
+    let app = crate::routes::<NoAuth>().with_state(state.clone());
+    Ctx {
+        app,
+        state,
+        engine,
+        events: events_rx,
+    }
+}
+
+fn unique(prefix: &str) -> String {
+    format!("{prefix}-{}", crate::gen_secret(8).to_lowercase())
+}
+
+#[tokio::test]
+async fn production_router_requires_auth() {
+    let _g = LOCK.lock().await;
+    let ctx = setup().await;
+    let app = crate::router().with_state(ctx.state.clone());
+    let (status, _) = call(&app, "GET", "/api/monitors", None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[test]
+fn slug_rules_match_upstream() {
+    for ok in ["a", "abc-123", "A-b-C"] {
+        assert!(crate::status_pages::check_slug(ok).is_ok(), "{ok}");
+    }
+    for bad in ["", " ", "-a", "a-", "a--b", "a_b", "a b", "ä"] {
+        assert!(crate::status_pages::check_slug(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn gen_secret_uses_upstream_alphabet() {
+    let s = crate::gen_secret(32);
+    assert_eq!(s.len(), 32);
+    assert!(s.chars().all(|c| c.is_ascii_alphanumeric()));
+}
+
+#[tokio::test]
+async fn monitor_crud_validation_and_side_effects() {
+    let _g = LOCK.lock().await;
+    let mut ctx = setup().await;
+    let name = unique("mon");
+
+    let (st, err) = ctx
+        .call(
+            "POST",
+            "/api/monitors",
+            Some(json!({"name": name, "interval": 0})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(err["error"], "Interval cannot be less than 1 seconds");
+    let (st, _) = ctx
+        .call(
+            "POST",
+            "/api/monitors",
+            Some(json!({"name": name, "type": "nope"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = ctx
+        .call("POST", "/api/monitors", Some(json!({"name": "  "})))
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = ctx
+        .call(
+            "POST",
+            "/api/monitors",
+            Some(json!({"name": name, "notification_ids": [i64::MAX]})),
+        )
+        .await;
+    assert_eq!(
+        st,
+        StatusCode::BAD_REQUEST,
+        "unknown notification id is a validation error"
+    );
+    ctx.commands();
+
+    let (st, m) = ctx
+        .call(
+            "POST",
+            "/api/monitors",
+            Some(json!({"name": name, "url": "https://example.com"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{m}");
+    let id = m["id"].as_i64().expect("id");
+    assert_eq!(ctx.commands(), vec![EngineCmd::Restart(id)]);
+    assert!(
+        ctx.events()
+            .iter()
+            .any(|e| matches!(e, LiveEvent::MonitorChanged(m) if m.id == id))
+    );
+
+    let (_, push) = ctx
+        .call(
+            "POST",
+            "/api/monitors",
+            Some(json!({"name": unique("push"), "type": "push"})),
+        )
+        .await;
+    assert_eq!(push["push_token"].as_str().map(str::len), Some(32));
+
+    let (_, tag) = ctx
+        .call(
+            "POST",
+            "/api/tags",
+            Some(json!({"name": unique("tag"), "color": "#fff"})),
+        )
+        .await;
+    let (_, notif) = ctx
+        .call(
+            "POST",
+            "/api/notifications",
+            Some(json!({"name": unique("n"), "provider": "echo", "active": true})),
+        )
+        .await;
+    ctx.commands();
+    let mut edit = m.clone();
+    edit["name"] = json!(format!("{name}-edited"));
+    edit["active"] = json!(false); // ignored: edit keeps the active state
+    edit["notification_ids"] = json!([notif["id"]]);
+    edit["tags"] = json!([{"tag_id": tag["id"], "value": "v1"}]);
+    let (st, m2) = ctx
+        .call("PUT", &format!("/api/monitors/{id}"), Some(edit))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{m2}");
+    assert_eq!(m2["active"], true);
+    assert_eq!(m2["notification_ids"], json!([notif["id"]]));
+    assert_eq!(m2["tags"][0]["name"], tag["name"]);
+    assert_eq!(m2["tags"][0]["value"], "v1");
+    assert_eq!(ctx.commands(), vec![EngineCmd::Restart(id)]);
+
+    let (st, _) = ctx
+        .call("POST", &format!("/api/monitors/{id}/pause"), None)
+        .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    assert_eq!(ctx.commands(), vec![EngineCmd::Stop(id)]);
+    let (_, m3) = ctx.call("GET", &format!("/api/monitors/{id}"), None).await;
+    assert_eq!(m3["active"], false);
+    ctx.call("POST", &format!("/api/monitors/{id}/resume"), None)
+        .await;
+    assert_eq!(ctx.commands(), vec![EngineCmd::Restart(id)]);
+
+    let (st, _) = ctx
+        .call("DELETE", &format!("/api/monitors/{id}"), None)
+        .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    assert_eq!(ctx.commands(), vec![EngineCmd::Stop(id)]);
+    assert!(
+        ctx.events()
+            .iter()
+            .any(|e| matches!(e, LiveEvent::MonitorDeleted { id: d } if *d == id))
+    );
+    let (st, _) = ctx.call("GET", &format!("/api/monitors/{id}"), None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = ctx
+        .call("POST", &format!("/api/monitors/{id}/pause"), None)
+        .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn group_parent_cycles_and_delete_modes() {
+    let _g = LOCK.lock().await;
+    let mut ctx = setup().await;
+    let (_, group) = ctx
+        .call(
+            "POST",
+            "/api/monitors",
+            Some(json!({"name": unique("g"), "type": "group"})),
+        )
+        .await;
+    let gid = group["id"].as_i64().expect("group id");
+    let (_, child) = ctx
+        .call(
+            "POST",
+            "/api/monitors",
+            Some(json!({"name": unique("c"), "type": "group", "parent_id": gid})),
+        )
+        .await;
+    let cid = child["id"].as_i64().expect("child id");
+    let (_, leaf) = ctx
+        .call(
+            "POST",
+            "/api/monitors",
+            Some(json!({"name": unique("l"), "parent_id": cid})),
+        )
+        .await;
+    let lid = leaf["id"].as_i64().expect("leaf id");
+
+    let mut g = group.clone();
+    g["parent_id"] = json!(lid);
+    let (st, err) = ctx
+        .call("PUT", &format!("/api/monitors/{gid}"), Some(g.clone()))
+        .await;
+    assert_eq!(
+        (st, err["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("Invalid Monitor Group"))
+    );
+    g["parent_id"] = json!(gid);
+    let (st, _) = ctx
+        .call("PUT", &format!("/api/monitors/{gid}"), Some(g))
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Turning the middle group into a plain monitor releases its children.
+    let mut c = child.clone();
+    c["type"] = json!("http");
+    ctx.call("PUT", &format!("/api/monitors/{cid}"), Some(c))
+        .await;
+    let (_, leaf) = ctx.call("GET", &format!("/api/monitors/{lid}"), None).await;
+    assert_eq!(leaf["parent_id"], Value::Null);
+
+    // Delete group without children: child is unlinked. With delete_children: subtree goes.
+    let (_, g2) = ctx
+        .call(
+            "POST",
+            "/api/monitors",
+            Some(json!({"name": unique("g2"), "type": "group"})),
+        )
+        .await;
+    let g2id = g2["id"].as_i64().expect("id");
+    let (_, k) = ctx
+        .call(
+            "POST",
+            "/api/monitors",
+            Some(json!({"name": unique("k"), "parent_id": g2id})),
+        )
+        .await;
+    ctx.call("DELETE", &format!("/api/monitors/{g2id}"), None)
+        .await;
+    let (_, k) = ctx
+        .call("GET", &format!("/api/monitors/{}", k["id"]), None)
+        .await;
+    assert_eq!(k["parent_id"], Value::Null);
+
+    let (_, k2) = ctx
+        .call(
+            "POST",
+            "/api/monitors",
+            Some(json!({"name": unique("k2"), "parent_id": gid})),
+        )
+        .await;
+    ctx.commands();
+    let (st, _) = ctx
+        .call(
+            "DELETE",
+            &format!("/api/monitors/{gid}?delete_children=true"),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let k2id = k2["id"].as_i64().expect("id");
+    assert!(ctx.commands().contains(&EngineCmd::Stop(k2id)));
+    let (st, _) = ctx
+        .call("GET", &format!("/api/monitors/{k2id}"), None)
+        .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn heartbeat_queries_and_clearing() {
+    let _g = LOCK.lock().await;
+    let mut ctx = setup().await;
+    let (_, m) = ctx
+        .call("POST", "/api/monitors", Some(json!({"name": unique("hb")})))
+        .await;
+    let id = m["id"].as_i64().expect("id");
+    for i in 0..5 {
+        sqlx::query(
+            "INSERT INTO heartbeats (monitor_id, status, msg, time, important) VALUES ($1, $2, 'm', now() - make_interval(mins => $3), $4)",
+        )
+        .bind(id)
+        .bind((i % 2) as i16)
+        .bind(i)
+        .bind(i < 3)
+        .execute(&ctx.state.db)
+        .await
+        .expect("insert beat");
+    }
+    let (_, beats) = ctx
+        .call(
+            "GET",
+            &format!("/api/monitors/{id}/heartbeats?limit=2"),
+            None,
+        )
+        .await;
+    let beats = beats.as_array().expect("array");
+    assert_eq!(beats.len(), 2);
+    assert!(
+        beats[0]["time"].as_str() > beats[1]["time"].as_str(),
+        "newest first"
+    );
+
+    let (_, page) = ctx
+        .call(
+            "GET",
+            &format!("/api/monitors/{id}/important-heartbeats?page=2&per_page=2"),
+            None,
+        )
+        .await;
+    assert_eq!(page["total"], 3);
+    assert_eq!(page["items"].as_array().map(Vec::len), Some(1));
+
+    let (_, latest) = ctx
+        .call("GET", "/api/heartbeats/latest?limit=3", None)
+        .await;
+    let mine = latest[id.to_string()].as_array().expect("monitor beats");
+    assert_eq!(mine.len(), 3);
+    assert!(
+        mine[0]["time"].as_str() < mine[2]["time"].as_str(),
+        "oldest first"
+    );
+
+    ctx.call("DELETE", &format!("/api/monitors/{id}/events"), None)
+        .await;
+    let (_, page) = ctx
+        .call(
+            "GET",
+            &format!("/api/monitors/{id}/important-heartbeats"),
+            None,
+        )
+        .await;
+    assert_eq!(page["total"], 0);
+
+    ctx.commands();
+    ctx.call("DELETE", &format!("/api/monitors/{id}/heartbeats"), None)
+        .await;
+    assert_eq!(ctx.commands(), vec![EngineCmd::Restart(id)]);
+    let (_, beats) = ctx
+        .call("GET", &format!("/api/monitors/{id}/heartbeats"), None)
+        .await;
+    assert_eq!(beats, json!([]));
+
+    let (st, _) = ctx
+        .call("GET", &format!("/api/monitors/{id}/chart?hours=0"), None)
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = ctx
+        .call("GET", &format!("/api/monitors/{id}/uptime"), None)
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = ctx.call("DELETE", "/api/statistics", None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn notifications_apply_existing_and_test() {
+    let _g = LOCK.lock().await;
+    let mut ctx = setup().await;
+    let (_, m) = ctx
+        .call("POST", "/api/monitors", Some(json!({"name": unique("nm")})))
+        .await;
+    let (st, _) = ctx
+        .call(
+            "POST",
+            "/api/notifications",
+            Some(json!({"name": "x", "provider": "nope"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let name = unique("notif");
+    let (st, n) = ctx
+        .call(
+            "POST",
+            "/api/notifications",
+            Some(json!({"name": name, "provider": "echo", "apply_existing": true})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(n.get("apply_existing").is_none());
+    assert!(ctx.events().contains(&LiveEvent::NotificationsChanged));
+    let (_, m) = ctx
+        .call("GET", &format!("/api/monitors/{}", m["id"]), None)
+        .await;
+    assert!(
+        m["notification_ids"]
+            .as_array()
+            .expect("ids")
+            .contains(&n["id"])
+    );
+
+    let (st, msg) = ctx
+        .call(
+            "POST",
+            "/api/notifications/test",
+            Some(json!({"name": name, "provider": "echo"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(msg["msg"], format!("sent: {name} Testing"));
+
+    let uri = format!("/api/notifications/{}", n["id"]);
+    assert_eq!(
+        ctx.call("DELETE", &uri, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        ctx.call("DELETE", &uri, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        ctx.call("PUT", &uri, Some(json!({"name": "a", "provider": "echo"})))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn proxies_default_and_apply_existing() {
+    let _g = LOCK.lock().await;
+    let mut ctx = setup().await;
+    let (st, err) = ctx
+        .call(
+            "POST",
+            "/api/proxies",
+            Some(json!({"protocol": "ftp", "host": "h", "port": 1})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(
+        err["error"]
+            .as_str()
+            .is_some_and(|e| e.starts_with("Unsupported proxy protocol"))
+    );
+    let (_, m) = ctx
+        .call("POST", "/api/monitors", Some(json!({"name": unique("pm")})))
+        .await;
+    let mid = m["id"].as_i64().expect("id");
+    let (_, p1) = ctx
+        .call(
+            "POST",
+            "/api/proxies",
+            Some(json!({"protocol": "http", "host": "a", "port": 8080, "is_default": true})),
+        )
+        .await;
+    ctx.commands();
+    let (_, p2) = ctx
+        .call(
+            "POST",
+            "/api/proxies",
+            Some(json!({"protocol": "socks5", "host": "b", "port": 1080, "is_default": true, "apply_existing": true})),
+        )
+        .await;
+    assert!(ctx.commands().contains(&EngineCmd::Restart(mid)));
+    let (_, list) = ctx.call("GET", "/api/proxies", None).await;
+    let defaults: Vec<&Value> = list
+        .as_array()
+        .expect("list")
+        .iter()
+        .filter(|p| p["is_default"] == true)
+        .collect();
+    assert_eq!(defaults.len(), 1);
+    assert_eq!(defaults[0]["id"], p2["id"]);
+    let (_, m) = ctx.call("GET", &format!("/api/monitors/{mid}"), None).await;
+    assert_eq!(m["proxy_id"], p2["id"]);
+
+    ctx.call("DELETE", &format!("/api/proxies/{}", p2["id"]), None)
+        .await;
+    let (_, m) = ctx.call("GET", &format!("/api/monitors/{mid}"), None).await;
+    assert_eq!(m["proxy_id"], Value::Null);
+    assert_eq!(
+        ctx.call("DELETE", &format!("/api/proxies/{}", p2["id"]), None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    ctx.call("DELETE", &format!("/api/proxies/{}", p1["id"]), None)
+        .await;
+}
+
+#[tokio::test]
+async fn docker_host_test_over_tcp() {
+    let _g = LOCK.lock().await;
+    let ctx = setup().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let fake = Router::new().route(
+        "/containers/json",
+        axum::routing::get(|| async { axum::Json(json!([{"Id": "1", "ImageID": "sha256:x"}])) }),
+    );
+    tokio::spawn(async move { axum::serve(listener, fake).await });
+    let host = json!({"name": "d", "docker_type": "tcp", "docker_daemon": format!("tcp://{addr}")});
+    let (st, msg) = ctx.call("POST", "/api/docker-hosts/test", Some(host)).await;
+    assert_eq!(st, StatusCode::OK, "{msg}");
+    assert_eq!(
+        msg["msg"],
+        "Connected Successfully. Amount of containers: 1"
+    );
+    let (st, _) = ctx
+        .call(
+            "POST",
+            "/api/docker-hosts",
+            Some(json!({"name": "d", "docker_type": "x", "docker_daemon": "y"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = ctx
+        .call(
+            "POST",
+            "/api/remote-browsers/test",
+            Some(json!({"name": "b", "url": "http://x"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn maintenance_validation_and_engine_signal() {
+    let _g = LOCK.lock().await;
+    let mut ctx = setup().await;
+    let (st, _) = ctx
+        .call(
+            "POST",
+            "/api/maintenance",
+            Some(json!({"title": "t", "strategy": "cron", "cron": "bad", "duration": 5})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = ctx
+        .call(
+            "POST",
+            "/api/maintenance",
+            Some(json!({"title": "t", "strategy": "manual", "timezone": "Mars/Base"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = ctx
+        .call(
+            "POST",
+            "/api/maintenance",
+            Some(json!({"title": "t", "strategy": "recurring-weekday", "start_time": "25:00", "end_time": "01:00"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (_, m) = ctx
+        .call("POST", "/api/monitors", Some(json!({"name": unique("mm")})))
+        .await;
+    ctx.commands();
+    let body = json!({"title": unique("maint"), "strategy": "cron", "cron": "0 3 * * *", "duration": 60,
+        "timezone": "Europe/Berlin", "active": true, "monitor_ids": [m["id"]]});
+    let (st, mt) = ctx.call("POST", "/api/maintenance", Some(body)).await;
+    assert_eq!(st, StatusCode::OK, "{mt}");
+    assert_eq!(mt["monitor_ids"], json!([m["id"]]));
+    assert!(!mt["status"].as_str().unwrap_or_default().is_empty());
+    assert_eq!(ctx.commands(), vec![EngineCmd::MaintenanceChanged]);
+    let id = mt["id"].as_i64().expect("id");
+    ctx.call("POST", &format!("/api/maintenance/{id}/pause"), None)
+        .await;
+    let (_, mt) = ctx
+        .call("GET", &format!("/api/maintenance/{id}"), None)
+        .await;
+    assert_eq!(mt["active"], false);
+    assert_eq!(
+        ctx.call("DELETE", &format!("/api/maintenance/{id}"), None)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        ctx.call("GET", &format!("/api/maintenance/{id}"), None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn status_pages_groups_domains_and_incidents() {
+    let _g = LOCK.lock().await;
+    let ctx = setup().await;
+    let (st, _) = ctx
+        .call(
+            "POST",
+            "/api/status-pages",
+            Some(json!({"slug": "bad slug", "title": "t"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let slug = unique("sp");
+    let (st, sp) = ctx
+        .call(
+            "POST",
+            "/api/status-pages",
+            Some(json!({"slug": slug.to_uppercase(), "title": "Page"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{sp}");
+    assert_eq!(sp["slug"], slug, "slug is lower-cased");
+    let (st, _) = ctx
+        .call(
+            "POST",
+            "/api/status-pages",
+            Some(json!({"slug": slug, "title": "Page"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    let other = unique("sp");
+    ctx.call(
+        "POST",
+        "/api/status-pages",
+        Some(json!({"slug": other, "title": "Other"})),
+    )
+    .await;
+
+    let (_, m) = ctx
+        .call(
+            "POST",
+            "/api/monitors",
+            Some(json!({"name": unique("spm")})),
+        )
+        .await;
+    let domain = format!("{}.example.com", unique("d"));
+    let mut page = sp.clone();
+    page["domain_names"] = json!([domain, " "]);
+    page["groups"] = json!([{"name": "G1", "monitors": [{"monitor_id": m["id"], "send_url": true}]}, {"name": "G2"}]);
+    let (st, saved) = ctx
+        .call(
+            "PUT",
+            &format!("/api/status-pages/{slug}"),
+            Some(page.clone()),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{saved}");
+    assert_eq!(saved["domain_names"], json!([domain]));
+    assert_eq!(saved["groups"].as_array().map(Vec::len), Some(2));
+    assert_eq!(saved["groups"][0]["monitors"][0]["monitor_id"], m["id"]);
+
+    // Re-save keeping only G2 (by id): G1 is removed.
+    page["groups"] = json!([saved["groups"][1]]);
+    let (_, saved2) = ctx
+        .call(
+            "PUT",
+            &format!("/api/status-pages/{slug}"),
+            Some(page.clone()),
+        )
+        .await;
+    assert_eq!(saved2["groups"].as_array().map(Vec::len), Some(1));
+    assert_eq!(saved2["groups"][0]["id"], saved["groups"][1]["id"]);
+
+    // The domain moves to the other page.
+    let (_, mut o) = ctx
+        .call("GET", &format!("/api/status-pages/{other}"), None)
+        .await;
+    o["domain_names"] = json!([domain]);
+    ctx.call("PUT", &format!("/api/status-pages/{other}"), Some(o))
+        .await;
+    let (_, p) = ctx
+        .call("GET", &format!("/api/status-pages/{slug}"), None)
+        .await;
+    assert_eq!(p["domain_names"], json!([]));
+
+    page["icon"] = json!("data:image/jpeg;base64,AAAA");
+    let (st, err) = ctx
+        .call("PUT", &format!("/api/status-pages/{slug}"), Some(page))
+        .await;
+    assert_eq!(
+        (st, err["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("Only allowed PNG logo."))
+    );
+
+    let base = format!("/api/status-pages/{slug}/incidents");
+    let (st, err) = ctx
+        .call("POST", &base, Some(json!({"title": "t", "content": " "})))
+        .await;
+    assert_eq!(
+        (st, err["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("Please input content"))
+    );
+    let (st, inc) = ctx
+        .call(
+            "POST",
+            &base,
+            Some(json!({"title": "t", "content": "c", "style": "weird"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{inc}");
+    assert_eq!(
+        (inc["style"].as_str(), inc["pin"].as_bool()),
+        (Some("warning"), Some(true))
+    );
+    let iid = inc["id"].as_i64().expect("id");
+    ctx.call("POST", &format!("/api/incidents/{iid}/resolve"), None)
+        .await;
+    let (_, list) = ctx.call("GET", &base, None).await;
+    assert_eq!(
+        (list[0]["resolved"].as_bool(), list[0]["pin"].as_bool()),
+        (Some(true), Some(false))
+    );
+
+    kuma_state::set_setting(
+        &ctx.state.db,
+        "entryPage",
+        &json!(format!("statusPage-{slug}")),
+    )
+    .await
+    .expect("setting");
+    assert_eq!(
+        ctx.call("DELETE", &format!("/api/status-pages/{slug}"), None)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let entry = kuma_state::get_setting(&ctx.state.db, "entryPage")
+        .await
+        .expect("setting");
+    assert_eq!(entry, Some(json!("dashboard")));
+    assert_eq!(
+        ctx.call("GET", &format!("/api/status-pages/{slug}"), None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    ctx.call("DELETE", &format!("/api/status-pages/{other}"), None)
+        .await;
+}
+
+#[tokio::test]
+async fn backup_roundtrip_skip_and_overwrite() {
+    let _g = LOCK.lock().await;
+    let mut ctx = setup().await;
+    let (_, tag) = ctx
+        .call(
+            "POST",
+            "/api/tags",
+            Some(json!({"name": unique("bt"), "color": "red"})),
+        )
+        .await;
+    let (_, notif) = ctx
+        .call(
+            "POST",
+            "/api/notifications",
+            Some(json!({"name": unique("bn"), "provider": "echo"})),
+        )
+        .await;
+    let (_, group) = ctx
+        .call(
+            "POST",
+            "/api/monitors",
+            Some(json!({"name": unique("bg"), "type": "group"})),
+        )
+        .await;
+    let (_, m) = ctx
+        .call(
+            "POST",
+            "/api/monitors",
+            Some(json!({"name": unique("bm"), "parent_id": group["id"], "notification_ids": [notif["id"]],
+                "tags": [{"tag_id": tag["id"], "value": "x"}]})),
+        )
+        .await;
+    let slug = unique("bsp");
+    ctx.call(
+        "POST",
+        "/api/status-pages",
+        Some(json!({"slug": slug, "title": "B"})),
+    )
+    .await;
+    let (_, mut sp) = ctx
+        .call("GET", &format!("/api/status-pages/{slug}"), None)
+        .await;
+    sp["groups"] = json!([{"name": "g", "monitors": [{"monitor_id": m["id"]}]}]);
+    ctx.call("PUT", &format!("/api/status-pages/{slug}"), Some(sp))
+        .await;
+
+    let (st, backup) = ctx.call("GET", "/api/backup/export", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let monitors_before = backup["monitors"].as_array().map(Vec::len);
+
+    // Skip mode: everything already exists, nothing is duplicated.
+    let (st, err) = ctx
+        .call(
+            "POST",
+            "/api/backup/import",
+            Some(json!({"data": backup, "mode": "skip"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{err}");
+    let (_, list) = ctx.call("GET", "/api/monitors", None).await;
+    assert_eq!(list.as_array().map(Vec::len), monitors_before);
+    assert_eq!(
+        ctx.call(
+            "POST",
+            "/api/backup/import",
+            Some(json!({"data": {}, "mode": "merge"}))
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (st, err) = ctx
+        .call(
+            "POST",
+            "/api/backup/import",
+            Some(json!({"data": {}, "mode": "overwrite"})),
+        )
+        .await;
+    assert_eq!(
+        (st, err["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("Invalid backup file"))
+    );
+
+    // Overwrite: new ids, references remapped.
+    ctx.commands();
+    let (st, err) = ctx
+        .call(
+            "POST",
+            "/api/backup/import",
+            Some(json!({"data": backup, "mode": "overwrite"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{err}");
+    let cmds = ctx.commands();
+    assert!(cmds.contains(&EngineCmd::Stop(m["id"].as_i64().expect("id"))));
+    assert!(cmds.contains(&EngineCmd::MaintenanceChanged));
+    let (_, list) = ctx.call("GET", "/api/monitors", None).await;
+    let list = list.as_array().expect("list");
+    assert_eq!(Some(list.len()), monitors_before);
+    let new_m = list
+        .iter()
+        .find(|x| x["name"] == m["name"])
+        .expect("imported monitor");
+    let new_g = list
+        .iter()
+        .find(|x| x["name"] == group["name"])
+        .expect("imported group");
+    assert_ne!(new_m["id"], m["id"]);
+    assert_eq!(new_m["parent_id"], new_g["id"]);
+    assert_eq!(new_m["tags"][0]["value"], "x");
+    assert_eq!(new_m["notification_ids"].as_array().map(Vec::len), Some(1));
+    let (_, sp) = ctx
+        .call("GET", &format!("/api/status-pages/{slug}"), None)
+        .await;
+    assert_eq!(sp["groups"][0]["monitors"][0]["monitor_id"], new_m["id"]);
+}
+
+#[tokio::test]
+async fn server_info_and_catalogues() {
+    let _g = LOCK.lock().await;
+    let ctx = setup().await;
+    let (_, info) = ctx.call("GET", "/api/server-info", None).await;
+    assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
+    assert!(
+        !info["server_timezone"]
+            .as_str()
+            .unwrap_or_default()
+            .is_empty()
+    );
+    let (_, types) = ctx.call("GET", "/api/monitor-types", None).await;
+    assert_eq!(types.as_array().map(Vec::len), Some(3));
+    let (_, providers) = ctx.call("GET", "/api/notification-providers", None).await;
+    assert_eq!(providers[0]["id"], "echo");
+    let (_, size) = ctx.call("GET", "/api/database/size", None).await;
+    assert!(size["bytes"].as_i64().unwrap_or_default() > 0);
+    assert_eq!(
+        ctx.call("POST", "/api/database/shrink", None).await.0,
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+async fn malformed_bodies_are_400_api_errors() {
+    let _g = LOCK.lock().await;
+    let ctx = setup().await;
+    for body in [
+        json!({"name": "x", "interval": "x"}),
+        json!({"name": "x", "accepted_statuscodes": [200]}),
+    ] {
+        let (st, err) = ctx.call("POST", "/api/monitors", Some(body)).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert!(
+            err["error"].as_str().is_some_and(|e| !e.is_empty()),
+            "{err}"
+        );
+    }
+}
+
+// Ported from upstream test/backend-test/test-docker.js (response validation part).
+#[test]
+fn docker_container_list_validation() {
+    use crate::infra::container_count;
+    assert_eq!(container_count(b"[]").ok(), Some(0));
+    assert_eq!(
+        container_count(br#"[{"Id":"container-1","ImageID":"image-1"},{"Id":"container-2","ImageID":"image-2"}]"#).ok(),
+        Some(2)
+    );
+    let invalid = "Invalid Docker response, is it Docker really a daemon?";
+    for body in [
+        &br#"{"message":"not a container list"}"#[..],
+        br#"[{"Id":"container-1"}]"#,
+    ] {
+        assert_eq!(
+            container_count(body)
+                .err()
+                .map(|e| e.to_string())
+                .as_deref(),
+            Some(invalid)
+        );
+    }
+}
+
+#[tokio::test]
+async fn raw_http_get_parses_status_and_body() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    for (response, expect) in [
+        (
+            "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n[]",
+            Ok("[]"),
+        ),
+        (
+            "HTTP/1.0 404 Not Found\r\n\r\nnope",
+            Err("Docker daemon returned: HTTP/1.0 404 Not Found"),
+        ),
+    ] {
+        let (client, mut server) = tokio::io::duplex(4096);
+        let srv = tokio::spawn(async move {
+            let mut req = [0u8; 1024];
+            let n = server.read(&mut req).await.expect("read");
+            assert!(
+                String::from_utf8_lossy(&req[..n])
+                    .starts_with("GET /containers/json?all=true HTTP/1.0\r\n")
+            );
+            server.write_all(response.as_bytes()).await.expect("write");
+        });
+        let got = crate::infra::raw_http_get(client, "/containers/json?all=true").await;
+        srv.await.expect("server");
+        match expect {
+            Ok(body) => assert_eq!(got.ok().as_deref(), Some(body.as_bytes())),
+            Err(msg) => assert_eq!(got.err().map(|e| e.to_string()).as_deref(), Some(msg)),
+        }
+    }
+}
+
+#[tokio::test]
+async fn websocket_forwards_live_events_and_remote_browser_test_connects() {
+    use futures::StreamExt;
+    let _g = LOCK.lock().await;
+    let ctx = setup().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let url = format!("ws://{}/api/ws", listener.local_addr().expect("addr"));
+    let app = ctx.app.clone();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+
+    let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str())
+        .await
+        .expect("ws connect");
+    // The subscription starts in the upgrade task; resend until the frame arrives.
+    let frame = loop {
+        ctx.state
+            .events
+            .send(LiveEvent::MonitorDeleted { id: 42 })
+            .ok();
+        if let Ok(Some(msg)) =
+            tokio::time::timeout(std::time::Duration::from_millis(200), ws.next()).await
+        {
+            break msg.expect("frame");
+        }
+    };
+    let v: Value = serde_json::from_str(frame.to_text().expect("text")).expect("json");
+    assert_eq!(v, json!({"event": "monitor_deleted", "data": {"id": 42}}));
+
+    let msg = crate::infra::test_browser(&kuma_core::RemoteBrowser {
+        id: 0,
+        name: "b".into(),
+        url,
+    })
+    .await;
+    assert_eq!(
+        msg.ok().map(|m| m.msg).as_deref(),
+        Some("Connected Successfully.")
+    );
+}

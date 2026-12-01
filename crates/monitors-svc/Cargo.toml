@@ -15,3 +15,24 @@ serde_json = { workspace = true }
 chrono = { workspace = true }
 url = { workspace = true }
 tracing = { workspace = true }
+sqlx = { workspace = true, features = ["mysql"] }
+tiberius = { version = "0.13.0", default-features = false, features = ["rustls", "tds73"] }
+tokio-util = { version = "0.7.20", features = ["compat"] }
+mongodb = "3.10.2"
+jsonata-core = { version = "2.3.0", default-features = false }
+redis = { version = "1.8.3", default-features = false, features = ["tokio-comp", "tokio-rustls-comp", "tls-rustls-insecure"] }
+rumqttc = { version = "0.25.1", features = ["websocket"] }
+md-5 = "0.11.0"
+rand = { workspace = true }
+futures = { workspace = true }
+russh = "0.65.4"
+russh-sftp = "4.0.0"
+rskafka = { version = "0.6.0", default-features = false, features = ["transport-tls"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+webpki-roots = "1"
+gamedig = "0.9.0"
+chromiumoxide = "0.9.1"
+oracle = { version = "0.6.3", optional = true }
+
+[features]
+oracle = ["dep:oracle"]

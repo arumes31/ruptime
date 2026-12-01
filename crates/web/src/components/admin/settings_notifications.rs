@@ -1,0 +1,236 @@
+//! Settings > Notifications (upstream components/settings/Notifications.vue + NotificationDialog.vue).
+//! OWNER: web-admin agent.
+use super::common::{add_expiry_day, options, settings_ctx, unique_default_name};
+use crate::components::confirm::{confirm};
+use crate::components::toast::{toast_error, toast_success, toast_result};
+use crate::components::field_form::{apply_defaults, validate, FieldForm};
+use crate::components::modal::{Modal};
+use crate::api;
+use kuma_core::{JsonMap, Notification, ProviderInfo};
+use crate::i18n::t;
+use crate::components::icons::Icon;
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use serde_json::Value;
+
+/// Body for POST/PUT: `apply_existing` is skip_serializing on the DTO, so it is added by hand.
+fn notification_body(n: &Notification) -> Value {
+    let mut v = serde_json::to_value(n).unwrap_or(Value::Null);
+    if let Value::Object(m) = &mut v {
+        m.insert("apply_existing".into(), n.apply_existing.into());
+    }
+    v
+}
+
+#[component]
+pub fn NotificationsSettings() -> impl IntoView {
+    let list = RwSignal::new(Vec::<Notification>::new());
+    let providers = RwSignal::new(Vec::<ProviderInfo>::new());
+    let load = move || spawn_local(async move {
+        match api::get::<Vec<Notification>>("/api/notifications").await {
+            Ok(l) => list.set(l),
+            Err(e) => toast_error(e),
+        }
+    });
+    load();
+    spawn_local(async move {
+        match api::get::<Vec<ProviderInfo>>("/api/notification-providers").await {
+            Ok(mut p) => {
+                p.sort_by_key(|p| p.name.to_lowercase());
+                providers.set(p)
+            }
+            Err(e) => toast_error(e),
+        }
+    });
+
+    let open = RwSignal::new(false);
+    let edit = RwSignal::new(Notification::default());
+    let config = RwSignal::new(JsonMap::new());
+    let processing = RwSignal::new(false);
+    let provider_name = move |id: &str| {
+        providers.with_untracked(|p| p.iter().find(|p| p.id == id).map(|p| p.name.clone())).unwrap_or_else(|| id.to_string())
+    };
+    let existing_names = move || list.with_untracked(|l| l.iter().map(|n| n.name.clone()).collect::<Vec<_>>());
+    let show = move |n: Option<Notification>| {
+        let n = n.unwrap_or_else(|| {
+            let provider = providers.with_untracked(|p| {
+                p.iter().find(|p| p.id == "telegram").or(p.first()).map(|p| p.id.clone()).unwrap_or_default()
+            });
+            Notification { name: unique_default_name(&provider_name(&provider), &existing_names()), provider, active: true, ..Default::default() }
+        });
+        config.set(n.config.clone());
+        edit.set(Notification { apply_existing: false, ..n });
+        open.set(true);
+    };
+    let change_provider = move |to: String| {
+        let old_default = unique_default_name(&provider_name(&edit.get_untracked().provider), &existing_names());
+        edit.update(|n| {
+            if n.name.is_empty() || n.name == old_default {
+                n.name = unique_default_name(&provider_name(&to), &existing_names());
+            }
+            n.provider = to;
+        });
+    };
+    let provider_fields = move |id: &str| {
+        providers.with_untracked(|p| p.iter().find(|p| p.id == id).map(|p| p.fields.clone()).unwrap_or_default())
+    };
+    let current = move || {
+        let mut n = Notification { config: config.get_untracked(), ..edit.get_untracked() };
+        apply_defaults(&provider_fields(&n.provider), &mut n.config);
+        n
+    };
+    let submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let n = current();
+        if let Err(e) = validate(&provider_fields(&n.provider), &n.config) {
+            toast_error(e);
+            return;
+        }
+        processing.set(true);
+        spawn_local(async move {
+            let body = notification_body(&n);
+            let res = if n.id == 0 {
+                api::post::<_, Notification>("/api/notifications", &body).await
+            } else {
+                api::put::<_, Notification>(&format!("/api/notifications/{}", n.id), &body).await
+            };
+            processing.set(false);
+            let res = toast_result(res, "Saved.");
+            if res.is_ok() {
+                open.set(false);
+                load();
+            }
+        });
+    };
+    let test = move |_| {
+        let n = current();
+        processing.set(true);
+        spawn_local(async move {
+            let res = api::post::<_, Value>("/api/notifications/test", &notification_body(&n)).await;
+            processing.set(false);
+            match res {
+                Ok(v) => toast_success(v.get("msg").and_then(Value::as_str).unwrap_or("Sent Successfully.")),
+                Err(e) => toast_error(e),
+            }
+        });
+    };
+    let remove = move |_| {
+        let id = edit.get_untracked().id;
+        spawn_local(async move {
+            if !confirm("Are you sure want to delete this notification for all monitors?").await {
+                return;
+            }
+            let res = api::delete(&format!("/api/notifications/{id}")).await;
+            let res = toast_result(res, "Deleted.");
+            if res.is_ok() {
+                open.set(false);
+                load();
+            }
+        });
+    };
+    let fields = Signal::derive(move || {
+        let id = edit.with(|n| n.provider.clone());
+        providers.with(|p| p.iter().find(|p| p.id == id).map(|p| p.fields.clone()).unwrap_or_default())
+    });
+
+    view! {
+        <div class="notification-list my-4">
+            <p>{move || t(if list.with(Vec::is_empty) { "Not available, please setup." } else { "notificationDescription" })}</p>
+            <ul class="list-group mb-3">
+                <For each=move || list.get() key=|n| (n.id, n.name.clone()) let:n>
+                    {
+                        let nc = n.clone();
+                        view! {
+                            <li class="list-group-item">
+                                {n.name.clone()}
+                                {n.is_default.then(|| view! { <span class="badge bg-primary ms-2">{move || t("Default")}</span> })}
+                                <br/>
+                                <a href="#" on:click=move |ev| { ev.prevent_default(); show(Some(nc.clone())) }>{move || t("Edit")}</a>
+                            </li>
+                        }
+                    }
+                </For>
+            </ul>
+            <button class="btn btn-primary me-2" type="button" on:click=move |_| show(None)>{move || t("Setup Notification")}</button>
+        </div>
+        <ExpiryDays key="tlsExpiryNotifyDays" title="TLS Certificate Expiry"
+            description="HTTPS Monitors trigger notification when TLS certificate expires in:"/>
+        <ExpiryDays key="domainExpiryNotifyDays" title="Domain Name Expiry"
+            description="Trigger notification when domain names expires in:"/>
+
+        <Modal show=open title=Signal::derive(|| t("Setup Notification"))>
+            <form on:submit=submit>
+                <div class="mb-3">
+                    <label for="notification-type" class="form-label">{move || t("Notification Type")}</label>
+                    <select id="notification-type" class="form-select" prop:value=move || edit.with(|n| n.provider.clone())
+                        on:change=move |ev| change_provider(event_target_value(&ev))>
+                        {move || options(providers.with(|p| p.iter().map(|p| (p.id.clone(), p.name.clone())).collect()),
+                            Signal::derive(move || edit.with(|n| n.provider.clone())))}
+                    </select>
+                </div>
+                <div class="mb-3">
+                    <label for="notification-name" class="form-label">{move || t("Friendly Name")}</label>
+                    <input id="notification-name" class="form-control" required prop:value=move || edit.with(|n| n.name.clone())
+                        on:input=move |ev| edit.update(|n| n.name = event_target_value(&ev))/>
+                </div>
+                <FieldForm fields value=config/>
+                <div class="mb-3 form-check form-switch">
+                    <input id="notification-default" type="checkbox" class="form-check-input"
+                        prop:checked=move || edit.with(|n| n.is_default)
+                        on:change=move |ev| edit.update(|n| n.is_default = event_target_checked(&ev))/>
+                    <label class="form-check-label" for="notification-default">{move || t("Default enabled")}</label>
+                    <div class="form-text">{move || t("This notification will be enabled by default for new monitors.")}</div>
+                </div>
+                <div class="mb-3 form-check">
+                    <input id="notification-apply" type="checkbox" class="form-check-input"
+                        prop:checked=move || edit.with(|n| n.apply_existing)
+                        on:change=move |ev| edit.update(|n| n.apply_existing = event_target_checked(&ev))/>
+                    <label class="form-check-label" for="notification-apply">{move || t("Apply on all existing monitors")}</label>
+                </div>
+                <div class="d-flex gap-2">
+                    <Show when=move || edit.with(|n| n.id != 0)>
+                        <button type="button" class="btn btn-danger" disabled=move || processing.get() on:click=remove>{move || t("Delete")}</button>
+                    </Show>
+                    <button type="button" class="btn btn-warning" disabled=move || processing.get() on:click=test>{move || t("Test")}</button>
+                    <button type="submit" class="btn btn-primary" disabled=move || processing.get()>{move || t("Save")}</button>
+                </div>
+            </form>
+        </Modal>
+    }
+}
+
+/// Editor for a list of day counts stored in a settings key.
+#[component]
+fn ExpiryDays(key: &'static str, title: &'static str, description: &'static str) -> impl IntoView {
+    let ctx = settings_ctx();
+    let input = RwSignal::new(String::new());
+    let days = move || -> Vec<i64> { ctx.get(key).as_array().map(|a| a.iter().filter_map(Value::as_i64).collect()).unwrap_or_default() };
+    let add = move || {
+        let mut d = days();
+        if add_expiry_day(&mut d, &input.get_untracked()) {
+            ctx.set(key, d);
+            input.set(String::new());
+        }
+    };
+    view! {
+        <div class="my-4 pt-4">
+            <h5 class="my-4 settings-subheading">{move || t(title)}</h5>
+            <p>{move || t(description)}</p>
+            <div class="mt-1 mb-3 ps-2 cert-exp-days">
+                {move || days().into_iter().map(|day| view! {
+                    <div class="d-flex align-items-center justify-content-between cert-exp-day-row py-2">
+                        <span>{move || crate::i18n::tn("days", day)}</span>
+                        <button type="button" class="btn btn-outline-danger ms-2 py-1" title=move || t("Remove the expiry notification")
+                            on:click=move |_| ctx.set(key, days().into_iter().filter(|d| *d != day).collect::<Vec<_>>())><Icon name="x"/></button>
+                    </div>
+                }).collect_view()}
+            </div>
+            <div class="input-group mb-3">
+                <input type="number" min="1" step="1" class="form-control" placeholder="1 day" bind:value=input
+                    on:keydown=move |ev| if ev.key() == "Enter" { ev.prevent_default(); add() }/>
+                <button type="button" class="btn btn-outline-primary" title=move || t("Add a new expiry notification day") on:click=move |_| add()><Icon name="plus"/></button>
+            </div>
+            <button class="btn btn-primary" type="button" on:click=move |_| ctx.save(None, |_| ())>{move || t("Save")}</button>
+        </div>
+    }
+}

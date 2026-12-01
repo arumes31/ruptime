@@ -1,9 +1,127 @@
-//! Monitor type `mqtt`. Upstream reference: see port/MAP.md.
+//! Monitor type `mqtt`. Upstream: server/monitor-types/mqtt.js.
 use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::Field;
+use kuma_plugin::kuma_core::{ConditionVariable, Field, JsonMap, Monitor};
 use kuma_plugin::{CheckContext, CheckResult, MonitorType};
+use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS, Transport};
+use serde_json::Value;
+
+use crate::util::{cfg_str, has_conditions, interval_deadline, js_string, jsonata, string_number_var, string_var};
 
 pub struct Mqtt;
+
+#[derive(Debug, PartialEq)]
+enum Scheme {
+    Tcp,
+    Tls,
+    Ws,
+    Wss,
+}
+
+/// Upstream URL building: default `mqtt://`, websocket path only for ws(s).
+/// Returns (scheme, host, broker address for rumqttc).
+fn broker(hostname: &str, port: u16, ws_path: &str) -> (Scheme, String) {
+    let lower = hostname.to_ascii_lowercase();
+    let (scheme, rest) = [
+        ("mqtts://", Scheme::Tls),
+        ("https://", Scheme::Tls),
+        ("mqtt://", Scheme::Tcp),
+        ("http://", Scheme::Tcp),
+        ("wss://", Scheme::Wss),
+        ("ws://", Scheme::Ws),
+    ]
+    .into_iter()
+    .find(|(p, _)| lower.starts_with(p))
+    .map_or((Scheme::Tcp, hostname), |(p, s)| (s, &hostname[p.len()..]));
+    match scheme {
+        Scheme::Ws | Scheme::Wss => {
+            let path = if !ws_path.is_empty() && !ws_path.starts_with('/') { format!("/{ws_path}") } else { ws_path.to_string() };
+            let proto = if scheme == Scheme::Ws { "ws" } else { "wss" };
+            (scheme, format!("{proto}://{rest}:{port}{path}"))
+        }
+        _ => (scheme, rest.to_string()),
+    }
+}
+
+/// Connect, subscribe and wait for the first message: (topic, payload).
+async fn receive(m: &Monitor, topic: &str) -> anyhow::Result<(String, String)> {
+    let port = m.port.map_or(Ok(1883), u16::try_from).map_err(|_| anyhow::anyhow!("Invalid port"))?;
+    let (scheme, addr) = broker(m.hostname.as_deref().unwrap_or_default(), port, &cfg_str(m, "mqttWebsocketPath"));
+    let client_id = format!("uptime-kuma_{:08x}", rand::random::<u32>());
+    let mut opts = MqttOptions::new(client_id, addr, port);
+    let (user, pass) = (cfg_str(m, "mqttUsername"), cfg_str(m, "mqttPassword"));
+    if !user.is_empty() || !pass.is_empty() {
+        opts.set_credentials(user, pass);
+    }
+    match scheme {
+        Scheme::Tcp => {}
+        Scheme::Tls => {
+            opts.set_transport(Transport::tls_with_default_config());
+        }
+        Scheme::Ws => {
+            opts.set_transport(Transport::ws());
+        }
+        Scheme::Wss => {
+            opts.set_transport(Transport::wss_with_default_config());
+        }
+    }
+    let (client, mut events) = AsyncClient::new(opts, 10);
+    let wait = async {
+        loop {
+            match events.poll().await? {
+                Event::Incoming(Packet::ConnAck(_)) => {
+                    client.subscribe(topic, QoS::AtMostOnce).await.map_err(|_| anyhow::anyhow!("Cannot subscribe topic"))?;
+                }
+                Event::Incoming(Packet::Publish(p)) => {
+                    return Ok::<_, anyhow::Error>((p.topic.clone(), String::from_utf8_lossy(&p.payload).into_owned()));
+                }
+                _ => {}
+            }
+        }
+    };
+    let res = tokio::time::timeout(interval_deadline(m), wait).await;
+    let _ = client.try_disconnect();
+    res.map_err(|_| anyhow::anyhow!("Timeout, Message not received"))?
+}
+
+/// Everything after the message arrived (upstream `check` minus `mqttAsync`).
+fn evaluate(m: &Monitor, topic: &str, message: &str) -> anyhow::Result<CheckResult> {
+    let json_path = cfg_str(m, "jsonPath");
+    if has_conditions(m) {
+        let json_value = if json_path.is_empty() {
+            None
+        } else {
+            serde_json::from_str::<Value>(message).ok().and_then(|v| jsonata(&json_path, &v).ok().flatten())
+        };
+        let mut vars = JsonMap::new();
+        vars.insert("topic".into(), topic.into());
+        vars.insert("message".into(), message.into());
+        vars.insert("json_value".into(), json_value.map_or_else(String::new, |v| js_string(&v)).into());
+        // The engine evaluates `conditions` against `vars`.
+        return Ok(CheckResult { vars, ..CheckResult::up(format!("Topic: {topic}; Message: {message}"), None) });
+    }
+    match cfg_str(m, "mqttCheckType").as_str() {
+        "" | "keyword" => {
+            if message.contains(&cfg_str(m, "mqttSuccessMessage")) {
+                Ok(CheckResult::up(format!("Topic: {topic}; Message: {message}"), None))
+            } else {
+                anyhow::bail!("Message Mismatch - Topic: {}; Message: {message}", cfg_str(m, "mqttTopic"))
+            }
+        }
+        "json-query" => {
+            let parsed: Value = serde_json::from_str(message)?;
+            let result = jsonata(&json_path, &parsed)?;
+            if result.as_ref().map(js_string).as_deref() == Some(cfg_str(m, "expectedValue").as_str()) {
+                Ok(CheckResult::up("Message received, expected value is found", None))
+            } else {
+                anyhow::bail!(
+                    "Message received but value is not equal to expected value, value was: [{}]",
+                    result.as_ref().map_or_else(|| "undefined".into(), js_string)
+                )
+            }
+        }
+        _ => anyhow::bail!("Unknown MQTT Check Type"),
+    }
+}
 
 #[async_trait]
 impl MonitorType for Mqtt {
@@ -17,10 +135,86 @@ impl MonitorType for Mqtt {
         &["hostname", "port"]
     }
     fn fields(&self) -> Vec<Field> {
-        vec![]
+        vec![
+            Field::text("mqttUsername", "MQTT Username"),
+            Field::password("mqttPassword", "MQTT Password"),
+            Field::text("mqttTopic", "MQTT Topic").required().help("Topic to subscribe to; + and # wildcards are allowed."),
+            Field::text("mqttWebsocketPath", "MQTT WebSocket Path")
+                .help("Only used when the hostname starts with ws:// or wss://, e.g. /mqtt"),
+            Field::select("mqttCheckType", "MQTT Check Type", &[("keyword", "Keyword"), ("json-query", "Json Query")])
+                .required()
+                .default_value("keyword"),
+            Field::text("mqttSuccessMessage", "MQTT Success Keyword")
+                .help("Keyword check type: the message must contain this keyword."),
+            Field::text("jsonPath", "Json Query").help("Json Query check type (and condition variable json_value): JSONata expression."),
+            Field::text("expectedValue", "Expected Value").help("Json Query check type: expected result."),
+        ]
     }
-    async fn check(&self, _ctx: &CheckContext) -> anyhow::Result<CheckResult> {
-        // STUB
-        anyhow::bail!("monitor type 'mqtt' is not implemented yet")
+    fn supports_conditions(&self) -> bool {
+        true
+    }
+    fn condition_variables(&self) -> Vec<ConditionVariable> {
+        vec![string_var("topic"), string_var("message"), string_number_var("json_value")]
+    }
+    async fn check(&self, ctx: &CheckContext) -> anyhow::Result<CheckResult> {
+        let start = std::time::Instant::now();
+        let (topic, message) = receive(&ctx.monitor, &cfg_str(&ctx.monitor, "mqttTopic")).await?;
+        let mut r = evaluate(&ctx.monitor, &topic, &message)?;
+        r.ping = Some(crate::util::elapsed_ms(start));
+        Ok(r)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn mon(config: Value, conditions: Value) -> Monitor {
+        Monitor { kind: "mqtt".into(), config: config.as_object().cloned().unwrap_or_default(), conditions, ..Default::default() }
+    }
+
+    #[test]
+    fn broker_urls() {
+        assert_eq!(broker("localhost", 1883, ""), (Scheme::Tcp, "localhost".into()));
+        assert_eq!(broker("mqtts://h", 8883, ""), (Scheme::Tls, "h".into()));
+        assert_eq!(broker("ws://h", 9001, "mqtt"), (Scheme::Ws, "ws://h:9001/mqtt".into()));
+        assert_eq!(broker("wss://h", 443, "/ws"), (Scheme::Wss, "wss://h:443/ws".into()));
+    }
+
+    #[test]
+    fn keyword_check() {
+        let m = mon(json!({"mqttTopic": "test", "mqttSuccessMessage": "-> KEYWORD <-"}), json!([]));
+        assert_eq!(evaluate(&m, "test", "-> KEYWORD <-").unwrap().msg, "Topic: test; Message: -> KEYWORD <-");
+        assert_eq!(
+            evaluate(&m, "test", "-> foo <-").unwrap_err().to_string(),
+            "Message Mismatch - Topic: test; Message: -> foo <-"
+        );
+        let m = mon(json!({"mqttCheckType": "other"}), json!([]));
+        assert_eq!(evaluate(&m, "t", "x").unwrap_err().to_string(), "Unknown MQTT Check Type");
+    }
+
+    #[test]
+    fn json_query_check() {
+        let m = mon(json!({"mqttCheckType": "json-query", "jsonPath": "firstProp", "expectedValue": "present"}), json!([]));
+        assert_eq!(evaluate(&m, "t", r#"{"firstProp":"present"}"#).unwrap().msg, "Message received, expected value is found");
+        assert_eq!(
+            evaluate(&m, "t", r#"{"other":1}"#).unwrap_err().to_string(),
+            "Message received but value is not equal to expected value, value was: [undefined]"
+        );
+        assert_eq!(
+            evaluate(&m, "t", r#"{"firstProp":"wrong"}"#).unwrap_err().to_string(),
+            "Message received but value is not equal to expected value, value was: [wrong]"
+        );
+    }
+
+    #[test]
+    fn conditions_fill_vars() {
+        let cond = json!([{"type": "expression", "andOr": "and", "variable": "message", "operator": "contains", "value": "x"}]);
+        let m = mon(json!({"jsonPath": "a"}), cond);
+        let r = evaluate(&m, "t/1", r#"{"a":5}"#).unwrap();
+        assert_eq!(r.msg, r#"Topic: t/1; Message: {"a":5}"#);
+        assert_eq!(r.vars.get("topic"), Some(&json!("t/1")));
+        assert_eq!(r.vars.get("json_value"), Some(&json!("5")));
     }
 }

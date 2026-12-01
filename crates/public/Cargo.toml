@@ -20,3 +20,7 @@ thiserror = { workspace = true }
 kuma-auth = { workspace = true }
 kuma-engine = { workspace = true }
 base64 = { workspace = true }
+
+[dev-dependencies]
+reqwest = { workspace = true }
+tower = { workspace = true, features = ["util"] }

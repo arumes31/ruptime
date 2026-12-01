@@ -7,7 +7,6 @@ default-members = ["crates/server"]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-rust-version = "1.90"
 
 # Versions are pinned once here; crates use `dep = { workspace = true }`.
 # Crate-specific dependencies (driver crates etc.) may live in each crate's own Cargo.toml.

@@ -8,12 +8,23 @@ async fn finish<T: DeserializeOwned>(r: Result<Response, gloo_net::Error>) -> Re
     let r = r.map_err(|e| e.to_string())?;
     if !r.ok() {
         let status = r.status();
+        if status == 401 {
+            on_unauthorized();
+        }
         return Err(r.json::<ApiError>().await.map(|e| e.error).unwrap_or_else(|_| format!("HTTP {status}")));
     }
     if r.status() == 204 {
         return serde_json::from_str("null").map_err(|e| e.to_string());
     }
     r.json::<T>().await.map_err(|e| e.to_string())
+}
+
+/// Session expired or revoked: send pages behind login back to /login (public pages and the auth forms stay).
+fn on_unauthorized() {
+    let path = web_sys::window().and_then(|w| w.location().pathname().ok()).unwrap_or_default();
+    if !["/login", "/setup", "/status/"].iter().any(|p| path.starts_with(p)) {
+        crate::state::go_login();
+    }
 }
 
 pub async fn get<T: DeserializeOwned>(path: &str) -> Result<T, String> {

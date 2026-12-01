@@ -9,7 +9,7 @@ kuma-plugin = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true }
-reqwest = { workspace = true }
+reqwest = { workspace = true, features = ["query"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }
@@ -18,3 +18,9 @@ base64 = { workspace = true }
 sha2 = { workspace = true }
 hmac = { workspace = true }
 tracing = { workspace = true }
+lettre = { version = "0.11.24", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "rustls", "ring", "webpki-roots", "dkim", "hostname"] }
+web-push-native = "0.5.0"
+rsa = "0.9"
+
+[dev-dependencies]
+axum.workspace = true

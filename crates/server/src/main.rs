@@ -11,6 +11,8 @@ async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .init();
+    // Both ring and aws-lc-rs are linked; pick one process-wide so rustls never has to guess.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let config = Config::from_env()?;
     let db = kuma_state::connect(&config.database_url).await?;
 
@@ -45,6 +47,6 @@ async fn main() -> anyhow::Result<()> {
     let addr = format!("{}:{}", config.host, config.port);
     tracing::info!("listening on http://{addr}");
     let listener = tokio::net::TcpListener::bind(&addr).await?;
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
     Ok(())
 }

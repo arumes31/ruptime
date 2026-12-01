@@ -1,0 +1,407 @@
+//! Helpers shared by the admin pages: browser glue (timezones, dates, dialogs), small widgets and the pure logic
+//! that the pages test. OWNER: web-admin agent.
+use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+use crate::components::toast::{toast_error, toast_result};
+use kuma_core::{JsonMap, Status};
+use leptos::prelude::*;
+use serde_json::Value;
+use wasm_bindgen::{JsCast, JsValue};
+
+// ---------- browser glue ----------
+fn intl() -> Option<js_sys::Object> {
+    js_sys::Reflect::get(&js_sys::global(), &"Intl".into()).ok()?.dyn_into().ok()
+}
+
+/// IANA zones the browser knows (`Intl.supportedValuesOf("timeZone")`).
+pub fn timezone_list() -> Vec<String> {
+    let Some(intl) = intl() else { return vec![] };
+    let Ok(f) = js_sys::Reflect::get(&intl, &"supportedValuesOf".into()).and_then(|f| f.dyn_into::<js_sys::Function>())
+    else {
+        return vec![];
+    };
+    match f.call1(&intl, &"timeZone".into()).map(|v| js_sys::Array::from(&v)) {
+        Ok(a) => a.iter().filter_map(|v| v.as_string()).collect(),
+        Err(_) => vec![],
+    }
+}
+
+/// The browser's own zone.
+pub fn guess_timezone() -> String {
+    let dtf = js_sys::Intl::DateTimeFormat::new(&js_sys::Array::new(), &js_sys::Object::new());
+    js_sys::Reflect::get(&dtf.resolved_options(), &"timeZone".into())
+        .ok()
+        .and_then(|v| v.as_string())
+        .unwrap_or_else(|| "UTC".into())
+}
+
+/// Offset of `tz` from UTC at the instant `utc_ms`, in ms. Unknown zones count as UTC.
+pub fn tz_offset_ms(tz: &str, utc_ms: i64) -> i64 {
+    let opts = js_sys::Object::new();
+    for (k, v) in [
+        ("timeZone", tz),
+        ("hourCycle", "h23"),
+        ("year", "numeric"),
+        ("month", "2-digit"),
+        ("day", "2-digit"),
+        ("hour", "2-digit"),
+        ("minute", "2-digit"),
+        ("second", "2-digit"),
+    ] {
+        let _ = js_sys::Reflect::set(&opts, &k.into(), &v.into());
+    }
+    let dtf = js_sys::Intl::DateTimeFormat::new(&js_sys::Array::of1(&"en-US".into()), &opts);
+    let date = js_sys::Date::new(&JsValue::from_f64(utc_ms as f64));
+    let mut p = [0i64; 6];
+    for part in dtf.format_to_parts(&date).iter() {
+        let get = |k: &str| js_sys::Reflect::get(&part, &k.into()).ok().and_then(|v| v.as_string());
+        let idx = match get("type").as_deref() {
+            Some("year") => 0,
+            Some("month") => 1,
+            Some("day") => 2,
+            Some("hour") => 3,
+            Some("minute") => 4,
+            Some("second") => 5,
+            _ => continue,
+        };
+        p[idx] = get("value").and_then(|v| v.parse().ok()).unwrap_or(0);
+    }
+    let wall = NaiveDate::from_ymd_opt(p[0] as i32, p[1] as u32, p[2] as u32)
+        .and_then(|d| d.and_hms_opt(p[3] as u32, p[4] as u32, p[5] as u32));
+    match wall {
+        Some(w) => w.and_utc().timestamp_millis() - utc_ms.div_euclid(1000) * 1000,
+        None => 0,
+    }
+}
+
+/// Wall-clock time in a zone -> UTC instant, given the zone's offset function (ms at a UTC instant).
+pub fn wall_to_utc(wall: NaiveDateTime, offset: impl Fn(i64) -> i64) -> Option<DateTime<Utc>> {
+    let guess = wall.and_utc().timestamp_millis();
+    let first = guess - offset(guess);
+    // Second pass corrects guesses that landed on the other side of a DST switch.
+    let utc = guess - offset(first);
+    DateTime::from_timestamp_millis(utc)
+}
+
+pub fn utc_to_wall(t: DateTime<Utc>, offset: impl Fn(i64) -> i64) -> NaiveDateTime {
+    let ms = t.timestamp_millis();
+    DateTime::from_timestamp_millis(ms + offset(ms)).map(|d| d.naive_utc()).unwrap_or_else(|| t.naive_utc())
+}
+
+/// `<input type=datetime-local>` value format.
+pub const DATETIME_LOCAL: &str = "%Y-%m-%dT%H:%M";
+
+/// Reads a picked file as a `data:` URL.
+pub async fn read_file_data_url(file: web_sys::File) -> Result<String, String> {
+    let reader = web_sys::FileReader::new().map_err(|_| "FileReader unavailable".to_string())?;
+    let (tx, rx) = futures::channel::oneshot::channel::<()>();
+    let tx = std::cell::RefCell::new(Some(tx));
+    let onload = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || {
+        if let Some(tx) = tx.borrow_mut().take() {
+            let _ = tx.send(());
+        }
+    });
+    reader.set_onloadend(Some(onload.as_ref().unchecked_ref()));
+    reader.read_as_data_url(&file).map_err(|_| "Cannot read file".to_string())?;
+    rx.await.map_err(|_| "Cannot read file".to_string())?;
+    drop(onload);
+    reader.result().ok().and_then(|v| v.as_string()).ok_or_else(|| "Cannot read file".to_string())
+}
+
+/// First file of an `<input type=file>` change event.
+pub fn event_file(ev: &leptos::ev::Event) -> Option<web_sys::File> {
+    let input: web_sys::HtmlInputElement = ev.target()?.dyn_into().ok()?;
+    input.files()?.get(0)
+}
+
+// ---------- settings ----------
+
+/// Server settings shared by the Settings sub-pages (provided by the Settings page).
+#[derive(Clone, Copy)]
+pub struct SettingsCtx {
+    pub settings: RwSignal<JsonMap>,
+    pub loaded: RwSignal<bool>,
+}
+
+impl SettingsCtx {
+    pub fn new() -> Self {
+        let ctx = SettingsCtx { settings: RwSignal::new(JsonMap::new()), loaded: RwSignal::new(false) };
+        ctx.load();
+        ctx
+    }
+
+    pub fn load(self) {
+        leptos::task::spawn_local(async move {
+            match crate::api::get::<JsonMap>("/api/settings").await {
+                Ok(mut s) => {
+                    apply_settings_defaults(&mut s);
+                    crate::state::app().settings.set(s.clone());
+                    self.settings.set(s);
+                    self.loaded.set(true);
+                }
+                Err(e) => toast_error(e),
+            }
+        });
+    }
+
+    /// PUT /api/settings; `current_password` is needed when `disableAuth` changes.
+    pub fn save(self, current_password: Option<String>, then: impl FnOnce(bool) + 'static) {
+        if self.settings.with_untracked(|s| s.get("keepDataPeriodDays").and_then(Value::as_i64).unwrap_or(0)) < 0 {
+            toast_error("Keep data period days must be 0 or greater");
+            return;
+        }
+        let body = serde_json::json!({ "settings": self.settings.get_untracked(), "current_password": current_password });
+        leptos::task::spawn_local(async move {
+            let res = crate::api::put::<_, ()>("/api/settings", &body).await;
+            let res = toast_result(res, "Saved.");
+            self.load();
+            then(res.is_ok());
+        });
+    }
+
+    pub fn get(self, key: &'static str) -> Value {
+        self.settings.with(|s| s.get(key).cloned().unwrap_or(Value::Null))
+    }
+
+    pub fn str(self, key: &'static str) -> String {
+        self.get(key).as_str().unwrap_or_default().to_string()
+    }
+
+    pub fn bool(self, key: &'static str) -> bool {
+        self.get(key).as_bool().unwrap_or(false)
+    }
+
+    pub fn set(self, key: &'static str, v: impl Into<Value>) {
+        let v = v.into();
+        self.settings.update(|s| {
+            s.insert(key.into(), v);
+        });
+    }
+}
+
+pub fn settings_ctx() -> SettingsCtx {
+    use_context::<SettingsCtx>().unwrap_or_else(SettingsCtx::new)
+}
+
+// ---------- widgets ----------
+
+/// `<option>`s marked `selected` from `current`: a select's value property is applied before its options exist,
+/// so `prop:value` alone does not show the initial value.
+pub fn options(list: Vec<(String, String)>, current: Signal<String>) -> impl IntoView {
+    list.into_iter()
+        .map(|(v, label)| {
+            let v2 = v.clone();
+            view! { <option value=v selected=move || current.with(|c| *c == v2)>{label}</option> }
+        })
+        .collect_view()
+}
+
+/// Static (value, i18n key) pairs for `options`.
+pub fn static_options(list: &[(&str, &str)]) -> Vec<(String, String)> {
+    list.iter().map(|(v, k)| ((*v).to_string(), crate::i18n::t(k))).collect()
+}
+
+/// Selected ids of a checkbox list; toggles membership.
+pub fn toggle_id(list: RwSignal<Vec<i64>>, id: i64, on: bool) {
+    list.update(|l| {
+        l.retain(|x| *x != id);
+        if on {
+            l.push(id);
+        }
+    });
+}
+
+/// Searchable checkbox picker over `(id, label)` options.
+#[component]
+pub fn MultiPicker(
+    #[prop(into)] options: Signal<Vec<(i64, String)>>,
+    selected: RwSignal<Vec<i64>>,
+    #[prop(into)] placeholder: String,
+) -> impl IntoView {
+    let filter = RwSignal::new(String::new());
+    let all_selected = move || {
+        let n = options.with(|o| o.len());
+        n > 0 && selected.with(|s| s.len()) == n
+    };
+    view! {
+        <div class="multi-picker">
+            <input class="form-control mb-2" placeholder=placeholder bind:value=filter/>
+            <label class="form-check">
+                <input type="checkbox" class="form-check-input" prop:checked=all_selected
+                    on:change=move |ev| {
+                        let ids = if event_target_checked(&ev) { options.with(|o| o.iter().map(|(id, _)| *id).collect()) } else { vec![] };
+                        selected.set(ids)
+                    }/>
+                {move || if all_selected() { "Deselect All" } else { "Select All" }}
+            </label>
+            <div class="multi-picker-list">
+                {move || {
+                    let f = filter.get().to_lowercase();
+                    options.get().into_iter().filter(|(_, l)| l.to_lowercase().contains(&f)).map(|(id, label)| view! {
+                        <label class="form-check">
+                            <input type="checkbox" class="form-check-input"
+                                prop:checked=move || selected.with(|s| s.contains(&id))
+                                on:change=move |ev| toggle_id(selected, id, event_target_checked(&ev))/>
+                            {label}
+                        </label>
+                    }).collect_view()
+                }}
+            </div>
+        </div>
+    }
+}
+
+/// User-written text (descriptions, footers, incidents). shortcut: shown as plain text with line breaks, not as
+/// Markdown; add a sanitizing Markdown renderer if rich text is wanted.
+#[component]
+pub fn PlainText(#[prop(into)] text: Signal<String>) -> impl IntoView {
+    view! { <div class="plain-text" style="white-space: pre-wrap">{move || text.get()}</div> }
+}
+
+// ---------- pure logic ----------
+
+/// Settings defaults the upstream Settings page fills in for missing keys.
+pub fn apply_settings_defaults(s: &mut JsonMap) {
+    let defaults: [(&str, Value); 10] = [
+        ("checkUpdate", true.into()),
+        ("searchEngineIndex", false.into()),
+        ("entryPage", "dashboard".into()),
+        ("nscd", true.into()),
+        ("prometheusApiEnabled", false.into()),
+        ("keepDataPeriodDays", 365.into()),
+        ("tlsExpiryNotifyDays", serde_json::json!([7, 14, 21])),
+        ("domainExpiryNotifyDays", serde_json::json!([7, 14, 21])),
+        ("trustProxy", false.into()),
+        ("apiEnabled", false.into()),
+    ];
+    for (k, v) in defaults {
+        if s.get(k).is_none_or(Value::is_null) {
+            s.insert(k.into(), v);
+        }
+    }
+}
+
+/// Adds a positive day count to a sorted, de-duplicated list (upstream addTlsExpiryNotifDay). Returns true if added.
+pub fn add_expiry_day(days: &mut Vec<i64>, input: &str) -> bool {
+    match input.trim().parse::<i64>() {
+        Ok(d) if d > 0 && !days.contains(&d) => {
+            days.push(d);
+            days.sort_unstable();
+            true
+        }
+        _ => false,
+    }
+}
+
+/// "My <Provider> Alert (n)" with the first n not used by an existing notification.
+pub fn unique_default_name(provider_name: &str, existing: &[String]) -> String {
+    let base = match (provider_name.find('('), provider_name.rfind(')')) {
+        (Some(a), Some(b)) if a < b => format!("{}{}", &provider_name[..a], &provider_name[b + 1..]),
+        _ => provider_name.to_string(),
+    };
+    let base = base.trim();
+    (1..).map(|n| format!("My {base} Alert ({n})")).find(|n| !existing.contains(n)).unwrap_or_default()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Overall {
+    AllUp,
+    PartialDown,
+    AllDown,
+    Maintenance,
+}
+
+/// Status page overall status from the last beat of each monitor (upstream StatusPage.vue overallStatus).
+/// None when there are no beats.
+pub fn overall_status(last: impl IntoIterator<Item = Status>) -> Option<Overall> {
+    let mut any = false;
+    let mut has_up = false;
+    let mut status = Overall::AllUp;
+    for s in last {
+        any = true;
+        match s {
+            Status::Maintenance => return Some(Overall::Maintenance),
+            Status::Up => has_up = true,
+            _ => status = Overall::PartialDown,
+        }
+    }
+    if !any {
+        return None;
+    }
+    Some(if has_up { status } else { Overall::AllDown })
+}
+
+/// QR code of `data` as an SVG document.
+pub fn qr_svg(data: &str) -> Result<String, String> {
+    let code = qrcode::QrCode::new(data.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(code.render::<qrcode::render::svg::Color>().min_dimensions(200, 200).build())
+}
+
+/// Badge CSS class of a computed maintenance status (upstream ManageMaintenance).
+pub fn maintenance_status_badge(status: &str) -> &'static str {
+    match status {
+        "under-maintenance" => "bg-maintenance",
+        "scheduled" => "bg-warning",
+        _ => "bg-secondary",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overall() {
+        assert_eq!(overall_status([]), None);
+        assert_eq!(overall_status([Status::Up, Status::Up]), Some(Overall::AllUp));
+        assert_eq!(overall_status([Status::Up, Status::Down]), Some(Overall::PartialDown));
+        assert_eq!(overall_status([Status::Down, Status::Pending]), Some(Overall::AllDown));
+        assert_eq!(overall_status([Status::Down, Status::Maintenance]), Some(Overall::Maintenance));
+    }
+
+    #[test]
+    fn expiry_days() {
+        let mut d = vec![7, 21];
+        assert!(add_expiry_day(&mut d, "14"));
+        assert!(!add_expiry_day(&mut d, "14"));
+        assert!(!add_expiry_day(&mut d, "0"));
+        assert!(!add_expiry_day(&mut d, "x"));
+        assert_eq!(d, vec![7, 14, 21]);
+    }
+
+    #[test]
+    fn default_name() {
+        let existing = vec!["My Discord Alert (1)".to_string()];
+        assert_eq!(unique_default_name("Discord", &existing), "My Discord Alert (2)");
+        assert_eq!(unique_default_name("Line Messenger (LINE)", &[]), "My Line Messenger Alert (1)");
+    }
+
+    #[test]
+    fn defaults_fill_missing_only() {
+        let mut s = JsonMap::new();
+        s.insert("keepDataPeriodDays".into(), 30.into());
+        apply_settings_defaults(&mut s);
+        assert_eq!(s["keepDataPeriodDays"], 30);
+        assert_eq!(s["entryPage"], "dashboard");
+    }
+
+    #[test]
+    fn tz_round_trip_across_dst() {
+        // Zone at +1h before 2026-03-29T01:00Z and +2h after (Europe/Berlin-like).
+        let switch = NaiveDate::from_ymd_opt(2026, 3, 29).and_then(|d| d.and_hms_opt(1, 0, 0)).map(|d| d.and_utc());
+        let switch = switch.map(|d| d.timestamp_millis()).unwrap_or_default();
+        let off = |ms: i64| if ms < switch { 3_600_000 } else { 7_200_000 };
+        let wall = |s: &str| NaiveDateTime::parse_from_str(s, DATETIME_LOCAL).ok();
+        let w = wall("2026-03-29T04:00");
+        let utc = w.and_then(|w| wall_to_utc(w, off));
+        assert_eq!(utc.map(|u| u.to_rfc3339()), Some("2026-03-29T02:00:00+00:00".into()));
+        assert_eq!(utc.map(|u| utc_to_wall(u, off)), w);
+        let w = wall("2026-03-28T23:30");
+        let utc = w.and_then(|w| wall_to_utc(w, off));
+        assert_eq!(utc.map(|u| u.to_rfc3339()), Some("2026-03-28T22:30:00+00:00".into()));
+    }
+
+    #[test]
+    fn qr() {
+        assert!(qr_svg("otpauth://totp/x?secret=ABC").is_ok_and(|s| s.contains("<svg")));
+    }
+}

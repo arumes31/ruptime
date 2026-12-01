@@ -1,25 +1,28 @@
-//! Monitor types. OWNER: monitors-net agent. Add a module per type; keep `all()` listing every type.
+//! Network monitor types (http family, port, ping, dns, websocket, smtp, sip, ntp, tailscale, snmp,
+//! globalping, grpc) and the passive types (push, group, manual). OWNER: monitors-net agent.
 use std::sync::Arc;
 
 use kuma_plugin::MonitorType;
 
-pub mod http;
-pub mod keyword;
-pub mod json_query;
-pub mod port;
-pub mod ping;
+mod common;
 pub mod dns;
-pub mod websocket_upgrade;
-pub mod smtp;
-pub mod sip_options;
-pub mod ntp;
-pub mod tailscale_ping;
-pub mod snmp;
 pub mod globalping;
-pub mod grpc_keyword;
-pub mod push;
 pub mod group;
+pub mod grpc_keyword;
+pub mod http;
+pub mod json_query;
+mod jsonata;
+pub mod keyword;
 pub mod manual;
+pub mod ntp;
+pub mod ping;
+pub mod port;
+pub mod push;
+pub mod sip_options;
+pub mod smtp;
+pub mod snmp;
+pub mod tailscale_ping;
+pub mod websocket_upgrade;
 
 pub fn all() -> Vec<Arc<dyn MonitorType>> {
     vec![

@@ -1,0 +1,386 @@
+//! JSON backup export / import. Import remaps every id reference to the ids created in this database.
+use std::collections::HashMap;
+
+use axum::extract::{DefaultBodyLimit, State};
+use axum::http::StatusCode;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use chrono::{DateTime, Utc};
+use kuma_core::{
+    DockerHost, LiveEvent, Maintenance, Monitor, MonitorTag, Notification, Proxy, RemoteBrowser,
+    StatusPage, Tag,
+};
+use kuma_state::{AppState, EngineCmd};
+use serde::{Deserialize, Serialize};
+use sqlx::PgConnection;
+
+use crate::{
+    Auth, Body, Result, bad, emit, engine, gen_secret, infra, maintenance, monitors, notifications,
+    status_pages,
+};
+
+pub(crate) fn routes<A: Auth>() -> Router<AppState> {
+    Router::new()
+        .route("/api/backup/export", get(export_h::<A>))
+        // Backups can be far larger than the 2 MB default body limit.
+        .route(
+            "/api/backup/import",
+            post(import_h::<A>).layer(DefaultBodyLimit::max(64 * 1024 * 1024)),
+        )
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub(crate) struct Backup {
+    pub version: String,
+    pub created_at: Option<DateTime<Utc>>,
+    pub monitors: Vec<Monitor>,
+    pub notifications: Vec<Notification>,
+    pub tags: Vec<Tag>,
+    pub proxies: Vec<Proxy>,
+    pub docker_hosts: Vec<DockerHost>,
+    pub remote_browsers: Vec<RemoteBrowser>,
+    pub status_pages: Vec<StatusPage>,
+    pub maintenance: Vec<Maintenance>,
+}
+
+pub(crate) async fn export(s: &AppState) -> Result<Backup> {
+    Ok(Backup {
+        version: env!("CARGO_PKG_VERSION").into(),
+        created_at: Some(Utc::now()),
+        monitors: monitors::list(&s.db).await?,
+        notifications: notifications::list(&s.db).await?,
+        tags: notifications::list_tags(&s.db).await?,
+        proxies: infra::list_proxies(&s.db).await?,
+        docker_hosts: infra::list_docker(&s.db).await?,
+        remote_browsers: infra::list_browsers(&s.db).await?,
+        status_pages: status_pages::list(&s.db).await?,
+        maintenance: maintenance::list(&s.db).await?,
+    })
+}
+
+/// Id of an existing row matching `key` (skip mode identity: name / slug / title).
+async fn find(conn: &mut PgConnection, sql: &'static str, key: &str) -> Result<Option<i64>> {
+    Ok(sqlx::query_scalar(sql)
+        .bind(key)
+        .fetch_optional(&mut *conn)
+        .await?)
+}
+
+fn remap(map: &HashMap<i64, i64>, id: Option<i64>) -> Option<i64> {
+    id.and_then(|i| map.get(&i).copied())
+}
+
+/// mode "overwrite": delete monitors, notifications, tags, proxies, docker hosts, remote browsers, status pages and
+/// maintenance, then import everything. mode "skip": keep existing items with the same name (status pages: slug,
+/// maintenance: title, proxies: protocol+host+port) and import only the rest.
+pub(crate) async fn import(s: &AppState, mut data: Backup, mode: &str) -> Result<()> {
+    let overwrite = match mode {
+        "skip" => false,
+        "overwrite" => true,
+        _ => return Err(bad("Invalid import mode, use skip or overwrite")),
+    };
+    // Export always sets `version`; without it the body is not a backup, and overwrite would wipe everything.
+    if data.version.is_empty() {
+        return Err(bad("Invalid backup file"));
+    }
+    for m in &mut data.monitors {
+        monitors::validate(s, m)?;
+    }
+    for n in &data.notifications {
+        notifications::check_provider(s, n)?;
+    }
+    for p in &data.proxies {
+        infra::validate_proxy(p)?;
+    }
+    for m in &mut data.maintenance {
+        maintenance::validate(m)?;
+    }
+
+    let mut tx = s.db.begin().await?;
+    let old_monitors: Vec<i64> = if overwrite {
+        let ids = sqlx::query_scalar("SELECT id FROM monitors")
+            .fetch_all(&mut *tx)
+            .await?;
+        for table in [
+            "monitors",
+            "notifications",
+            "tags",
+            "proxies",
+            "docker_hosts",
+            "remote_browsers",
+            "status_pages",
+            "maintenance",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table}")))
+                .execute(&mut *tx)
+                .await?;
+        }
+        ids
+    } else {
+        vec![]
+    };
+
+    let mut tag_map = HashMap::new();
+    for t in &data.tags {
+        let found = if overwrite {
+            None
+        } else {
+            find(&mut tx, "SELECT id FROM tags WHERE name = $1", &t.name).await?
+        };
+        let id = match found {
+            Some(id) => id,
+            None => notifications::save_tag(&mut tx, t, None).await?.id,
+        };
+        tag_map.insert(t.id, id);
+    }
+
+    let mut notif_map = HashMap::new();
+    for n in &data.notifications {
+        let found = if overwrite {
+            None
+        } else {
+            find(
+                &mut tx,
+                "SELECT id FROM notifications WHERE name = $1",
+                &n.name,
+            )
+            .await?
+        };
+        let id = match found {
+            Some(id) => id,
+            None => {
+                let n = Notification {
+                    apply_existing: false,
+                    ..n.clone()
+                };
+                notifications::save(&mut tx, &n, None).await?.id
+            }
+        };
+        notif_map.insert(n.id, id);
+    }
+
+    let mut proxy_map = HashMap::new();
+    for p in &data.proxies {
+        let found: Option<i64> = if overwrite {
+            None
+        } else {
+            sqlx::query_scalar(
+                "SELECT id FROM proxies WHERE protocol = $1 AND host = $2 AND port = $3",
+            )
+            .bind(&p.protocol)
+            .bind(&p.host)
+            .bind(p.port)
+            .fetch_optional(&mut *tx)
+            .await?
+        };
+        let id = match found {
+            Some(id) => id,
+            None => {
+                infra::save_proxy(
+                    &mut tx,
+                    &Proxy {
+                        apply_existing: false,
+                        ..p.clone()
+                    },
+                    None,
+                )
+                .await?
+                .id
+            }
+        };
+        proxy_map.insert(p.id, id);
+    }
+
+    let mut docker_map = HashMap::new();
+    for d in &data.docker_hosts {
+        let found = if overwrite {
+            None
+        } else {
+            find(
+                &mut tx,
+                "SELECT id FROM docker_hosts WHERE name = $1",
+                &d.name,
+            )
+            .await?
+        };
+        let id = match found {
+            Some(id) => id,
+            None => infra::save_docker(&mut tx, d, None).await?.id,
+        };
+        docker_map.insert(d.id, id);
+    }
+
+    let mut browser_map = HashMap::new();
+    for b in &data.remote_browsers {
+        let found = if overwrite {
+            None
+        } else {
+            find(
+                &mut tx,
+                "SELECT id FROM remote_browsers WHERE name = $1",
+                &b.name,
+            )
+            .await?
+        };
+        let id = match found {
+            Some(id) => id,
+            None => infra::save_browser(&mut tx, b, None).await?.id,
+        };
+        browser_map.insert(b.id, id);
+    }
+
+    let mut monitor_map = HashMap::new();
+    let mut created = Vec::new();
+    for m in &data.monitors {
+        if !overwrite
+            && let Some(id) =
+                find(&mut tx, "SELECT id FROM monitors WHERE name = $1", &m.name).await?
+        {
+            monitor_map.insert(m.id, id);
+            continue;
+        }
+        let mut nm = m.clone();
+        nm.parent_id = None;
+        nm.notification_ids = m
+            .notification_ids
+            .iter()
+            .filter_map(|i| notif_map.get(i).copied())
+            .collect();
+        nm.tags = m
+            .tags
+            .iter()
+            .filter_map(|t| {
+                tag_map.get(&t.tag_id).map(|&tag_id| MonitorTag {
+                    tag_id,
+                    ..t.clone()
+                })
+            })
+            .collect();
+        nm.proxy_id = remap(&proxy_map, m.proxy_id);
+        nm.docker_host_id = remap(&docker_map, m.docker_host_id);
+        nm.remote_browser_id = remap(&browser_map, m.remote_browser_id);
+        if let Some(token) = &nm.push_token {
+            let taken: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM monitors WHERE push_token = $1)")
+                    .bind(token)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            if taken {
+                nm.push_token = Some(gen_secret(32));
+            }
+        }
+        let id = monitors::save(&mut tx, &nm, None).await?;
+        monitor_map.insert(m.id, id);
+        created.push(id);
+    }
+    // Parents in a second pass, once every monitor has its new id.
+    for m in &data.monitors {
+        if let (Some(&id), Some(parent)) =
+            (monitor_map.get(&m.id), remap(&monitor_map, m.parent_id))
+            && created.contains(&id)
+        {
+            sqlx::query("UPDATE monitors SET parent_id = $1 WHERE id = $2")
+                .bind(parent)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+
+    let mut page_map = HashMap::new();
+    for sp in &data.status_pages {
+        let found = if overwrite {
+            None
+        } else {
+            find(
+                &mut tx,
+                "SELECT id FROM status_pages WHERE slug = $1",
+                &sp.slug,
+            )
+            .await?
+        };
+        let id = match found {
+            Some(id) => id,
+            None => {
+                let id = status_pages::insert(&mut tx, &sp.title, &sp.slug).await?;
+                let mut sp = sp.clone();
+                for g in &mut sp.groups {
+                    g.id = 0;
+                    g.monitors
+                        .retain_mut(|gm| match monitor_map.get(&gm.monitor_id) {
+                            Some(&mid) => {
+                                gm.monitor_id = mid;
+                                true
+                            }
+                            None => false,
+                        });
+                }
+                status_pages::save_content(&mut tx, id, &sp).await?;
+                id
+            }
+        };
+        page_map.insert(sp.id, id);
+    }
+
+    for mt in &data.maintenance {
+        if !overwrite
+            && find(
+                &mut tx,
+                "SELECT id FROM maintenance WHERE title = $1",
+                &mt.title,
+            )
+            .await?
+            .is_some()
+        {
+            continue;
+        }
+        let mut mt = mt.clone();
+        mt.monitor_ids = mt
+            .monitor_ids
+            .iter()
+            .filter_map(|i| monitor_map.get(i).copied())
+            .collect();
+        mt.status_page_ids = mt
+            .status_page_ids
+            .iter()
+            .filter_map(|i| page_map.get(i).copied())
+            .collect();
+        maintenance::save(&mut tx, &mt, None).await?;
+    }
+    tx.commit().await?;
+
+    for id in old_monitors {
+        engine(s, EngineCmd::Stop(id));
+        emit(s, LiveEvent::MonitorDeleted { id });
+    }
+    for id in created {
+        let m = monitors::get_one(&s.db, id).await?;
+        if m.active {
+            engine(s, EngineCmd::Restart(id));
+        }
+        emit(s, LiveEvent::MonitorChanged(m));
+    }
+    emit(s, LiveEvent::NotificationsChanged);
+    maintenance::changed(s);
+    Ok(())
+}
+
+async fn export_h<A: Auth>(_: A, State(s): State<AppState>) -> Result<Json<Backup>> {
+    Ok(Json(export(&s).await?))
+}
+
+#[derive(Deserialize)]
+struct ImportRequest {
+    data: Backup,
+    mode: String,
+}
+
+async fn import_h<A: Auth>(
+    _: A,
+    State(s): State<AppState>,
+    Body(req): Body<ImportRequest>,
+) -> Result<StatusCode> {
+    import(&s, req.data, &req.mode).await?;
+    Ok(StatusCode::NO_CONTENT)
+}

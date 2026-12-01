@@ -1,0 +1,102 @@
+//! API keys `uk<id>_<secret>` (upstream legacy server/model/api_key.js, auth.ts verifyLegacyAPIKey).
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::Json;
+use chrono::{DateTime, Utc};
+use kuma_core::ApiKey;
+use kuma_state::AppState;
+use serde_json::Value;
+use sqlx::PgPool;
+
+use crate::{err, hash_secret, random_token, verify_secret, AuthUser, Result};
+
+/// Returns the user id owning an active, unexpired API key.
+pub async fn verify_api_key(db: &PgPool, key: &str) -> Option<i64> {
+    let (id, secret) = key.strip_prefix("uk")?.split_once('_')?;
+    let id: i64 = id.parse().ok()?;
+    if secret.is_empty() {
+        return None;
+    }
+    let row = sqlx::query_as::<_, (i64, String)>(
+        "SELECT k.user_id, k.key_hash FROM api_keys k JOIN users u ON u.id = k.user_id \
+         WHERE k.id = $1 AND k.active AND (k.expires IS NULL OR k.expires > now()) AND u.active",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await
+    .inspect_err(|e| tracing::error!("api key lookup failed: {e}"))
+    .ok()?;
+    let ok = verify_secret(secret.to_string(), row.as_ref().map(|r| r.1.clone())).await;
+    if !ok {
+        tracing::warn!(target: "api-auth", "Failed API auth attempt: invalid API Key");
+    }
+    row.filter(|_| ok).map(|r| r.0)
+}
+
+type Row = (i64, String, bool, Option<DateTime<Utc>>, DateTime<Utc>);
+
+fn to_dto((id, name, active, expires, created): Row, key: Option<String>) -> ApiKey {
+    ApiKey { id, name, active, expires, created_date: Some(created), key }
+}
+
+pub(crate) async fn list(State(state): State<AppState>, user: AuthUser) -> Result<Json<Vec<ApiKey>>> {
+    let rows = sqlx::query_as::<_, Row>(
+        "SELECT id, name, active, expires, created_date FROM api_keys WHERE user_id = $1 ORDER BY id",
+    )
+    .bind(user.id)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(rows.into_iter().map(|r| to_dto(r, None)).collect()))
+}
+
+pub(crate) async fn create(State(state): State<AppState>, user: AuthUser, Json(req): Json<ApiKey>) -> Result<Json<ApiKey>> {
+    let name = req.name.trim();
+    if name.is_empty() {
+        return Err(err(StatusCode::BAD_REQUEST, "Name is required"));
+    }
+    let secret = random_token();
+    let hash = hash_secret(secret.clone()).await?;
+    let row = sqlx::query_as::<_, Row>(
+        "INSERT INTO api_keys (user_id, name, key_hash, active, expires) VALUES ($1, $2, $3, TRUE, $4) \
+         RETURNING id, name, active, expires, created_date",
+    )
+    .bind(user.id)
+    .bind(name)
+    .bind(hash)
+    .bind(req.expires)
+    .fetch_one(&state.db)
+    .await?;
+    // Upstream turns on API key auth once a key exists.
+    kuma_state::set_setting(&state.db, "apiKeysEnabled", &Value::Bool(true)).await?;
+    let key = format!("uk{}_{secret}", row.0);
+    Ok(Json(to_dto(row, Some(key))))
+}
+
+async fn set_active(db: &PgPool, user_id: i64, id: i64, active: bool) -> Result<StatusCode> {
+    let n = sqlx::query("UPDATE api_keys SET active = $1 WHERE id = $2 AND user_id = $3")
+        .bind(active)
+        .bind(id)
+        .bind(user_id)
+        .execute(db)
+        .await?
+        .rows_affected();
+    if n == 0 { Err(err(StatusCode::NOT_FOUND, "API key not found")) } else { Ok(StatusCode::NO_CONTENT) }
+}
+
+pub(crate) async fn enable(State(state): State<AppState>, user: AuthUser, Path(id): Path<i64>) -> Result<StatusCode> {
+    set_active(&state.db, user.id, id, true).await
+}
+
+pub(crate) async fn disable(State(state): State<AppState>, user: AuthUser, Path(id): Path<i64>) -> Result<StatusCode> {
+    set_active(&state.db, user.id, id, false).await
+}
+
+pub(crate) async fn delete(State(state): State<AppState>, user: AuthUser, Path(id): Path<i64>) -> Result<StatusCode> {
+    let n = sqlx::query("DELETE FROM api_keys WHERE id = $1 AND user_id = $2")
+        .bind(id)
+        .bind(user.id)
+        .execute(&state.db)
+        .await?
+        .rows_affected();
+    if n == 0 { Err(err(StatusCode::NOT_FOUND, "API key not found")) } else { Ok(StatusCode::NO_CONTENT) }
+}

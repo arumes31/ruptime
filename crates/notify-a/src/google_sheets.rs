@@ -1,7 +1,9 @@
 //! Notification provider `GoogleSheets`. Upstream: server/notification-providers/google-sheets.js
 use kuma_plugin::async_trait::async_trait;
-use kuma_plugin::kuma_core::{Field, JsonMap};
+use kuma_plugin::kuma_core::{Field, JsonMap, Status};
+use kuma_plugin::notify_util::{self as nu, cfg_str};
 use kuma_plugin::{Notifier, NotifyContext};
+use serde_json::{json, Value};
 
 pub struct GoogleSheets;
 
@@ -11,13 +13,73 @@ impl Notifier for GoogleSheets {
         "GoogleSheets"
     }
     fn name(&self) -> &'static str {
-        "GoogleSheets"
+        "Google Sheets"
     }
     fn fields(&self) -> Vec<Field> {
-        vec![]
+        vec![Field::password("googleSheetsWebhookUrl", "Google Apps Script Webhook URL")
+            .required()
+            .placeholder("https://script.google.com/macros/s/YOUR_SCRIPT_ID/exec")]
     }
-    async fn send(&self, _config: &JsonMap, _ctx: &NotifyContext) -> anyhow::Result<String> {
-        // STUB
-        anyhow::bail!("notification provider 'GoogleSheets' is not implemented yet")
+    async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
+        let na = || Value::from("N/A");
+        let (monitor_name, monitor_url) = match &ctx.monitor {
+            Some(m) => {
+                let url = nu::extract_address(Some(m));
+                (
+                    if m.name.is_empty() { na() } else { m.name.clone().into() },
+                    if url.is_empty() { na() } else { url.into() },
+                )
+            }
+            None => (na(), na()),
+        };
+        let (status, response_time) = match &ctx.heartbeat {
+            Some(h) => (
+                match h.status {
+                    Status::Down => "DOWN",
+                    Status::Up => "UP",
+                    _ => "UNKNOWN",
+                },
+                // `heartbeatJSON.ping || "N/A"`
+                h.ping.filter(|p| *p != 0.0).map(Value::from).unwrap_or_else(na),
+            ),
+            None => ("N/A", na()),
+        };
+        let data = json!({
+            "timestamp": chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
+            "status": status,
+            "monitorName": monitor_name,
+            "monitorUrl": monitor_url,
+            "message": ctx.msg,
+            "responseTime": response_time,
+            // shortcut: heartbeats carry no HTTP status code here, so this is always "N/A" like upstream for non-HTTP beats
+            "statusCode": "N/A",
+        });
+        nu::post_json(&ctx.http, &cfg_str(config, "googleSheetsWebhookUrl"), &data).await?;
+        Ok(nu::SENT.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_util::*;
+
+    #[tokio::test]
+    async fn test_and_down() {
+        let m = mock(200, "{}").await;
+        let c = cfg(json!({"googleSheetsWebhookUrl": format!("{}/macros/s/x/exec", m.url)}));
+        assert_eq!(GoogleSheets.send(&c, &test_ctx()).await.ok().as_deref(), Some("Sent Successfully."));
+        GoogleSheets.send(&c, &down_ctx()).await.ok();
+        let r = m.requests();
+        assert_eq!((r[0].method.as_str(), r[0].path()), ("POST", "/macros/s/x/exec"));
+        assert_eq!(r[0].header("content-type"), "application/json");
+        let b = r[0].json();
+        assert_eq!((b["status"].as_str(), b["monitorName"].as_str(), b["responseTime"].as_str()), (Some("N/A"), Some("N/A"), Some("N/A")));
+        assert!(b["timestamp"].as_str().is_some_and(|t| t.ends_with('Z')));
+        let b = r[1].json();
+        assert_eq!(b["status"], "DOWN");
+        assert_eq!(b["monitorUrl"], "https://example.com");
+        assert_eq!(b["responseTime"], 42.0);
+        assert_eq!(b["message"], "[My Site] [🔴 Down] beat msg");
     }
 }

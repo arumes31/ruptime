@@ -554,6 +554,7 @@ pub struct StatusPageHeartbeats {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", content = "data", rename_all = "snake_case")]
+#[expect(clippy::large_enum_variant, reason = "events are short-lived; boxing would complicate every match in server and UI")]
 pub enum LiveEvent {
     Heartbeat(Heartbeat),
     MonitorChanged(Monitor),

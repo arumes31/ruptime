@@ -60,6 +60,10 @@ pub mod wxpusher;
 pub mod yzj;
 pub mod zoho_cliq;
 
+mod util;
+#[cfg(test)]
+mod testutil;
+
 pub fn all() -> Vec<Arc<dyn Notifier>> {
     vec![
         Arc::new(openwa::Openwa),

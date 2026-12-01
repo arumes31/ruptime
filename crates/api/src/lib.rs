@@ -1,8 +1,131 @@
 //! Authenticated REST API + /api/ws live events. OWNER: api agent.
-use axum::Router;
-use kuma_state::AppState;
+mod backup;
+mod infra;
+mod maintenance;
+mod monitors;
+mod notifications;
+mod status_pages;
+mod system;
+#[cfg(test)]
+mod tests;
+
+use axum::extract::FromRequestParts;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::{Json, Router};
+use kuma_core::{ApiError, LiveEvent};
+use kuma_state::{AppState, EngineCmd};
+
+/// Auth extractor for every route. Production uses `kuma_auth::AuthUser`; tests plug in one that always passes.
+pub(crate) trait Auth: FromRequestParts<AppState> + Send + 'static {}
+impl<T: FromRequestParts<AppState> + Send + 'static> Auth for T {}
 
 pub fn router() -> Router<AppState> {
-    // STUB
+    routes::<kuma_auth::AuthUser>()
+}
+
+fn routes<A: Auth>() -> Router<AppState> {
     Router::new()
+        .merge(system::routes::<A>())
+        .merge(monitors::routes::<A>())
+        .merge(notifications::routes::<A>())
+        .merge(infra::routes::<A>())
+        .merge(maintenance::routes::<A>())
+        .merge(status_pages::routes::<A>())
+        .merge(backup::routes::<A>())
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Error {
+    #[error("{0}")]
+    BadRequest(String),
+    #[error("{0}")]
+    NotFound(String),
+    #[error("{0}")]
+    Conflict(String),
+    #[error(transparent)]
+    Internal(#[from] anyhow::Error),
+}
+
+pub(crate) type Result<T> = std::result::Result<T, Error>;
+
+pub(crate) fn bad(msg: impl Into<String>) -> Error {
+    Error::BadRequest(msg.into())
+}
+
+pub(crate) fn not_found(msg: impl Into<String>) -> Error {
+    Error::NotFound(msg.into())
+}
+
+impl From<sqlx::Error> for Error {
+    fn from(e: sqlx::Error) -> Self {
+        match &e {
+            sqlx::Error::RowNotFound => not_found("Not found"),
+            sqlx::Error::Database(d) if d.is_foreign_key_violation() => {
+                bad("Referenced item does not exist")
+            }
+            sqlx::Error::Database(d) if d.is_unique_violation() => Error::Conflict(format!(
+                "Already exists ({})",
+                d.constraint().unwrap_or("unique")
+            )),
+            _ => Error::Internal(e.into()),
+        }
+    }
+}
+
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        let status = match &self {
+            Error::BadRequest(_) => StatusCode::BAD_REQUEST,
+            Error::NotFound(_) => StatusCode::NOT_FOUND,
+            Error::Conflict(_) => StatusCode::CONFLICT,
+            Error::Internal(e) => {
+                tracing::error!("api error: {e:#}");
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
+        };
+        (
+            status,
+            Json(ApiError {
+                error: self.to_string(),
+            }),
+        )
+            .into_response()
+    }
+}
+
+/// JSON request body whose rejection (malformed / wrongly typed JSON) is a 400 `ApiError`, not axum's plain-text 422.
+#[derive(axum::extract::FromRequest)]
+#[from_request(via(axum::Json), rejection(Error))]
+pub(crate) struct Body<T>(pub T);
+
+impl From<axum::extract::rejection::JsonRejection> for Error {
+    fn from(r: axum::extract::rejection::JsonRejection) -> Self {
+        bad(r.body_text())
+    }
+}
+
+/// `{msg}` response body (notification / docker / remote browser tests).
+#[derive(serde::Serialize)]
+pub(crate) struct Msg {
+    pub msg: String,
+}
+
+pub(crate) fn engine(state: &AppState, cmd: EngineCmd) {
+    if state.engine.send(cmd).is_err() {
+        tracing::warn!("engine is not running");
+    }
+}
+
+/// Broadcast to /api/ws clients; no subscribers is fine.
+pub(crate) fn emit(state: &AppState, ev: LiveEvent) {
+    let _ = state.events.send(ev);
+}
+
+/// Upstream `genSecret`: random string over [A-Za-z0-9].
+pub(crate) fn gen_secret(len: usize) -> String {
+    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    (0..len)
+        .map(|_| CHARS[rand::random_range(0..CHARS.len())] as char)
+        .collect()
 }

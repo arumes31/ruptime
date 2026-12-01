@@ -1,7 +1,11 @@
 //! Notification provider `pushy`. Upstream: server/notification-providers/pushy.js
 use kuma_plugin::async_trait::async_trait;
 use kuma_plugin::kuma_core::{Field, JsonMap};
+use kuma_plugin::notify_util::{SENT, cfg_str, post_json};
 use kuma_plugin::{Notifier, NotifyContext};
+use serde_json::json;
+
+use crate::util::api;
 
 pub struct Pushy;
 
@@ -11,13 +15,43 @@ impl Notifier for Pushy {
         "pushy"
     }
     fn name(&self) -> &'static str {
-        "pushy"
+        "Pushy"
     }
     fn fields(&self) -> Vec<Field> {
-        vec![]
+        vec![
+            Field::password("pushyAPIKey", "Secret API Key").required(),
+            Field::password("pushyToken", "Device token").required(),
+        ]
     }
-    async fn send(&self, _config: &JsonMap, _ctx: &NotifyContext) -> anyhow::Result<String> {
-        // STUB
-        anyhow::bail!("notification provider 'pushy' is not implemented yet")
+    async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
+        let url = api(&format!("https://api.pushy.me/push?api_key={}", cfg_str(config, "pushyAPIKey")));
+        let body = json!({
+            "to": config.get("pushyToken"),
+            "data": {"message": "Uptime-Kuma"},
+            "notification": {"body": ctx.msg, "badge": 1, "sound": "ping.aiff"},
+        });
+        post_json(&ctx.http, &url, &body).await?;
+        Ok(SENT.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::*;
+
+    #[tokio::test]
+    async fn test_message() {
+        let m = mock(200, r#"{"success":true}"#).await;
+        let c = cfg(json!({"pushyAPIKey": "k", "pushyToken": "dev"}));
+        assert_eq!(Pushy.send(&c, &ctx_down()).await.ok().as_deref(), Some(SENT));
+        let r = m.one();
+        assert_eq!((r.method.as_str(), r.path()), ("POST", "/push"));
+        assert_eq!(r.query(), vec![("api_key".to_string(), "k".to_string())]);
+        assert_eq!(
+            r.json(),
+            json!({"to": "dev", "data": {"message": "Uptime-Kuma"},
+                "notification": {"body": "[My Site] [🔴 Down] connection refused", "badge": 1, "sound": "ping.aiff"}})
+        );
     }
 }
