@@ -1,0 +1,53 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = ["crates/server"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.90"
+
+# Versions are pinned once here; crates use `dep = { workspace = true }`.
+# Crate-specific dependencies (driver crates etc.) may live in each crate's own Cargo.toml.
+[workspace.dependencies]
+kuma-core = { path = "crates/core" }
+kuma-plugin = { path = "crates/plugin" }
+kuma-state = { path = "crates/state" }
+kuma-auth = { path = "crates/auth" }
+kuma-api = { path = "crates/api" }
+kuma-engine = { path = "crates/engine" }
+kuma-public = { path = "crates/public" }
+kuma-monitors-net = { path = "crates/monitors-net" }
+kuma-monitors-svc = { path = "crates/monitors-svc" }
+kuma-notify-a = { path = "crates/notify-a" }
+kuma-notify-b = { path = "crates/notify-b" }
+
+anyhow = "1.0.105"
+async-trait = "0.1.92"
+axum = { version = "0.8.9", features = ["ws", "macros"] }
+base64 = "0.23.1"
+chrono = { version = "0.4.45", features = ["serde"] }
+futures = "0.3.34"
+hmac = "0.13.0"
+liquid = "0.26.11"
+rand = "0.10.4"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "form", "socks", "gzip", "brotli", "deflate", "multipart"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+sha2 = "0.11.3"
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "chrono", "json", "migrate", "macros", "uuid"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["full"] }
+tower = "0.5.3"
+tower-http = { version = "0.7.1", features = ["fs", "trace", "cors", "compression-full"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+url = "2.5.9"
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

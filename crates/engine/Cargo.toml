@@ -1,0 +1,24 @@
+[package]
+name = "kuma-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kuma-core = { workspace = true }
+kuma-plugin = { workspace = true }
+kuma-state = { workspace = true }
+anyhow = { workspace = true }
+axum = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+sqlx = { workspace = true }
+tracing = { workspace = true }
+thiserror = { workspace = true }
+reqwest = { workspace = true }
+futures = { workspace = true }
+url = { workspace = true }
+croner = "3"
+chrono-tz = "0.10"

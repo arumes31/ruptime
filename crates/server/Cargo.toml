@@ -1,0 +1,29 @@
+[package]
+name = "kuma-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kuma-core = { workspace = true }
+kuma-plugin = { workspace = true }
+kuma-state = { workspace = true }
+kuma-auth = { workspace = true }
+kuma-api = { workspace = true }
+kuma-engine = { workspace = true }
+kuma-public = { workspace = true }
+kuma-monitors-net = { workspace = true }
+kuma-monitors-svc = { workspace = true }
+kuma-notify-a = { workspace = true }
+kuma-notify-b = { workspace = true }
+anyhow = { workspace = true }
+axum = { workspace = true }
+tokio = { workspace = true }
+tower-http = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+reqwest = { workspace = true }
+
+[[bin]]
+name = "ruptime"
+path = "src/main.rs"

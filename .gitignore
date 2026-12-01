@@ -1,0 +1,5 @@
+/target*
+/upstream
+/crates/web/dist
+/data
+.env

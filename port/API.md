@@ -1,0 +1,101 @@
+# REST API contract
+
+FROZEN CONTRACT between UI and server crates. Changes go through the orchestrator.
+Bodies are JSON with the types in `crates/core/src/lib.rs`. Errors: HTTP 4xx/5xx with `ApiError { error }`.
+Auth: session cookie `kuma_session` (HttpOnly, SameSite=Lax), set by login/setup. Every `/api/*` route
+below the "Authenticated" heading requires it (extractor `kuma_auth::AuthUser`), unless the setting
+`disableAuth` is true.
+
+## kuma-auth (crate `auth`)
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | /api/auth/status | – | AuthStatus |
+| POST | /api/auth/setup | SetupRequest | Me (sets cookie; 409 if a user exists) |
+| POST | /api/auth/login | LoginRequest | LoginResponse (sets cookie on `ok`; rate limited) |
+| POST | /api/auth/logout | – | 204 |
+| GET | /api/auth/me | – | Me |
+| POST | /api/auth/password | ChangePasswordRequest | 204 (revokes other sessions) |
+| POST | /api/auth/logout-others | – | 204 |
+| POST | /api/auth/2fa/prepare | `{password}` | TwoFaSetup |
+| POST | /api/auth/2fa/enable | `{password, token}` | 204 |
+| POST | /api/auth/2fa/disable | `{password, token}` | 204 |
+| POST | /api/auth/2fa/verify | `{token}` | `{valid: bool}` |
+| GET | /api/settings | – | JsonMap (all settings, keys upstream camelCase) |
+| PUT | /api/settings | `{settings: JsonMap, current_password?: string}` | 204 (password required when changing `disableAuth`) |
+| GET | /api/api-keys | – | Vec<ApiKey> |
+| POST | /api/api-keys | ApiKey (name, expires) | ApiKey (with `key`, once) |
+| POST | /api/api-keys/:id/enable, /disable | – | 204 |
+| DELETE | /api/api-keys/:id | – | 204 |
+
+Public helper used by other crates: `kuma_auth::AuthUser` (axum extractor), `kuma_auth::verify_api_key(&PgPool, &str) -> Option<i64>`.
+
+## kuma-api (crate `api`) — Authenticated
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | /api/ws | – | WebSocket, server sends `LiveEvent` JSON text frames |
+| GET | /api/server-info | – | ServerInfo |
+| GET | /api/monitor-types | – | Vec<MonitorTypeInfo> |
+| GET | /api/notification-providers | – | Vec<ProviderInfo> |
+| GET | /api/monitors | – | Vec<Monitor> |
+| POST | /api/monitors | Monitor | Monitor (engine Restart) |
+| GET | /api/monitors/:id | – | Monitor |
+| PUT | /api/monitors/:id | Monitor (replaces tags + notification_ids) | Monitor (engine Restart) |
+| DELETE | /api/monitors/:id | – | 204 (engine Stop) |
+| POST | /api/monitors/:id/pause, /resume | – | 204 |
+| GET | /api/monitors/:id/heartbeats?limit=100&before=<rfc3339> | – | Vec<Heartbeat>, newest first |
+| GET | /api/monitors/:id/important-heartbeats?page=1&per_page=25 | – | Page<Heartbeat> |
+| GET | /api/heartbeats/latest?limit=100 | – | `{ "<monitor id>": Vec<Heartbeat> }` oldest first |
+| DELETE | /api/monitors/:id/heartbeats | – | 204 |
+| DELETE | /api/monitors/:id/events | – | 204 (clears `important`) |
+| DELETE | /api/statistics | – | 204 (all heartbeats + stats) |
+| GET | /api/uptime | – | Vec<UptimeSummary> |
+| GET | /api/monitors/:id/uptime | – | UptimeSummary |
+| GET | /api/monitors/:id/chart?hours=24 | – | Vec<ChartPoint> |
+| GET/POST | /api/tags | Tag | Vec<Tag> / Tag |
+| PUT/DELETE | /api/tags/:id | Tag | Tag / 204 |
+| GET/POST | /api/notifications | Notification | Vec<Notification> / Notification |
+| PUT/DELETE | /api/notifications/:id | Notification | Notification / 204 |
+| POST | /api/notifications/test | Notification | `{msg}` |
+| GET/POST | /api/proxies | Proxy | Vec / Proxy |
+| PUT/DELETE | /api/proxies/:id | Proxy | Proxy / 204 |
+| GET/POST | /api/docker-hosts | DockerHost | Vec / DockerHost |
+| PUT/DELETE | /api/docker-hosts/:id | DockerHost | DockerHost / 204 |
+| POST | /api/docker-hosts/test | DockerHost | `{msg}` |
+| GET/POST | /api/remote-browsers | RemoteBrowser | Vec / RemoteBrowser |
+| PUT/DELETE | /api/remote-browsers/:id | RemoteBrowser | RemoteBrowser / 204 |
+| POST | /api/remote-browsers/test | RemoteBrowser | `{msg}` |
+| GET/POST | /api/maintenance | Maintenance | Vec / Maintenance |
+| GET/PUT/DELETE | /api/maintenance/:id | Maintenance | Maintenance / 204 |
+| POST | /api/maintenance/:id/pause, /resume | – | 204 |
+| GET/POST | /api/status-pages | `{slug,title}` | Vec<StatusPage> / StatusPage |
+| GET/PUT/DELETE | /api/status-pages/:slug | StatusPage (full, with groups) | StatusPage / 204 |
+| GET/POST | /api/status-pages/:slug/incidents | Incident | Vec<Incident> / Incident |
+| PUT/DELETE | /api/incidents/:id | Incident | Incident / 204 |
+| POST | /api/incidents/:id/resolve, /unpin | – | 204 |
+| GET | /api/backup/export | – | JSON document (monitors, notifications, tags, proxies, status pages, maintenance) |
+| POST | /api/backup/import | `{data, mode: "skip"|"overwrite"}` | 204 |
+| GET | /api/database/size | – | `{bytes}` |
+| POST | /api/database/shrink | – | 204 |
+
+## kuma-public (crate `public`) — no auth; upstream-compatible paths
+| Method | Path | Response |
+|---|---|---|
+| GET | /api/entry | `{status_page_slug: string?}` — status page mapped to the request Host |
+| GET | /api/status-page/:slug | PublicStatusPage (404 if unpublished) |
+| GET | /api/status-page/heartbeat/:slug | StatusPageHeartbeats |
+| GET | /api/status-page/:slug/badge?label=&upLabel=... | SVG |
+| GET | /api/status-page/:slug/manifest.json | web manifest |
+| GET | /status/:slug/rss | RSS 2.0 |
+| GET, POST | /api/push/:token?status=up&msg=OK&ping= | `{ok: true}` / `{ok:false,msg}` 404 |
+| GET | /api/badge/:id/status, /uptime/:hours, /ping/:hours, /avg-response/:hours, /cert-exp, /response | SVG (shields-style, query params as upstream) |
+| GET | /metrics | Prometheus text (HTTP basic auth: any user, password = API key; open if auth disabled) |
+
+## kuma-engine (crate `engine`) — library API used by api/public
+- `kuma_engine::run(state, rx)` — scheduler task.
+- `kuma_engine::uptime::summary(&PgPool, monitor_id) -> anyhow::Result<UptimeSummary>`
+- `kuma_engine::uptime::uptime(&PgPool, monitor_id, hours) -> anyhow::Result<f64>`
+- `kuma_engine::uptime::avg_ping(&PgPool, monitor_id, hours) -> anyhow::Result<Option<f64>>`
+- `kuma_engine::uptime::chart(&PgPool, monitor_id, hours) -> anyhow::Result<Vec<ChartPoint>>`
+- `kuma_engine::maintenance::status(&Maintenance, now) -> String` and `is_under_maintenance(&PgPool, monitor_id) -> anyhow::Result<bool>`
+- `kuma_engine::conditions::evaluate(&Value, &JsonMap) -> anyhow::Result<bool>`
+- `kuma_engine::notify::send(&AppState, &Notification, NotifyContext) -> anyhow::Result<String>`

@@ -1,0 +1,58 @@
+# Decisions (ADRs)
+
+Numbered in order, never renumbered. A changed decision gets a new ADR that supersedes the old one.
+
+## ADR-001: Feature reference is upstream main at 7ad2b5b
+Status: accepted (2026-12-01)
+Context: The user asked to "pull" louislam/uptime-kuma; main is 3.0.0-beta.4 (commit 7ad2b5b, 2026-12-01).
+Decision: `upstream/` (gitignored clone) at 7ad2b5b is the behavior and feature reference.
+Consequences: Features added upstream later are out of scope until re-synced.
+
+## ADR-002: Full rewrite, Rust UI included — a redesign, not a faithful port
+Status: accepted (2026-12-01)
+Context: The user chose to rewrite the UI too and asked for "better tools in Rust".
+Decision: Rust everywhere: axum + tokio server, Leptos 0.8 CSR (WASM, built with trunk) UI, shared DTO crate.
+The socket.io protocol and better-auth are not reproduced; the UI talks REST (port/API.md) + one WebSocket for live events.
+Consequences: rust-anything's front door / fallback rate / lift do not apply (nothing to proxy back to). We use its
+MAP/DECISIONS/GLOSSARY/research layout, HTTP record/replay for the public URLs we keep compatible (ADR-006), and unit
+record/diff for pure-logic units where the bridge builds. Nothing is reported as "gate passes" unless `rust-anything gate` ran.
+
+## ADR-003: PostgreSQL only, via sqlx, runtime-checked queries
+Status: accepted (2026-12-01)
+Decision: sqlx 0.9 with Postgres; `sqlx::query`/`query_as` (no compile-time macros, so builds need no database).
+Migrations in /migrations (sqlx migrate), run at startup. Type-specific monitor and notification settings live in JSONB `config`.
+Consequences: No SQLite/MariaDB. No import from existing Uptime Kuma databases in this pass (open item in MAP.md);
+the JSON backup import covers moving monitors/notifications over.
+
+## ADR-004: Scope is everything upstream ships
+Status: accepted (2026-12-01)
+Decision: All 34 monitor types and 113 notification providers, status pages, maintenance, incidents, tags, proxies,
+docker hosts, remote browsers, API keys, 2FA, badges, Prometheus metrics, push, backup, i18n.
+Types that need native client libraries (Oracle) sit behind a cargo feature that is off by default; when off, the check
+returns a clear error. Upstream's MCP server router is an open item.
+
+## ADR-005: Auth = argon2 + server-side sessions + TOTP; API keys for /metrics
+Status: accepted (2026-12-01)
+Decision: argon2id password hashes; random 32-byte session token in an HttpOnly cookie, sha256 stored in `sessions`;
+TOTP via totp-rs; login rate limiting; API keys `uk<id>_<secret>` with argon2-hashed secret (upstream format).
+
+## ADR-006: Public URLs stay upstream-compatible
+Status: accepted (2026-12-01)
+Decision: `/api/push/:token`, `/api/badge/...`, `/api/status-page/...`, `/status/:slug/rss`, `/metrics` keep upstream's
+paths, query parameters and response shapes, so existing push scripts, embedded badges and Prometheus scrapes keep working.
+These are the surface checked with `rust-anything app record --http` / `app replay` against the original.
+
+## ADR-007: Plugins describe their config as data
+Status: accepted (2026-12-01)
+Decision: Every monitor type and notification provider declares `fields()` (kuma_core::Field); the UI renders forms
+generically. Config keys keep upstream's camelCase names.
+
+## ADR-008: Pure-Rust, rustls-only dependencies preferred; no CDNs
+Status: accepted (2026-12-01)
+Decision: rustls everywhere (no OpenSSL), pure-Rust drivers where they exist. UI assets (CSS, icons, fonts) are bundled
+locally; no external CDNs. Icon-only buttons get a `title` tooltip.
+
+## ADR-009: Checkpoints
+Status: accepted (2026-12-01)
+Decision: Checkpoint after the parallel build round (all crates compile, clippy clean, tests green against Postgres in
+Docker) and after the review/fix round. Commits go on branch `rust-rewrite`; nothing is pushed without the user's approval.
