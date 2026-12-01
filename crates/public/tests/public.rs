@@ -236,6 +236,11 @@ async fn published_status_page_json_and_heartbeats() {
     assert_eq!(r.status, StatusCode::OK);
     let j = r.json();
     assert_eq!(j["heartbeatList"][public.to_string()][0]["status"], 1);
+    assert_eq!(
+        j["heartbeatList"][public.to_string()][0]["msg"],
+        "",
+        "msg is hidden from the public, as upstream"
+    );
     assert!(j["heartbeatList"].get(private.to_string()).is_none());
     assert!(j["uptimeList"].get(format!("{public}_24")).is_some());
 

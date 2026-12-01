@@ -311,9 +311,18 @@ pub async fn heartbeats(
         .bind(id)
         .fetch_all(&state.db)
         .await?;
+        // Upstream toPublicJSON: only status, time and ping reach anonymous viewers; msg can hold response excerpts.
         let mut list = rows
             .iter()
-            .map(heartbeat_from_row)
+            .map(|r| {
+                heartbeat_from_row(r).map(|h| Heartbeat {
+                    monitor_id: h.monitor_id,
+                    status: h.status,
+                    time: h.time,
+                    ping: h.ping,
+                    ..Default::default()
+                })
+            })
             .collect::<sqlx::Result<Vec<Heartbeat>>>()?;
         list.reverse();
         out.heartbeat_list.insert(id.to_string(), list);

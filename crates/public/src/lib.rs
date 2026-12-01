@@ -46,6 +46,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/badge/{id}/cert-exp", get(badges::cert_exp))
         .route("/api/badge/{id}/response", get(badges::response))
         .route("/metrics", get(metrics::metrics))
+        .route("/robots.txt", get(robots))
 }
 
 /// Query string as ordered pairs: repeated keys keep the first value, like upstream's query parser.
@@ -190,6 +191,25 @@ fn parse_int(s: &str) -> Option<i64> {
         return None;
     }
     s[..sign_len + digits].parse().ok()
+}
+
+/// Upstream: `Disallow: /` unless the searchEngineIndex setting is true.
+async fn robots(
+    axum::extract::State(state): axum::extract::State<AppState>,
+) -> impl axum::response::IntoResponse {
+    let allow = kuma_state::get_setting(&state.db, "searchEngineIndex")
+        .await
+        .ok()
+        .flatten()
+        == Some(serde_json::Value::Bool(true));
+    let txt = if allow {
+        "User-agent: *
+Disallow:"
+    } else {
+        "User-agent: *
+Disallow: /"
+    };
+    ([(axum::http::header::CONTENT_TYPE, "text/plain")], txt)
 }
 
 #[cfg(test)]

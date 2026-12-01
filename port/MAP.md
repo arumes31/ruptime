@@ -24,6 +24,14 @@ rust-anything: `analyze` ran (research/analyze-plan.md). `bridge` refused both p
 exports no functions; monitor-conditions uses types the bridge cannot see through), so no unit went through
 record/diff/gate. Nothing in this repo claims a gate result. Proof is the ported upstream tests plus the end-to-end run.
 
+## Known gaps in the "everything" scope (found in final review)
+- Domain expiry monitoring (upstream WHOIS-based domain expiry notifications): not implemented; table `domain_expiry` and setting `domainExpiryNotifyDays` exist but nothing reads them.
+- Update check (`checkUpdate`, `ServerInfo.latest_version`): not implemented.
+- `apiEnabled`, `nscd` settings: saved but not read (nscd only matters inside upstream's Docker image).
+- Upstream MCP server, cloudflared tunnel, incident history page, status-page JSON field layout (ADR-011).
+- Settings page: the section menu renders as a plain list above the form instead of a sidebar (cosmetic).
+- Not verified: a login driven through the UI form in a real browser; Web Push subscribe; Linux build/run (only Windows so far, Linux check pending).
+
 ## Open questions / out of scope (this pass)
 - Nostr notifications (needs a pure-Rust secp256k1 path).
 - `rust-anything app record --http` replay of the compatible public routes against the original (routes and requests listed in research/compat-routes.md).

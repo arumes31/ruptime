@@ -69,3 +69,9 @@ Decision: Fix security, crash, resource-leak and "feature can never work" bugs e
 - notify-a: Apprise errors omit the command line (credentials); Aliyun SMS over HTTPS; AlertNow and GoAlert use a stable per-monitor id so recoveries close incidents; DingDing mentions are sent; Mattermost honours the channel for test/cert messages; Octopush v1 falls back to the shared keys.
 - notify-b: Telegram MarkdownV2 escapes backticks; SMSEagle APIv1 honours unicode/priority; SMSC URL-encodes credentials; SMS Gateway continues after one recipient fails; YZJ keeps existing query strings; SMTP drops a user-supplied Content-Transfer-Encoding header (lettre would panic).
 Consequences: Replays against the original can differ on exactly these paths; nowhere else on purpose.
+
+## ADR-011: Narrow the compatibility promise of ADR-006
+Status: accepted (2026-12-01), amends ADR-006
+Context: The status-page routes return `PublicStatusPage` (`config.groups`, `maintenance`) and snake_case heartbeat fields, while upstream returns `publicGroupList`/`maintenanceList` and its own heartbeat shape. `rust-anything app record --http` replay against the original was not run.
+Decision: The compatibility promise covers push (`/api/push/:token`), badges (`/api/badge/...`, byte-identical to badge-maker in tests), RSS and `/metrics` (checked against prom-client output). Status-page JSON keeps upstream's paths only. Public heartbeats expose status, time and ping only (msg hidden, as upstream `toPublicJSON`).
+Consequences: Third-party tools that scrape upstream's status-page JSON need adjusting. A replay against the original remains an open item in MAP.md.
