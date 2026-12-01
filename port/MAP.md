@@ -30,7 +30,12 @@ record/diff/gate. Nothing in this repo claims a gate result. Proof is the ported
 - `apiEnabled`, `nscd` settings: saved but not read (nscd only matters inside upstream's Docker image).
 - Upstream MCP server, cloudflared tunnel, incident history page, status-page JSON field layout (ADR-011).
 - Settings page: the section menu renders as a plain list above the form instead of a sidebar (cosmetic).
-- Not verified: a login driven through the UI form in a real browser; Web Push subscribe; Linux build/run (only Windows so far, Linux check pending).
+- Not verified: a login driven through the UI form in a real browser; Web Push subscribe; running on Linux (the workspace compiles in the rust:1.100 container; tests and the app were only run on Windows).
+
+## Minor findings left open (CodeRabbit on the fix round, 2026-12-01)
+- api: concurrent status-page renames can race on the entryPage move (READ COMMITTED); group pause with ~1000 descendants re-reads the tree per child; a backup test fixture can collide when re-run within a minute.
+- public: concurrent failed /metrics logins can slightly exceed the 60/min limit (check and record are separate steps); limiter map scan after >10k distinct IPs; badge durations above i64 report NaN instead of a cap.
+- engine: the CodeRabbit run on the engine's fix-round diff failed (connection closed) and was not repeated.
 
 ## Open questions / out of scope (this pass)
 - Nostr notifications (needs a pure-Rust secp256k1 path).
