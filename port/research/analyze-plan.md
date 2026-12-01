@@ -1,5 +1,7 @@
 # Rust migration plan: upstream (TypeScript/JavaScript)
 
+Note (ADR-012): upstream paths that contain the original project name are written with `upstream` or `ruptime` in its place (e.g. `extra/ruptime-pr`, `server/upstream-server.ts`); look them up in the `upstream/` checkout by the rest of the path.
+
 6 packages, 379 source files (39341 lines), 140 test files, 186 UI files, grouped into 48 units.
 
 | Ready | Caution | Blocked | Keep in source language |

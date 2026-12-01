@@ -36,7 +36,7 @@ impl Notifier for Flowtriq {
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| "Unknown".into());
         let mut data =
-            json!({"source": "ruptime", "status": status, "monitor": name, "msg": ctx.msg});
+            json!({"source": "uptime-kuma", "status": status, "monitor": name, "msg": ctx.msg});
         if let Value::Object(o) = &mut data {
             if let Some(h) = &ctx.heartbeat {
                 let hb = nu::heartbeat_json(h, ctx);
@@ -89,7 +89,7 @@ mod tests {
         assert_eq!(r[0].header("x-api-key"), "k");
         assert_eq!(
             r[0].json(),
-            json!({"source": "ruptime", "status": "info", "monitor": "Unknown", "msg": "Test message"})
+            json!({"source": "uptime-kuma", "status": "info", "monitor": "Unknown", "msg": "Test message"})
         );
         let b = r[1].json();
         assert_eq!(b["status"], "down");

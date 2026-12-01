@@ -363,7 +363,7 @@ pub async fn handle(state: &AppState, monitor: &Monitor, bootstrap: &str) -> any
                     .and_then(Value::as_str)
                     .unwrap_or_default();
                 tracing::warn!(
-                    "Domain expiry unsupported for '.{suffix}' because it lacks an RDAP endpoint in the IANA database. This isn't an ruptime bug, a limitation of your registry. If an RDAP server exists, ask your registrar politely to submit it to IANA so expiry checks can work."
+                    "Domain expiry unsupported for '.{suffix}' because it lacks an RDAP endpoint in the IANA database. This isn't a ruptime bug, a limitation of your registry. If an RDAP server exists, ask your registrar politely to submit it to IANA so expiry checks can work."
                 );
             }
             return Ok(());

@@ -87,7 +87,7 @@ parameter (`ruptime_cachebuster`) use "ruptime"; comments and docs say "upstream
 rendered to `icon.png` and `favicon.ico`). Notification avatars use `<Primary Base URL>/icon.png` and are left out
 without a base URL. Kept because a third party defines them: Keep `/alerts/event/uptimekuma`, OpsiMate
 `/api/v1/alerts/custom/uptimekuma`, Pinglet `rewrite=uptimekuma`, the HaloPSA payload field `uptime_kuma_version`,
-the sms.ir template parameter `uptkumaalert` and 360messenger's docs URL. The MIT copyright notice is kept in
+the sms.ir template parameter `uptkumaalert`, Flowtriq's `source` value (its receiver may route on it), 360messenger's docs URL, and the PagerTree/FlashDuty setup texts (`wayToGetPagerTreeIntegrationURL`, `wayToGetFlashDutyKey`), which name the integration as those services label it. The MIT copyright notice is kept in
 `LICENSE-THIRD-PARTY` and `crates/web/assets/LICENSE-third-party.txt` without the project name.
 Consequences: Existing upstream push URLs, badges and metrics are unaffected (their paths never contained the name).
-Users moving over must rename env vars; sms.ir and the listed integrations keep working unchanged.
+Users moving over must rename env vars; sms.ir and the listed integrations keep working unchanged. Correlation ids that contained the name changed (GoAlert dedup, PagerDuty dedup_key, Splunk entity_id, AlertNow event_id, SIGNL4 external id): an incident opened by the original app is not closed by ruptime's recovery notification, so resolve open incidents before switching.

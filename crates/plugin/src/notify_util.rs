@@ -18,7 +18,6 @@ use crate::NotifyContext;
 /// Success message every upstream provider returns.
 pub const SENT: &str = "Sent Successfully.";
 
-/// Upstream `extractAddress`: the human-readable target of a monitor.
 /// The server's icon for providers that show an avatar: `<Primary Base URL>/icon.png`, when that setting is set.
 pub fn icon_url(ctx: &NotifyContext) -> Option<String> {
     ctx.base_url
@@ -27,6 +26,7 @@ pub fn icon_url(ctx: &NotifyContext) -> Option<String> {
         .map(|b| format!("{}/icon.png", b.trim_end_matches('/')))
 }
 
+/// Upstream `extractAddress`: the human-readable target of a monitor.
 pub fn extract_address(monitor: Option<&Monitor>) -> String {
     monitor
         .map(|m| extract_address_json(&monitor_json(m)))

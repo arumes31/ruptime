@@ -40,7 +40,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy -p ruptime-web --target wasm32-unknown-unknown -- -D warnings
 cargo test --workspace
 ```
-Integration tests use the Postgres above (`DATABASE_URL` overrides the default URL) (databases `agent_*`, created by hand: `CREATE DATABASE agent_engine;` etc.);
+Integration tests use the Postgres above (override per suite: `DATABASE_URL` for api/public, `AUTH_TEST_DATABASE_URL`, `TEST_DATABASE_BASE` for engine, `RUPTIME_TEST_PG` for monitors-svc) (databases `agent_*`, created by hand: `CREATE DATABASE agent_engine;` etc.);
 the parallel suites need `max_connections` well above the default 100. Tests marked `#[ignore]` in `monitors-svc` need
 real Redis/MariaDB/Mosquitto/SFTP servers (see the header of `crates/monitors-svc/tests/services.rs`).
 

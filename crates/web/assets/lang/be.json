@@ -803,7 +803,7 @@
     "pagertreeCritical": "Крытычны",
     "pagertreeResolve": "Аўтаматычнае развязванне",
     "pagertreeDoNothing": "Нічога не рабіць",
-    "wayToGetPagerTreeIntegrationURL": "Пасля стварэння інтэграцыі ruptime ў PagerTree скапіруйце файл {Endpoint}. Гл. поўную інфармацыю {0}",
+    "wayToGetPagerTreeIntegrationURL": "Пасля стварэння інтэграцыі Uptime Kuma ў PagerTree скапіруйце файл {Endpoint}. Гл. поўную інфармацыю {0}",
     "lunaseaTarget": "Мэта",
     "lunaseaDeviceID": "Ідэнтыфікатар прылады",
     "lunaseaUserID": "Ідэнтыфікатар карыстальніка",
