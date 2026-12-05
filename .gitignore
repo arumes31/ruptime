@@ -3,3 +3,4 @@
 /crates/web/dist
 /data
 .env
+/graphify-out/
