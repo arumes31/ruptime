@@ -120,3 +120,42 @@ Additions agreed after the agents' contract requests:
   - Fills `NotifyContext.timezone`/`last_down_time`; copies the VAPID settings into the config of `Webpush` notifications before sending; honours env `NOTIFICATION_PROXY` for the notification HTTP client.
   - Conditions: an array-valued variable passes when any element matches; failure messages per type as upstream.
 - MonitorTypeInfo.common may also contain "docker_host", "remote_browser".
+
+## Revision 3 (2026-12-05, parity audit fix round)
+New core fields (see `crates/core/src/lib.rs`): `Heartbeat.response`, `Proxy.active`, `StatusPage.analytics_id/analytics_type/analytics_script_url/rss_title/show_only_last_heartbeat` (replaces `google_analytics_id`), `StatusPageMonitor.custom_url/type/cert_valid`, `Maintenance.created_at/timeslots/timezone_offset/duration_minutes`, `UptimeSummary.cert_chain` (`CertInfo`). Plugin: `TlsInfo.fingerprint256/chain`, `CheckResult.response`, `CheckFailure` (error with response/TLS info), `CheckContext.children_paused/data_dir`. Schema: `migrations/20261205000000_fix_round_contracts.sql`.
+
+- ruptime-auth:
+  - `GET/PUT /api/settings` only expose and accept upstream's "general" keys (allow-list); internal keys (`jwtSecret`, VAPID keys, `apiKeysEnabled`, `initServerTimezone`, ...) are neither returned nor writable. PUT validates `serverTimezone` (IANA name) and revokes other sessions when auth is switched back on.
+  - Setup is refused 10 minutes after the first `GET /api/auth/status` that reported `setup_required` ("Setup has expired. Please restart the server").
+  - Passwords are checked against Have I Been Pwned (k-anonymity range API) on setup and password change unless env `RUPTIME_DISABLE_LEAK_PWD_CHECK=1`; a failed lookup does not block.
+  - Session cookie is `Secure` when `RUPTIME_COOKIE_SECURE` is set or the request arrived over HTTPS (`X-Forwarded-Proto: https` with setting `trustProxy`, or an https `Origin`).
+  - API keys: a past `expires` is dropped on creation (upstream).
+  - Library: `ruptime_auth::ensure_initial_admin(&PgPool) -> anyhow::Result<()>` (env `RUPTIME_INITIAL_ADMIN_USERNAME` / `RUPTIME_INITIAL_ADMIN_PASSWORD`, only when no user exists), `ruptime_auth::reset_password(&PgPool, username: Option<&str>, new_password: &str) -> anyhow::Result<String>` (returns the username; revokes sessions), `ruptime_auth::remove_2fa(&PgPool, username: Option<&str>) -> anyhow::Result<String>`, `ruptime_auth::verify_password(&PgPool, username: &str, password: &str) -> anyhow::Result<bool>` (for /metrics basic auth; same rate limiting rules as login apply at the caller).
+- ruptime-api:
+  - Pause/resume of a group only changes the group's own `active` (children keep theirs; the engine stops/starts descendants). Supersedes Revision 2.
+  - `GET /api/monitors/:id/heartbeats?hours=N` -> every beat of the last N hours, oldest first (upstream getMonitorBeats); without `hours` unchanged.
+  - `GET /api/monitors/:id/screenshot` -> image/png of the last real-browser screenshot (404 when none).
+  - `GET /api/monitors/:id/push-example?language=<id>` -> `{code}`; `GET /api/push-examples` -> `[{id, name}]` (upstream getPushExample, texts from upstream `extra/push-examples`).
+  - `GET /api/pm2-processes` -> `Vec<String>`; `GET /api/apprise` -> `{installed: bool}`; `POST /api/chrome/test` `{executable}` -> `{msg}` (version string).
+  - `PUT /api/tags/:id/monitors` `{monitor_ids: [..], value?: string}` -> 204 (assign a tag to exactly these monitors; upstream TagEditDialog). `GET /api/tags` items carry `monitor_count` is NOT added; the UI counts from the monitor list.
+  - `POST /api/status-pages/:slug/incidents/unpin` -> 204 unpins every pinned incident of the page (upstream unpinIncident); the per-id route stays.
+  - Incident create/edit: a missing `pin` means pinned (upstream).
+  - Maintenance reads fill `created_at`, `timeslots`, `timezone_offset`, `duration_minutes`. `POST /api/maintenance` ignores them.
+  - Proxies: `active` is stored; inactive proxies are not used by checks.
+  - Docker host test, remote browser test, chrome test and PM2 list call `ruptime_monitors_svc` (below).
+  - First login adopts the browser timezone: `POST /api/server-timezone/init` `{timezone}` -> 204, sets `serverTimezone` only if unset and `initServerTimezone` not yet done.
+- ruptime-monitors-svc (library API for ruptime-api):
+  - `ruptime_monitors_svc::docker::test_host(host: &DockerHost, data_dir: &str) -> anyhow::Result<String>` (client-certificate TLS as in checks).
+  - `ruptime_monitors_svc::real_browser::test_remote(url: &str) -> anyhow::Result<String>` (connects and returns the browser version), `ruptime_monitors_svc::real_browser::test_chrome(executable: &str) -> anyhow::Result<String>`.
+  - `ruptime_monitors_svc::pm2::process_list() -> anyhow::Result<Vec<String>>`.
+- ruptime-engine (library API):
+  - `ruptime_engine::server_timezone(&PgPool) -> String`: the one resolver (env `TZ`, then setting `serverTimezone`, then "UTC"), used by engine, api and public alike.
+  - `ruptime_engine::maintenance::status(&Maintenance, now, server_tz: &str) -> String` (signature change), `ruptime_engine::maintenance::timeslots(&Maintenance, now, server_tz: &str) -> Vec<MaintenanceTimeslot>`, `ruptime_engine::maintenance::describe(&mut Maintenance, now, server_tz: &str)` fills status, timeslots, timezone_offset, duration_minutes.
+  - `uptime::summary` fills `cert_chain`.
+- ruptime-public:
+  - `/metrics`: Basic auth with username + password while setting `apiKeysEnabled` is not true, API key as password once it is (upstream `apiAuth`).
+  - `GET /status/:slug`, `/status`, `/status-page` (slug `default`): server-rendered `index.html` with `<title>`, description and Open Graph meta, favicon, manifest link and the analytics script of the page; HTTP 404 (same HTML) for unknown or unpublished slugs. `GET /`: mapped domain -> that status page's HTML; else 302 to `/status/<entryPage slug>` or `/dashboard`.
+  - `GET /.well-known/change-password` -> 302 `/settings/security`.
+  - `ruptime_public::spa_index(State<AppState>) -> Response`: plain `index.html` for the SPA fallback (used by the server crate).
+  - Uptime/ping badge durations beyond upstream's limits (720h, 1440m, 365d) return upstream's error; heartbeat route answers 200 with empty lists for an unknown slug; RSS honours `rss_title`.
+- ruptime-server (binary): `ruptime reset-password [--username U] --new-password P`, `ruptime remove-2fa [--username U]`; env `RUPTIME_SSL_KEY` / `RUPTIME_SSL_CERT` (PEM paths) switch the listener to HTTPS; `X-Frame-Options: SAMEORIGIN` on every response unless `RUPTIME_DISABLE_FRAME_SAMEORIGIN=1`; `/api/ws` rejects a foreign `Origin` unless `RUPTIME_WS_ORIGIN_CHECK=bypass`; graceful shutdown on SIGINT/SIGTERM; `.env` in the working directory is loaded.

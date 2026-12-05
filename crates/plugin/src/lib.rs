@@ -10,7 +10,7 @@ use std::sync::Arc;
 use ::async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ruptime_core::{
-    ConditionVariable, DockerHost, Field, Heartbeat, JsonMap, Monitor, MonitorTypeInfo,
+    CertInfo, ConditionVariable, DockerHost, Field, Heartbeat, JsonMap, Monitor, MonitorTypeInfo,
     ProviderInfo, Proxy, RemoteBrowser, Status,
 };
 
@@ -31,6 +31,12 @@ pub struct CheckContext {
     pub children: Vec<Status>,
     /// Names of `children`, same order.
     pub child_names: Vec<String>,
+    /// Group monitors: number of paused direct children (not in `children`). A group is "empty" only
+    /// when it has no children at all.
+    pub children_paused: usize,
+    /// `Config.data_dir`: screenshots go to `<data_dir>/screenshots/<monitor id>.png`, Docker client
+    /// certificates are read from `<data_dir>/docker-tls/<hostname>/` (env DOCKER_TLS_DIR_PATH overrides).
+    pub data_dir: String,
     /// All settings (upstream keys, e.g. globalpingApiToken, steamAPIKey, chromeExecutable).
     pub settings: JsonMap,
     /// Value the previous check returned in `CheckResult.state` (e.g. DNS last result), persisted by the engine.
@@ -47,7 +53,30 @@ pub struct TlsInfo {
     pub days_remaining: Option<i64>,
     pub subject: Option<String>,
     pub issuer: Option<String>,
+    /// SHA-256 fingerprint of the leaf (colon-separated upper-case hex); identifies a re-issued certificate.
+    pub fingerprint256: Option<String>,
+    /// Whole chain as presented by the server, leaf first. Expiry notices are sent per certificate.
+    pub chain: Vec<CertInfo>,
 }
+
+/// Error a check may return (inside `anyhow::Error`) when it has more than a message for a DOWN beat.
+/// The engine looks for it with `err.downcast_ref::<CheckFailure>()`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CheckFailure {
+    pub msg: String,
+    /// Response body for `saveErrorResponse` (untruncated; the engine applies `responseMaxLength`).
+    pub response: Option<String>,
+    /// TLS info seen before the check failed, so certificate data stays current while DOWN.
+    pub tls: Option<TlsInfo>,
+}
+
+impl std::fmt::Display for CheckFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.msg)
+    }
+}
+
+impl std::error::Error for CheckFailure {}
 
 /// Successful check outcome. An `Err` from `check` means DOWN with the error text as message.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -62,6 +91,8 @@ pub struct CheckResult {
     pub vars: JsonMap,
     /// When `Some`, the engine persists it and passes it back as `CheckContext.state` next time.
     pub state: Option<serde_json::Value>,
+    /// Response body for `saveResponse` (untruncated; the engine applies `responseMaxLength`).
+    pub response: Option<String>,
 }
 
 impl CheckResult {

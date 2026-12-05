@@ -66,8 +66,13 @@ pub struct AppState {
 
 /// Connect and run all migrations in /migrations.
 pub async fn connect(database_url: &str) -> anyhow::Result<PgPool> {
+    // Env RUPTIME_DB_POOL_MAX_CONNECTIONS (upstream UPTIME_KUMA_DB_POOL_MAX_CONNECTIONS), default 20.
+    let max = std::env::var("RUPTIME_DB_POOL_MAX_CONNECTIONS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(20);
     let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(20)
+        .max_connections(max)
         .connect(database_url)
         .await?;
     sqlx::migrate!("../../migrations").run(&pool).await?;
