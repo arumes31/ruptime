@@ -1,12 +1,10 @@
 //! Monitor type `steam`. Upstream: server/monitor-types/steam.js.
 use std::net::IpAddr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ruptime_plugin::async_trait::async_trait;
 use ruptime_plugin::{CheckContext, CheckResult, MonitorType};
 use serde_json::Value;
-
-use crate::util::elapsed_ms;
 
 pub struct Steam;
 
@@ -87,7 +85,6 @@ impl MonitorType for Steam {
             m.port.unwrap_or_default(),
         )
         .await?;
-        let start = Instant::now();
         let res = ctx
             .http
             .get(url::Url::parse_with_params(
@@ -107,11 +104,12 @@ impl MonitorType for Steam {
             .json()
             .await
             .map_err(|e| anyhow::anyhow!("{}", e.without_url()))?;
-        // shortcut: ping is the API round trip, not upstream's ICMP ping of the game server.
-        Ok(CheckResult::up(
-            server_name(&body)?,
-            Some(elapsed_ms(start)),
-        ))
+        let name = server_name(&body)?;
+        // ICMP ping of the game server; like upstream, a failed ping leaves the value unset.
+        let ping = crate::util::system_ping(m.hostname.as_deref().unwrap_or_default())
+            .await
+            .ok();
+        Ok(CheckResult::up(name, ping))
     }
 }
 

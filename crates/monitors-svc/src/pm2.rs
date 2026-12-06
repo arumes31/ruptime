@@ -74,7 +74,7 @@ fn evaluate(list: &[Process], name: &str) -> anyhow::Result<String> {
     }
 }
 
-async fn process_list() -> anyhow::Result<Vec<Process>> {
+async fn jlist() -> anyhow::Result<Vec<Process>> {
     let cmd = if cfg!(windows) { "pm2.cmd" } else { "pm2" };
     let out = tokio::time::timeout(
         Duration::from_secs(5),
@@ -99,6 +99,11 @@ async fn process_list() -> anyhow::Result<Vec<Process>> {
     parse_jlist(&String::from_utf8_lossy(&out.stdout), &stderr)
 }
 
+/// Names of the processes PM2 knows (upstream `getPM2ProcessList`, for the process picker).
+pub async fn process_list() -> anyhow::Result<Vec<String>> {
+    Ok(jlist().await?.into_iter().map(|p| p.name).collect())
+}
+
 #[async_trait]
 impl MonitorType for Pm2 {
     fn id(&self) -> &'static str {
@@ -119,7 +124,7 @@ impl MonitorType for Pm2 {
             .trim()
             .to_string();
         let start = std::time::Instant::now();
-        let msg = evaluate(&process_list().await?, &name)?;
+        let msg = evaluate(&jlist().await?, &name)?;
         Ok(CheckResult::up(msg, Some(crate::util::elapsed_ms(start))))
     }
 }

@@ -175,6 +175,8 @@ mod tests {
             remote_browser: None,
             children: vec![],
             child_names: vec![],
+            children_paused: 0,
+            data_dir: String::new(),
             settings: Default::default(),
             state: None,
             last_heartbeat: None,

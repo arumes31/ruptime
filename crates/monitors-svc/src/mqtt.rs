@@ -201,12 +201,15 @@ impl MonitorType for Mqtt {
             .required()
             .default_value("keyword"),
             Field::text("mqttSuccessMessage", "MQTT Success Keyword")
-                .help("Keyword check type: the message must contain this keyword."),
-            Field::text("jsonPath", "Json Query").help(
-                "Json Query check type (and condition variable json_value): JSONata expression.",
-            ),
+                .show_when("mqttCheckType", &["keyword", ""])
+                .help("The message must contain this keyword."),
+            Field::text("jsonPath", "Json Query")
+                .required()
+                .show_when("mqttCheckType", &["json-query"])
+                .help("JSONata expression applied to the message (also the condition variable json_value)."),
             Field::text("expectedValue", "Expected Value")
-                .help("Json Query check type: expected result."),
+                .required()
+                .show_when("mqttCheckType", &["json-query"]),
         ]
     }
     fn supports_conditions(&self) -> bool {

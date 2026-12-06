@@ -61,26 +61,64 @@ fn patch_docker_url(url: &str) -> String {
     url.replace("tcp://", "http://")
 }
 
+/// Upstream `DockerHost.getHttpsAgentOptions`: when `ca.pem`, `cert.pem` and `key.pem` all exist in
+/// `<DOCKER_TLS_DIR_PATH or <data_dir>/docker-tls>/<hostname of the daemon URL>/`, the client presents that certificate and
+/// trusts only that CA. The server certificate is always verified (the monitor's "ignore TLS" does
+/// not apply to Docker hosts, as upstream); `tcp://` URLs are plain HTTP.
+async fn tcp_client(base: &str, data_dir: &str) -> anyhow::Result<reqwest::Client> {
+    let builder = reqwest::Client::builder();
+    let host = url::Url::parse(base)?
+        .host_str()
+        .unwrap_or_default()
+        .to_string();
+    let dir = std::env::var_os("DOCKER_TLS_DIR_PATH")
+        .filter(|v| !v.is_empty())
+        .map_or_else(
+            || std::path::Path::new(data_dir).join("docker-tls"),
+            std::path::PathBuf::from,
+        )
+        .join(host);
+    // upstream's doc comment mentions DOCKER_TLS_FILE_NAME_* overrides, its code does not read them
+    let (ca, cert, key) = (
+        dir.join("ca.pem"),
+        dir.join("cert.pem"),
+        dir.join("key.pem"),
+    );
+    let exists =
+        |p: std::path::PathBuf| async move { tokio::fs::try_exists(&p).await.unwrap_or(false) };
+    if !(exists(ca.clone()).await && exists(cert.clone()).await && exists(key.clone()).await) {
+        return Ok(builder.build()?);
+    }
+    let mut identity = tokio::fs::read(&cert).await?;
+    identity.push(b'\n');
+    identity.extend(tokio::fs::read(&key).await?);
+    Ok(builder
+        .tls_certs_only(reqwest::Certificate::from_pem_bundle(
+            &tokio::fs::read(&ca).await?,
+        )?)
+        .identity(reqwest::Identity::from_pem(&identity)?)
+        .build()?)
+}
+
 /// GET a Docker Engine API path on the configured host; non-2xx is an error like axios'.
 async fn docker_get(
     host: &DockerHost,
     path: &str,
     timeout: Duration,
-    ignore_tls: bool,
+    data_dir: &str,
 ) -> anyhow::Result<Value> {
     let fut = async {
         match host.docker_type.as_str() {
             "socket" => socket_get(&host.docker_daemon, path).await,
             "tcp" => {
                 let base = patch_docker_url(&host.docker_daemon);
-                let client = reqwest::Client::builder()
-                    .danger_accept_invalid_certs(ignore_tls)
-                    .build()?;
-                let res = client
+                let res = tcp_client(&base, data_dir)
+                    .await?
                     .get(format!("{}{path}", base.trim_end_matches('/')))
                     .header("Accept", "*/*")
                     .send()
-                    .await?;
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{:#}", anyhow::Error::from(e.without_url())))?;
                 Ok((res.status().as_u16(), res.bytes().await?.to_vec()))
             }
             other => anyhow::bail!("Unknown docker host type: {other}"),
@@ -95,16 +133,20 @@ async fn docker_get(
     Ok(serde_json::from_slice(&body)?)
 }
 
-/// Upstream `DockerHost.testDockerHost`: number of containers on the host.
-pub async fn test_docker_host(host: &DockerHost) -> anyhow::Result<usize> {
+/// Upstream `DockerHost.testDockerHost` plus the `testDockerHost` socket handler's message.
+/// `data_dir` is `Config.data_dir` (client certificates, see [`tcp_client`]).
+pub async fn test_host(host: &DockerHost, data_dir: &str) -> anyhow::Result<String> {
     let data = docker_get(
         host,
         "/containers/json?all=true",
         Duration::from_secs(5),
-        false,
+        data_dir,
     )
     .await?;
-    containers_count(&data)
+    Ok(match containers_count(&data)? {
+        0 => "Connected Successfully, but there are no containers?".into(),
+        n => format!("Connected Successfully. Amount of containers: {n}"),
+    })
 }
 
 fn containers_count(data: &Value) -> anyhow::Result<usize> {
@@ -181,13 +223,7 @@ impl MonitorType for Docker {
             "/containers/{}/json",
             url::form_urlencoded::byte_serialize(container.as_bytes()).collect::<String>()
         );
-        let data = docker_get(
-            host,
-            &path,
-            interval_deadline(&ctx.monitor),
-            ctx.monitor.ignore_tls,
-        )
-        .await?;
+        let data = docker_get(host, &path, interval_deadline(&ctx.monitor), &ctx.data_dir).await?;
         let mut r = evaluate(&data)?;
         r.ping = Some(crate::util::elapsed_ms(start));
         Ok(r)

@@ -28,6 +28,8 @@ fn ctx(kind: &str, config: Value, conditions: Value) -> CheckContext {
         remote_browser: None,
         children: vec![],
         child_names: vec![],
+        children_paused: 0,
+        data_dir: String::new(),
         settings: Default::default(),
         state: None,
         last_heartbeat: None,
@@ -75,7 +77,10 @@ async fn postgres_up_and_down() {
 #[tokio::test]
 #[ignore = "needs MariaDB"]
 async fn mysql_rows_and_conditions() {
-    let conn = "mysql://root@127.0.0.1:53306/test";
+    // RUPTIME_TEST_MYSQL overrides the address (Windows may reserve port 53306).
+    let conn: &'static str = std::env::var("RUPTIME_TEST_MYSQL")
+        .unwrap_or_else(|_| "mysql://root@127.0.0.1:53306/test".into())
+        .leak();
     let r = Mysql
         .check(&ctx(
             "mysql",
@@ -103,6 +108,27 @@ async fn mysql_rows_and_conditions() {
     assert_eq!(
         e,
         "Database connection/query failed: Multiple columns were found, expected only one value"
+    );
+
+    // A statement without a result set is not "Rows: 0"; an empty result set is.
+    let msg = |query: &'static str| async move {
+        let cfg = json!({"databaseConnectionString": conn, "radiusPassword": "ruptime", "databaseQuery": query});
+        Mysql
+            .check(&ctx("mysql", cfg, json!([])))
+            .await
+            .map(|r| r.msg)
+    };
+    assert_eq!(
+        msg("DO 1").await.unwrap(),
+        "No Error, but the result is not an array. Type: object"
+    );
+    assert_eq!(
+        msg("SET @ruptime_test = 1").await.unwrap(),
+        "No Error, but the result is not an array. Type: object"
+    );
+    assert_eq!(
+        msg("SELECT 1 FROM DUAL WHERE 1 = 0").await.unwrap(),
+        "Rows: 0"
     );
 
     let bad = json!({"databaseConnectionString": "mysql://root@127.0.0.1:1/test"});
@@ -305,11 +331,12 @@ fn docker_ctx(container: &str) -> CheckContext {
 #[ignore = "needs a local Docker daemon and the ruptime-test-redis container"]
 async fn docker_socket() {
     let host = docker_ctx("x").docker_host.unwrap();
+    let msg = ruptime_monitors_svc::docker::test_host(&host, "")
+        .await
+        .unwrap();
     assert!(
-        ruptime_monitors_svc::docker::test_docker_host(&host)
-            .await
-            .unwrap()
-            > 0
+        msg.starts_with("Connected Successfully. Amount of containers: "),
+        "{msg}"
     );
     let r = ruptime_monitors_svc::docker::Docker
         .check(&docker_ctx("ruptime-test-redis"))
@@ -327,6 +354,45 @@ async fn docker_socket() {
         .await
         .unwrap_err();
     assert_eq!(e.to_string(), "Request failed with status code 404");
+}
+
+/// docker run -d --privileged --name ruptime-test-dind -p 52376:2376 -e DOCKER_TLS_CERTDIR=/certs docker:dind
+/// then copy the client certificate: docker cp ruptime-test-dind:/certs/client <dir>, and run with
+/// RUPTIME_TEST_DIND_CERTS=<dir>/client
+#[tokio::test]
+#[ignore = "needs the ruptime-test-dind container and RUPTIME_TEST_DIND_CERTS"]
+async fn docker_tcp_client_certificate() {
+    install_crypto_provider();
+    let certs = std::path::PathBuf::from(std::env::var("RUPTIME_TEST_DIND_CERTS").unwrap());
+    let data = std::env::temp_dir().join(format!("ruptime-docker-tls-{}", std::process::id()));
+    let host = ruptime_plugin::ruptime_core::DockerHost {
+        id: 1,
+        name: "dind".into(),
+        docker_type: "tcp".into(),
+        docker_daemon: "https://localhost:52376".into(),
+    };
+    let test = || ruptime_monitors_svc::docker::test_host(&host, data.to_str().unwrap());
+    // No certificate directory: the daemon's private CA is not trusted and no client certificate is sent.
+    assert!(test().await.is_err());
+    let dir = data.join("docker-tls").join("localhost");
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["ca.pem", "cert.pem", "key.pem"] {
+        std::fs::copy(certs.join(f), dir.join(f)).unwrap();
+    }
+    assert_eq!(
+        test().await.unwrap(),
+        "Connected Successfully, but there are no containers?"
+    );
+    // The check uses the same client; "ignore TLS" plays no part.
+    let mut c = docker_ctx("nope");
+    c.docker_host = Some(host.clone());
+    c.data_dir = data.to_string_lossy().into_owned();
+    let e = ruptime_monitors_svc::docker::Docker
+        .check(&c)
+        .await
+        .unwrap_err();
+    assert_eq!(e.to_string(), "Request failed with status code 404");
+    let _ = std::fs::remove_dir_all(&data);
 }
 
 fn sftp_ctx(extra: Value) -> CheckContext {

@@ -155,6 +155,68 @@ pub fn js_truthy(v: &Value) -> bool {
     }
 }
 
+/// First reply time (ms) in the output of the system `ping` (Linux, macOS, BusyBox, Windows in any
+/// language): the number between the last `=`/`<` and an `ms` unit.
+fn ping_time(output: &str) -> Option<f64> {
+    output.lines().find_map(|line| {
+        line.match_indices("ms").find_map(|(i, _)| {
+            let head = line[..i].trim_end();
+            head[head.rfind(['=', '<'])? + 1..].trim().parse().ok()
+        })
+    })
+}
+
+/// One ICMP echo with the system `ping`, like the ping monitor type with upstream's defaults
+/// (1 packet, numeric, 2 s per reply, 10 s overall). Returns the reply time in ms.
+pub async fn system_ping(host: &str) -> anyhow::Result<f64> {
+    let host = host.trim_matches(|c| c == '[' || c == ']');
+    // The host becomes a command argument: nothing that could be read as an option.
+    if host.is_empty()
+        || host.starts_with('-')
+        || !host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".:-_%".contains(c))
+    {
+        anyhow::bail!("Invalid ping target");
+    }
+    let (exe, args): (String, &[&str]) = if cfg!(windows) {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        (
+            format!(r"{root}\system32\ping.exe"),
+            &["-n", "1", "-w", "2000"],
+        )
+    } else if cfg!(target_os = "macos") {
+        (
+            if host.contains(':') {
+                "/sbin/ping6"
+            } else {
+                "/sbin/ping"
+            }
+            .into(),
+            if host.contains(':') {
+                &["-n", "-c", "1"]
+            } else {
+                &["-n", "-c", "1", "-W", "2000", "-t", "10"]
+            },
+        )
+    } else {
+        ("ping".into(), &["-n", "-c", "1", "-W", "2", "-w", "10"])
+    };
+    let out = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        tokio::process::Command::new(exe)
+            .args(args)
+            .arg(host)
+            .env("LANG", "C")
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("ping timed out"))??;
+    ping_time(&String::from_utf8_lossy(&out.stdout)).ok_or_else(|| anyhow::anyhow!("No ping reply"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,5 +286,41 @@ mod tests {
         assert_eq!(truncate_output(" ok "), "ok");
         let long = "x".repeat(250);
         assert_eq!(truncate_output(&long).len(), 203);
+    }
+
+    #[test]
+    fn ping_reply_times() {
+        let t = |s| ping_time(s);
+        assert_eq!(
+            t(
+                "PING ms.example.com (1.2.3.4) 56(84) bytes of data.\n64 bytes from 1.2.3.4: icmp_seq=1 ttl=57 time=12.3 ms\n\n--- 1.2.3.4 ping statistics ---\n1 packets transmitted, 1 received, 0% packet loss, time 0ms\nrtt min/avg/max/mdev = 12.3/12.3/12.3/0.000 ms"
+            ),
+            Some(12.3)
+        );
+        assert_eq!(
+            t(
+                "Pinging 1.2.3.4 with 32 bytes of data:\r\nReply from 1.2.3.4: bytes=32 time<1ms TTL=128\r\n"
+            ),
+            Some(1.0)
+        );
+        assert_eq!(
+            t("Antwort von 1.2.3.4: Bytes=32 Zeit=7ms TTL=57"),
+            Some(7.0)
+        );
+        assert_eq!(
+            t("Pinging 1.2.3.4 with 32 bytes of data:\r\nRequest timed out.\r\n"),
+            None
+        );
+        assert_eq!(
+            t("1 packets transmitted, 0 received, 100% packet loss, time 0ms"),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn ping_rejects_option_like_hosts() {
+        assert!(system_ping("-f").await.is_err());
+        assert!(system_ping("a b").await.is_err());
+        assert!(system_ping("").await.is_err());
     }
 }

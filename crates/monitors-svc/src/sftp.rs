@@ -156,12 +156,15 @@ impl MonitorType for Sftp {
                 &[("password", "Password"), ("privateKey", "SSH Private Key")],
             )
             .default_value("password"),
-            Field::password("sshPassword", "Password").help("Used with password authentication."),
+            Field::password("sshPassword", "Password")
+                .show_when("sshAuthMethod", &["password", ""]),
             Field::textarea("sshPrivateKey", "SSH Private Key")
                 .placeholder("-----BEGIN OPENSSH PRIVATE KEY-----")
-                .help("Used with private key authentication: OpenSSH or PEM private key."),
+                .help("OpenSSH or PEM private key.")
+                .show_when("sshAuthMethod", &["privateKey"]),
             Field::password("sshPassphrase", "Passphrase")
-                .help("Optional passphrase of an encrypted private key."),
+                .help("Optional passphrase of an encrypted private key.")
+                .show_when("sshAuthMethod", &["privateKey"]),
             Field::text("sftpPath", "SFTP Path to Check")
                 .placeholder("/path/to/check (optional)")
                 .help("When set, the check fails if this path does not exist on the server."),
@@ -209,6 +212,8 @@ mod tests {
             remote_browser: None,
             children: vec![],
             child_names: vec![],
+            children_paused: 0,
+            data_dir: String::new(),
             settings: Default::default(),
             state: None,
             last_heartbeat: None,

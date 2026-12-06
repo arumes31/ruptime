@@ -16,7 +16,7 @@ chrono = { workspace = true }
 url = { workspace = true }
 tracing = { workspace = true }
 sqlx = { workspace = true, features = ["mysql"] }
-tiberius = { version = "0.13.0", default-features = false, features = ["rustls", "tds73"] }
+tiberius = { version = "0.13.0", default-features = false, features = ["rustls", "tds73", "chrono"] }
 tokio-util = { version = "0.7.20", features = ["compat"] }
 mongodb = "3.10.2"
 jsonata-core = { version = "2.3.0", default-features = false }
@@ -32,7 +32,12 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 webpki-roots = "1"
 gamedig = "0.9.0"
 chromiumoxide = "0.9.1"
+# Not used directly: switches on TLS in chromiumoxide's WebSocket client, so wss:// remote browsers work.
+async-tungstenite = { version = "0.32", default-features = false, features = ["tokio-rustls-webpki-roots"] }
 oracle = { version = "0.6.3", optional = true }
+
+[dev-dependencies]
+tokio-tungstenite = { workspace = true }
 
 [features]
 oracle = ["dep:oracle"]
