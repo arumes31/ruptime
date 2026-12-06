@@ -75,14 +75,19 @@ HTTP monitors support basic, bearer, OAuth2 client credentials, NTLM and mTLS au
 
 Push URLs, badges, RSS, `/metrics`, the public REST API and `/mcp` keep upstream's paths, query parameters and output, so push scripts, embedded badges, Prometheus scrapes and API clients keep working (checked by replaying 109 requests against upstream, see [`port/research/compat-replay.md`](port/research/compat-replay.md)).
 
-Import an existing upstream database (SQLite `kuma.db` or MariaDB) into an empty ruptime database:
+Import a **consistent copy** of the upstream SQLite or MariaDB database into an empty ruptime database. The importer writes its destination in one transaction, but reads the source in separate queries. Importing from a database that is changing can skip links between monitors and notifications.
+
+- **SQLite:** Stop upstream for the final copy or use the [SQLite Online Backup API](https://www.sqlite.org/backup.html), for example the SQLite shell's `.backup` command, to make a consistent database snapshot. Do not copy only a running `kuma.db` with a filesystem copy: recent writes may still be in the WAL. Keep the matching `upload/` directory and, if needed, `db-config.json` next to the snapshot for logos and better-auth 2FA.
+- **MariaDB:** Restore a consistent database backup to an isolated instance, then point the importer at the restored copy. Do not point the command at a live source that can change during import.
 
 ```sh
-ruptime import-upstream /path/to/data/kuma.db            # or mysql://user:pass@host/db
-ruptime import-upstream kuma.db --auth-secret '…'         # also keeps better-auth 2FA secrets
+ruptime import-upstream /path/to/snapshot/kuma.db       # or mysql://user:pass@isolated-host/db
+ruptime import-upstream /path/to/snapshot/kuma.db --auth-secret '…'
 ```
 
-Monitors, notifications, tags, proxies, Docker hosts, status pages, incidents, maintenance, statistics, the last 24 h of heartbeats and users come along; upstream passwords keep working and are upgraded on first login. API keys must be created again. Incidents that upstream opened in PagerDuty, Opsgenie, SIGNL4 and similar tools use different correlation ids, so resolve them before switching.
+Monitors, notifications, tags, proxies, Docker hosts, status pages, incidents, maintenance, statistics, the last 24 h of heartbeats and users come along; upstream passwords keep working and are upgraded on first login. Direct database import preserves monitor IDs and push tokens. Native ruptime JSON restores can reassign monitor IDs, so check existing numeric badge links after a JSON restore.
+
+Supported legacy and better-auth API keys are imported where possible. Check the report for skipped keys, for example if an owner was not imported, and recreate those keys as needed. Before switching traffic, review the import warnings, check representative notification links, badge URLs and push clients, and avoid sending notifications from both installations. Resolve existing upstream incidents in PagerDuty, Opsgenie, SIGNL4 and similar tools before switching, because their correlation IDs differ.
 
 ## Configuration
 
