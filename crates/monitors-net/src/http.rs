@@ -835,6 +835,27 @@ pub(crate) mod tests {
         assert_eq!(err.to_string(), "Request failed with status code 401");
     }
 
+    /// Same handshake against an independent NTLM acceptor (pyspnego); see tests/ntlm_server.py.
+    #[tokio::test]
+    #[ignore = "needs the ruptime-test-ntlm container (tests/ntlm_server.py)"]
+    async fn ntlm_against_pyspnego() {
+        let url = std::env::var("RUPTIME_TEST_NTLM").unwrap_or("http://127.0.0.1:58080".into());
+        let cfg = |pass: &str| {
+            serde_json::json!({"authMethod": "ntlm", "basic_auth_user": "user", "basic_auth_pass": pass,
+                               "authDomain": "DOM", "authWorkstation": "WS1"})
+        };
+        let r = Http.check(&ctx("http", &url, cfg("secret"))).await;
+        assert_eq!(
+            r.map(|r| r.msg).map_err(|e| e.to_string()),
+            Ok("200 - OK".to_string())
+        );
+        let err = Http
+            .check(&ctx("http", &url, cfg("wrong")))
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), "Request failed with status code 401");
+    }
+
     #[test]
     fn cache_buster_is_base36() {
         assert!(cache_buster().chars().all(|c| c.is_ascii_alphanumeric()));

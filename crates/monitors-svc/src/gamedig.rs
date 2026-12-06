@@ -42,11 +42,15 @@ impl MonitorType for Gamedig {
                 label: g.name.into(),
             })
             .collect();
+        options.push(SelectOption {
+            value: TERRARIA.into(),
+            label: "Terraria".into(),
+        });
         options.sort_by(|a, b| a.label.cmp(&b.label));
         vec![
             Field::new("game", "Game", FieldKind::Select { options }).required(),
             Field::password("gamedigToken", "Token").help(
-                "Optional. Some game servers require an authentication token. None of the query protocols built into ruptime takes one yet, so it is stored but not sent.",
+                "Optional. Some game servers require an authentication token (Terraria: a TShock REST token).",
             ),
             Field::bool("gamedigGivenPortOnly", "Gamedig: Guess Port")
                 .default_value(true)
@@ -56,6 +60,9 @@ impl MonitorType for Gamedig {
     async fn check(&self, ctx: &CheckContext) -> anyhow::Result<CheckResult> {
         let m = &ctx.monitor;
         let game_id = cfg_str(m, "game");
+        if game_id == TERRARIA {
+            return terraria(ctx).await;
+        }
         let game = GAMES
             .get(game_id.as_str())
             .ok_or_else(|| anyhow::anyhow!("Unknown game '{game_id}'"))?;
@@ -94,6 +101,60 @@ impl MonitorType for Gamedig {
     }
 }
 
+/// node-gamedig's `terraria` protocol (TShock REST API), which rust-gamedig lacks.
+const TERRARIA: &str = "terraria";
+
+async fn terraria(ctx: &CheckContext) -> anyhow::Result<CheckResult> {
+    let m = &ctx.monitor;
+    let host = m.hostname.clone().unwrap_or_default();
+    let host = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host
+    };
+    let given = m
+        .port
+        .map(u16::try_from)
+        .transpose()
+        .map_err(|_| anyhow::anyhow!("Invalid port"))?;
+    let given_port_only = m.config.get("gamedigGivenPortOnly").is_none()
+        || crate::util::cfg_bool(m, "gamedigGivenPortOnly");
+    let token = cfg_str(m, "gamedigToken");
+    let start = Instant::now();
+    let mut last = anyhow::anyhow!("No port to query");
+    // shortcut: tries TShock's default REST port 7878 rather than node-gamedig's game port + 101.
+    for port in ports(given, 7878, given_port_only) {
+        let json: anyhow::Result<serde_json::Value> = async {
+            let mut url = url::Url::parse(&format!("http://{host}:{port}/v2/server/status"))?;
+            url.query_pairs_mut().append_pair("players", "true");
+            if !token.is_empty() {
+                url.query_pairs_mut().append_pair("token", &token);
+            }
+            let res = ctx
+                .http
+                .get(url)
+                .timeout(Duration::from_secs(10))
+                .send()
+                .await?
+                .error_for_status()?;
+            Ok(serde_json::from_str(&res.text().await?)?)
+        }
+        .await;
+        match json {
+            Ok(j) if j.get("status").and_then(serde_json::Value::as_str) == Some("200") => {
+                let name = j
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                return Ok(CheckResult::up(name.to_string(), Some(elapsed_ms(start))));
+            }
+            Ok(_) => last = anyhow::anyhow!("Invalid status"),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
 /// Ports to try, in order. node-gamedig adds the game's query port (and port offsets) to the given
 /// port unless "given port only" is set; rust-gamedig only knows each game's default query port.
 fn ports(given: Option<u16>, default: u16, given_port_only: bool) -> Vec<u16> {
@@ -129,17 +190,14 @@ mod tests {
         assert_eq!(ports(None, 27015, true), [27015]);
     }
 
-    #[tokio::test]
-    async fn unreachable_server_rejects() {
-        let mut config = ruptime_plugin::ruptime_core::JsonMap::new();
-        config.insert("game".into(), "teamfortress2".into());
-        let ctx = CheckContext {
+    fn ctx(config: serde_json::Value, port: i32) -> CheckContext {
+        CheckContext {
             monitor: ruptime_plugin::ruptime_core::Monitor {
                 kind: "gamedig".into(),
                 hostname: Some("127.0.0.1".into()),
-                port: Some(1),
+                port: Some(port),
                 timeout: 48.0,
-                config,
+                config: config.as_object().cloned().unwrap_or_default(),
                 ..Default::default()
             },
             http: reqwest::Client::new(),
@@ -154,10 +212,62 @@ mod tests {
             state: None,
             last_heartbeat: None,
             now: chrono::Utc::now(),
-        };
+        }
+    }
+
+    #[tokio::test]
+    async fn unreachable_server_rejects() {
+        let ctx = ctx(serde_json::json!({"game": "teamfortress2"}), 1);
         // The monitor timeout (48 s by default) plays no part: sockets give up after 2 s.
         let start = Instant::now();
         assert!(Gamedig.check(&ctx).await.is_err());
         assert!(start.elapsed() < Duration::from_secs(8));
+    }
+
+    /// TShock REST: the token goes in the query string; the server name becomes the message.
+    #[tokio::test]
+    async fn terraria_sends_token() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                let mut buf = vec![0; 2048];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let body = if req.starts_with("GET /v2/server/status?players=true&token=s3cret ") {
+                    r#"{"status":"200","name":"My World","port":7777,"playercount":0,"maxplayers":8,"players":[]}"#
+                } else {
+                    r#"{"status":"401","error":"Not authorized"}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK
+content-type: application/json
+content-length: {}
+connection: close
+
+{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+            }
+        });
+        let port = i32::from(port);
+        let ok = Gamedig
+            .check(&ctx(
+                serde_json::json!({"game": "terraria", "gamedigToken": "s3cret"}),
+                port,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(ok.msg, "My World");
+        let e = Gamedig
+            .check(&ctx(
+                serde_json::json!({"game": "terraria", "gamedigToken": "wrong"}),
+                port,
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(e.to_string(), "Invalid status");
     }
 }

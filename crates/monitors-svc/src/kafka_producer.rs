@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 
 use rskafka::client::error::ProtocolError;
 use rskafka::client::partition::{Compression, UnknownTopicHandling};
-use rskafka::client::{ClientBuilder, Credentials, SaslConfig};
+use rskafka::client::{
+    ClientBuilder, Credentials, OauthBearerCredentials, OauthCallback, SaslConfig,
+};
 use rskafka::record::Record;
 use ruptime_plugin::async_trait::async_trait;
 use ruptime_plugin::ruptime_core::{Field, Monitor};
@@ -29,7 +31,7 @@ fn brokers(m: &Monitor) -> anyhow::Result<Vec<String>> {
 }
 
 /// Form keys of the SASL settings -> key inside upstream's `kafkaProducerSaslOptions` object.
-const SASL_KEYS: [(&str, &str); 7] = [
+const SASL_KEYS: [(&str, &str); 8] = [
     ("kafkaProducerSaslMechanism", "mechanism"),
     ("kafkaProducerSaslUsername", "username"),
     ("kafkaProducerSaslPassword", "password"),
@@ -40,6 +42,7 @@ const SASL_KEYS: [(&str, &str); 7] = [
     ("kafkaProducerSaslAccessKeyId", "accessKeyId"),
     ("kafkaProducerSaslSecretAccessKey", "secretAccessKey"),
     ("kafkaProducerSaslSessionToken", "sessionToken"),
+    ("kafkaProducerSaslRegion", "region"),
 ];
 
 /// The SASL options in upstream's shape: the `kafkaProducerSaslOptions` object (imported and older
@@ -58,7 +61,7 @@ fn sasl_options(m: &Monitor) -> Value {
 }
 
 /// kafkajs SASL options -> rskafka; `None` mechanism means no SASL.
-fn sasl(opts: &Value) -> anyhow::Result<Option<SaslConfig>> {
+fn sasl(opts: &Value, brokers: &[String]) -> anyhow::Result<Option<SaslConfig>> {
     let s = |k: &str| {
         opts.get(k)
             .and_then(Value::as_str)
@@ -71,16 +74,121 @@ fn sasl(opts: &Value) -> anyhow::Result<Option<SaslConfig>> {
         "plain" => Some(SaslConfig::Plain(creds())),
         "scram-sha-256" => Some(SaslConfig::ScramSha256(creds())),
         "scram-sha-512" => Some(SaslConfig::ScramSha512(creds())),
-        // kafkajs' `aws` is the SASL mechanism named "AWS" (authorizationIdentity, accessKeyId,
-        // secretAccessKey and sessionToken joined by NUL). rskafka only speaks PLAIN, SCRAM and
-        // OAUTHBEARER and offers no hook for another mechanism.
-        "aws" => anyhow::bail!(
-            "Error in producer connection: SASL mechanism 'aws' is not supported by ruptime's Kafka client (available: plain, scram-sha-256, scram-sha-512)"
-        ),
+        // kafkajs' `aws` mechanism; sent here the way AWS MSK accepts IAM credentials: OAUTHBEARER with
+        // the token of aws-msk-iam-sasl-signer (authorizationIdentity has no place in it).
+        "aws" => {
+            let (key_id, secret, session) =
+                (s("accessKeyId"), s("secretAccessKey"), s("sessionToken"));
+            if key_id.is_empty() || secret.is_empty() {
+                anyhow::bail!("Error in producer connection: AWS credentials can not be empty");
+            }
+            let region = Some(s("region"))
+                .filter(|r| !r.is_empty())
+                .or_else(|| brokers.iter().find_map(|b| msk_region(b)))
+                .ok_or_else(|| {
+                    anyhow::anyhow!("Error in producer connection: could not determine the AWS region from the broker hostnames; set AWS Region")
+                })?;
+            let callback: OauthCallback = Arc::new(move || {
+                let token = msk_iam_token(&region, &key_id, &secret, &session, chrono::Utc::now());
+                Box::pin(std::future::ready(token.map_err(Into::into)))
+            });
+            Some(SaslConfig::Oauthbearer(OauthBearerCredentials {
+                callback,
+                authz_id: None,
+                bearer_kvs: vec![],
+            }))
+        }
         other => {
             anyhow::bail!("Error in producer connection: SASL mechanism '{other}' is not supported")
         }
     })
+}
+
+/// Region of an MSK broker address such as `b-1.c.x.c2.kafka.eu-west-1.amazonaws.com:9098`
+/// (or `...kafka-serverless.<region>.amazonaws.com`).
+fn msk_region(broker: &str) -> Option<String> {
+    let host = broker.rsplit_once(':').map_or(broker, |(h, _)| h);
+    let labels: Vec<&str> = host.split('.').collect();
+    labels
+        .windows(3)
+        .find(|w| (w[0] == "kafka" || w[0] == "kafka-serverless") && w[2] == "amazonaws")
+        .map(|w| w[1].to_string())
+}
+
+/// The AWS MSK IAM auth token, as aws-msk-iam-sasl-signer-python builds it: a SigV4 query-presigned
+/// `GET https://kafka.<region>.amazonaws.com/?Action=kafka-cluster:Connect` (900 s), plus a
+/// `User-Agent` parameter, base64url-encoded without padding.
+fn msk_iam_token(
+    region: &str,
+    key_id: &str,
+    secret: &str,
+    session_token: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> anyhow::Result<String> {
+    use base64::Engine;
+    use hmac::{Hmac, KeyInit, Mac};
+    use sha2::{Digest, Sha256};
+    fn enc(s: &str) -> String {
+        s.bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                    (b as char).to_string()
+                }
+                _ => format!("%{b:02X}"),
+            })
+            .collect()
+    }
+    fn hex(b: &[u8]) -> String {
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+    fn mac(key: &[u8], data: &str) -> anyhow::Result<Vec<u8>> {
+        let mut m = Hmac::<Sha256>::new_from_slice(key)?;
+        m.update(data.as_bytes());
+        Ok(m.finalize().into_bytes().to_vec())
+    }
+    let host = format!("kafka.{region}.amazonaws.com");
+    let date = now.format("%Y%m%d").to_string();
+    let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
+    let scope = format!("{date}/{region}/kafka-cluster/aws4_request");
+    let mut params = vec![
+        ("Action", "kafka-cluster:Connect".to_string()),
+        ("X-Amz-Algorithm", "AWS4-HMAC-SHA256".into()),
+        ("X-Amz-Credential", format!("{key_id}/{scope}")),
+        ("X-Amz-Date", amz_date.clone()),
+        ("X-Amz-Expires", "900".into()),
+        ("X-Amz-SignedHeaders", "host".into()),
+    ];
+    if !session_token.is_empty() {
+        params.push(("X-Amz-Security-Token", session_token.into()));
+    }
+    let join = |p: &[(&str, String)]| {
+        p.iter()
+            .map(|(k, v)| format!("{}={}", enc(k), enc(v)))
+            .collect::<Vec<_>>()
+            .join("&")
+    };
+    // the URL keeps botocore's parameter order; the signature covers them sorted
+    let url_query = join(&params);
+    params.sort();
+    let query = join(&params);
+    let canonical = format!(
+        "GET\n/\n{query}\nhost:{host}\n\nhost\n{}",
+        hex(&Sha256::digest(b""))
+    );
+    let to_sign = format!(
+        "AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{}",
+        hex(&Sha256::digest(canonical.as_bytes()))
+    );
+    let mut key = mac(format!("AWS4{secret}").as_bytes(), &date)?;
+    for part in [region, "kafka-cluster", "aws4_request"] {
+        key = mac(&key, part)?;
+    }
+    let signature = hex(&mac(&key, &to_sign)?);
+    let url = format!(
+        "https://{host}/?{url_query}&X-Amz-Signature={signature}&User-Agent={}",
+        enc(&format!("ruptime/{}", env!("CARGO_PKG_VERSION")))
+    );
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(url))
 }
 
 fn tls_config() -> anyhow::Result<Arc<rustls::ClientConfig>> {
@@ -100,14 +208,15 @@ async fn produce(m: &Monitor) -> anyhow::Result<String> {
     let topic = cfg_str(m, "kafkaProducerTopic");
     let sasl_opts = sasl_options(m);
     let connect_timeout = Duration::from_secs_f64(m.timeout.max(1.0));
-    let mut builder = ClientBuilder::new(brokers(m)?)
+    let brokers = brokers(m)?;
+    let mut builder = ClientBuilder::new(brokers.clone())
         .client_id(format!("ruptime/{}", env!("CARGO_PKG_VERSION")))
         // kafkajs `retry: { retries: 0 }`: give up quickly instead of retrying forever.
         .backoff_config(rskafka::BackoffConfig {
             deadline: Some(connect_timeout),
             ..Default::default()
         });
-    if let Some(s) = sasl(&sasl_opts)? {
+    if let Some(s) = sasl(&sasl_opts, &brokers)? {
         builder = builder.sasl_config(s);
     }
     if cfg_bool(m, "kafkaProducerSsl") {
@@ -198,10 +307,14 @@ impl MonitorType for KafkaProducer {
             Field::password("kafkaProducerSaslPassword", "Password").show_when(MECHANISM, USER_PASS),
             Field::text("kafkaProducerSaslAuthorizationIdentity", "Authorization Identity")
                 .show_when(MECHANISM, &["aws"])
-                .help("The AWS mechanism is not supported by ruptime's Kafka client; the check fails with a clear message."),
+                .help("Not used: ruptime authenticates to AWS MSK with IAM over OAUTHBEARER, which has no authorization identity."),
             Field::text("kafkaProducerSaslAccessKeyId", "AccessKey Id").show_when(MECHANISM, &["aws"]),
             Field::password("kafkaProducerSaslSecretAccessKey", "Secret AccessKey").show_when(MECHANISM, &["aws"]),
             Field::password("kafkaProducerSaslSessionToken", "Session Token").show_when(MECHANISM, &["aws"]),
+            Field::text("kafkaProducerSaslRegion", "AWS Region")
+                .show_when(MECHANISM, &["aws"])
+                .placeholder("eu-west-1")
+                .help("Empty: taken from the broker hostnames (…kafka.<region>.amazonaws.com)."),
         ]
     }
     async fn check(&self, ctx: &CheckContext) -> anyhow::Result<CheckResult> {
@@ -220,21 +333,82 @@ mod tests {
 
     #[test]
     fn sasl_mapping() {
-        assert!(sasl(&json!({"mechanism": "None"})).unwrap().is_none());
+        assert!(sasl(&json!({"mechanism": "None"}), &[]).unwrap().is_none());
         assert!(matches!(
-            sasl(&json!({"mechanism": "plain", "username": "u"})).unwrap(),
+            sasl(&json!({"mechanism": "plain", "username": "u"}), &[]).unwrap(),
             Some(SaslConfig::Plain(_))
         ));
         assert!(matches!(
-            sasl(&json!({"mechanism": "scram-sha-512"})).unwrap(),
+            sasl(&json!({"mechanism": "scram-sha-512"}), &[]).unwrap(),
             Some(SaslConfig::ScramSha512(_))
         ));
         assert!(
-            sasl(&json!({"mechanism": "aws"}))
+            sasl(&json!({"mechanism": "aws"}), &[])
                 .unwrap_err()
                 .to_string()
-                .contains("not supported")
+                .contains("can not be empty")
         );
+        let aws = json!({"mechanism": "aws", "accessKeyId": "k", "secretAccessKey": "s"});
+        assert!(
+            sasl(&aws, &["kafka.local:9092".into()])
+                .unwrap_err()
+                .to_string()
+                .contains("AWS region")
+        );
+        let broker = "b-1.demo.abc123.c2.kafka.eu-west-1.amazonaws.com:9098".to_string();
+        assert!(matches!(
+            sasl(&aws, &[broker]).unwrap(),
+            Some(SaslConfig::Oauthbearer(_))
+        ));
+    }
+
+    #[test]
+    fn msk_region_from_broker() {
+        assert_eq!(
+            msk_region("b-1.demo.abc123.c2.kafka.eu-west-1.amazonaws.com:9098").as_deref(),
+            Some("eu-west-1")
+        );
+        assert_eq!(
+            msk_region("boot-x.c1.kafka-serverless.us-east-2.amazonaws.com:9098").as_deref(),
+            Some("us-east-2")
+        );
+        assert_eq!(msk_region("kafka1:9092"), None);
+    }
+
+    /// Vectors from aws-msk-iam-sasl-signer-python's construction (botocore `SigV4QueryAuth`, clock
+    /// fixed at 2024-01-02T03:04:05Z, region eu-west-1); only the User-Agent value differs.
+    #[test]
+    fn msk_iam_token_matches_botocore() {
+        use base64::Engine;
+        let now = chrono::DateTime::parse_from_rfc3339("2024-01-02T03:04:05Z")
+            .unwrap()
+            .to_utc();
+        let secret = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY";
+        let base = "https://kafka.eu-west-1.amazonaws.com/?Action=kafka-cluster%3AConnect&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2F20240102%2Feu-west-1%2Fkafka-cluster%2Faws4_request&X-Amz-Date=20240102T030405Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host";
+        for (session, rest) in [
+            (
+                "",
+                "&X-Amz-Signature=8e46bd6787e09b7c58faaa04d36154378d4dfcda99f072994912d5e4d9a64b8e",
+            ),
+            (
+                "FwoG/ZXIvYXdz+EBQaDA==",
+                "&X-Amz-Security-Token=FwoG%2FZXIvYXdz%2BEBQaDA%3D%3D&X-Amz-Signature=fd144e000eab6e0fa3d53dd34bbfcffd138f870d887053028c5591db8810e51d",
+            ),
+        ] {
+            let token = msk_iam_token("eu-west-1", "AKIDEXAMPLE", secret, session, now).unwrap();
+            assert!(!token.contains('='));
+            let url = String::from_utf8(
+                base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .decode(&token)
+                    .unwrap(),
+            )
+            .unwrap();
+            let expected = format!(
+                "{base}{rest}&User-Agent=ruptime%2F{}",
+                env!("CARGO_PKG_VERSION")
+            );
+            assert_eq!(url, expected);
+        }
     }
 
     #[test]
@@ -262,7 +436,7 @@ mod tests {
             json!({"mechanism": "scram-sha-256", "username": "u2", "password": "p2"})
         );
         assert_eq!(sasl_options(&mon(json!({}))), json!({}));
-        assert!(sasl(&sasl_options(&mon(json!({})))).unwrap().is_none());
+        assert!(sasl(&sasl_options(&mon(json!({}))), &[]).unwrap().is_none());
     }
 
     #[test]

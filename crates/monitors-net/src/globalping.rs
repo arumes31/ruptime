@@ -540,12 +540,20 @@ impl MonitorType for Globalping {
             x.help = Some("JSON query check when an expected value is set".into());
             x.show_when("subtype", &["http"])
         }));
-        f.extend(common::auth_fields(&[
-            ("", "None"),
-            ("basic", "HTTP Basic Auth"),
-            ("bearer", "Bearer Token"),
-            ("oauth2-cc", "OAuth2: Client Credentials"),
-        ]));
+        // upstream nests the auth block in `subtype === 'http'`
+        f.extend(
+            common::auth_fields(&[
+                ("", "None"),
+                ("basic", "HTTP Basic Auth"),
+                ("bearer", "Bearer Token"),
+                ("oauth2-cc", "OAuth2: Client Credentials"),
+            ])
+            .into_iter()
+            .map(|x| match x.show_when {
+                Some(_) => x.and_when("subtype", &["http"]),
+                None => x.show_when("subtype", &["http"]),
+            }),
+        );
         f
     }
     async fn check(&self, ctx: &CheckContext) -> anyhow::Result<CheckResult> {
@@ -793,6 +801,11 @@ mod tests {
         assert_eq!(shown_for("hostname"), [["ping", "dns"]]);
         assert_eq!(shown_for("url"), [["http"]]);
         assert_eq!(shown_for("protocol"), [["ping"], ["http"], ["dns"]]);
+        assert_eq!(shown_for("authMethod"), [["http"]]);
+        let user = fields.iter().find(|f| f.key == "basic_auth_user").unwrap();
+        assert_eq!(shown_for("basic_auth_user"), [["basic", "ntlm"]]);
+        assert_eq!(user.and_when[0].key, "subtype");
+        assert_eq!(user.and_when[0].values, ["http"]);
         let method = fields.iter().find(|f| f.key == "method").unwrap();
         let json = serde_json::to_value(method).unwrap();
         let options: Vec<&str> = json["options"]

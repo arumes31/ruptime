@@ -28,6 +28,10 @@ futures = { workspace = true }
 russh = "0.65.4"
 russh-sftp = "4.0.0"
 rskafka = { version = "0.6.0", default-features = false, features = ["transport-tls"] }
+# AWS MSK IAM (SigV4-presigned OAUTHBEARER token)
+hmac = { workspace = true }
+sha2 = { workspace = true }
+base64 = { workspace = true }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 webpki-roots = "1"
 gamedig = "0.9.0"
