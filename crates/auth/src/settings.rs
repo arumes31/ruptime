@@ -1,17 +1,37 @@
 //! GET/PUT /api/settings (upstream getSettings/setSettings socket handlers in server/server.js).
 use axum::Json;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use ruptime_core::JsonMap;
 use ruptime_state::AppState;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use crate::{AuthUser, Result, auth_disabled, check_password};
+use crate::{AuthUser, Result, auth_disabled, check_password, err, session_hash};
 
-/// Server-internal secrets that never leave or enter through this API.
-const PRIVATE_KEYS: &[&str] = &["jwtSecret", "webpushPrivateVapidKey"];
+/// Upstream's "general" settings (src/components/settings/*.vue, server.js setSettings) — the only keys this
+/// API returns or accepts. Everything else in the table (jwtSecret, VAPID keys, apiKeysEnabled,
+/// initServerTimezone, ...) is internal.
+const GENERAL_KEYS: &[&str] = &[
+    "apiEnabled",
+    "checkBeta",
+    "checkUpdate",
+    "chromeExecutable",
+    "disableAuth",
+    "domainExpiryNotifyDays",
+    "entryPage",
+    "globalpingApiToken",
+    "keepDataPeriodDays",
+    "nscd",
+    "primaryBaseURL",
+    "prometheusApiEnabled",
+    "searchEngineIndex",
+    "serverTimezone",
+    "steamAPIKey",
+    "tlsExpiryNotifyDays",
+    "trustProxy",
+];
 
 /// Defaults applied when a key is unset (upstream src/pages/Settings.vue loadSettings, jobs/clear-old-data.js).
 fn defaults() -> JsonMap {
@@ -41,26 +61,17 @@ pub(crate) async fn get_settings(
     State(state): State<AppState>,
     _user: AuthUser,
 ) -> Result<Json<JsonMap>> {
-    let rows = sqlx::query_as::<_, (String, Value)>("SELECT key, value FROM settings ORDER BY key")
-        .fetch_all(&state.db)
-        .await?;
+    let rows = sqlx::query_as::<_, (String, Value)>(
+        "SELECT key, value FROM settings WHERE key = ANY($1) ORDER BY key",
+    )
+    .bind(GENERAL_KEYS)
+    .fetch_all(&state.db)
+    .await?;
     let mut map = defaults();
-    for (k, v) in rows
-        .into_iter()
-        .filter(|(k, _)| !PRIVATE_KEYS.contains(&k.as_str()))
-    {
-        map.insert(k, v);
-    }
-    if map
-        .get("serverTimezone")
-        .is_none_or(|v| v.as_str().is_none_or(str::is_empty))
-    {
-        let tz = std::env::var("TZ")
-            .ok()
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| "UTC".into());
-        map.insert("serverTimezone".into(), Value::String(tz));
-    }
+    map.extend(rows);
+    // Same resolver as the engine (env TZ, then the setting, then UTC).
+    let tz = ruptime_engine::server_timezone(&state.db).await;
+    map.insert("serverTimezone".into(), Value::String(tz));
     Ok(Json(map))
 }
 
@@ -73,11 +84,13 @@ pub(crate) struct PutSettings {
 pub(crate) async fn put_settings(
     State(state): State<AppState>,
     user: AuthUser,
+    headers: HeaderMap,
     Json(body): Json<PutSettings>,
 ) -> Result<StatusCode> {
     // Upstream: only "auth enabled -> disable auth" needs the password (truthy check, like JS).
-    let wants_disable = body.settings.get("disableAuth").is_some_and(truthy);
-    if !auth_disabled(&state.db).await? && wants_disable {
+    let was_disabled = auth_disabled(&state.db).await?;
+    let wants_disable = body.settings.get("disableAuth").map(truthy);
+    if !was_disabled && wants_disable == Some(true) {
         check_password(
             &state.db,
             user.id,
@@ -85,15 +98,31 @@ pub(crate) async fn put_settings(
         )
         .await?;
     }
+    if let Some(tz) = body.settings.get("serverTimezone")
+        && !tz.is_null()
+        && tz.as_str() != Some("")
+        && tz
+            .as_str()
+            .is_none_or(|t| t.parse::<chrono_tz::Tz>().is_err())
+    {
+        return Err(err(StatusCode::BAD_REQUEST, "Invalid timezone"));
+    }
     let mut tx = state.db.begin().await?;
     for (k, v) in body
         .settings
         .iter()
-        .filter(|(k, _)| !PRIVATE_KEYS.contains(&k.as_str()))
+        .filter(|(k, _)| GENERAL_KEYS.contains(&k.as_str()))
     {
         sqlx::query("INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value")
             .bind(k)
             .bind(v)
+            .execute(&mut *tx)
+            .await?;
+    }
+    // Auth switched back on: everyone who got in without a login is logged out (GHSA-23q2-5gf8-gjpp).
+    if was_disabled && wants_disable == Some(false) {
+        sqlx::query("DELETE FROM sessions WHERE token_hash IS DISTINCT FROM $1")
+            .bind(session_hash(&headers))
             .execute(&mut *tx)
             .await?;
     }

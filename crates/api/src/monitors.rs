@@ -39,6 +39,9 @@ pub(crate) fn routes<A: Auth>() -> Router<AppState> {
         .route("/api/monitors/{id}/events", delete(clear_events_h::<A>))
         .route("/api/monitors/{id}/uptime", get(monitor_uptime_h::<A>))
         .route("/api/monitors/{id}/chart", get(chart_h::<A>))
+        .route("/api/monitors/{id}/screenshot", get(screenshot_h::<A>))
+        .route("/api/monitors/{id}/push-example", get(push_example_h::<A>))
+        .route("/api/push-examples", get(push_examples_h::<A>))
         .route("/api/heartbeats/latest", get(latest_h::<A>))
         .route("/api/important-heartbeats", get(important_all_h::<A>))
         .route("/api/statistics", delete(clear_statistics_h::<A>))
@@ -224,8 +227,74 @@ pub(crate) fn validate(state: &AppState, m: &mut Monitor) -> Result<()> {
     if m.port.is_some_and(|p| !(0..=65535).contains(&p)) {
         return Err(bad("Invalid port"));
     }
+    common_checks(m)?;
+    ruptime_monitors_svc::validate(m).map_err(|e| bad(format!("{e:#}")))?;
     if m.kind == "push" && m.push_token.as_deref().is_none_or(str::is_empty) {
         m.push_token = Some(gen_secret(PUSH_TOKEN_LENGTH));
+    }
+    Ok(())
+}
+
+/// Upstream `RESPONSE_BODY_LENGTH_MAX`.
+const RESPONSE_BODY_LENGTH_MAX: f64 = 1024.0 * 1024.0;
+
+/// Config value as a number (the form sends numbers, older clients strings); `None` when unset or empty.
+fn cfg_num(m: &Monitor, key: &str) -> Option<f64> {
+    match m.config.get(key)? {
+        serde_json::Value::Number(n) => n.as_f64(),
+        serde_json::Value::String(s) if !s.trim().is_empty() => {
+            Some(s.trim().parse().unwrap_or(f64::NAN))
+        }
+        _ => None,
+    }
+}
+
+/// The save-time checks of upstream `Monitor.validate()` (model/monitor.js) for fields every type shares
+/// and for ping; the remaining type-specific ones live in `ruptime_monitors_svc::validate`.
+fn common_checks(m: &mut Monitor) -> Result<()> {
+    if let Some(len) = cfg_num(m, "responseMaxLength") {
+        if len.is_nan() || len < 0.0 {
+            return Err(bad("Response max length cannot be less than 0"));
+        }
+        if len > RESPONSE_BODY_LENGTH_MAX {
+            return Err(bad(format!(
+                "Response max length cannot be more than {RESPONSE_BODY_LENGTH_MAX} bytes"
+            )));
+        }
+    }
+    if let Some(h) = m.config.get("headers").and_then(|v| v.as_str())
+        && !h.trim().is_empty()
+    {
+        serde_json::from_str::<serde_json::Value>(h)
+            .map_err(|e| bad(format!("Headers must be valid JSON: {e}")))?;
+    }
+    if m.kind == "ping" {
+        let out_of = |key: &str, min: f64, max: f64| {
+            cfg_num(m, key).is_some_and(|v| v != 0.0 && !(min..=max).contains(&v))
+        };
+        if out_of("packetSize", 1.0, 65500.0) {
+            return Err(bad("Packet size must be between 1 and 65500 (default: 56)"));
+        }
+        if out_of("ping_per_request_timeout", 1.0, 60.0) {
+            return Err(bad(
+                "Per-ping timeout must be between 1 and 60 seconds (default: 2)",
+            ));
+        }
+        if out_of("ping_count", 1.0, 100.0) {
+            return Err(bad(
+                "Echo requests count must be between 1 and 100 (default: 1)",
+            ));
+        }
+        if m.timeout != 0.0 {
+            let global = m.timeout.round();
+            let per_ping = cfg_num(m, "ping_per_request_timeout").unwrap_or(0.0);
+            if global < per_ping || !(1.0..=300.0).contains(&global) {
+                return Err(bad(
+                    "Timeout must be between 1 and 300 seconds (default: 10)",
+                ));
+            }
+            m.timeout = global;
+        }
     }
     Ok(())
 }
@@ -376,7 +445,7 @@ pub(crate) async fn update(state: &AppState, id: i64, mut m: Monitor) -> Result<
     Ok(m)
 }
 
-async fn emit_changed(state: &AppState, ids: &[i64]) -> Result<()> {
+pub(crate) async fn emit_changed(state: &AppState, ids: &[i64]) -> Result<()> {
     // One load for all ids: a large group pause would otherwise re-read the tree per child.
     for m in load(&mut *state.db.acquire().await?, Some(ids)).await? {
         emit(state, LiveEvent::MonitorChanged(m));
@@ -409,38 +478,41 @@ pub(crate) async fn remove(state: &AppState, id: i64, delete_children: bool) -> 
     emit_changed(state, &unlinked).await
 }
 
-/// Pause / resume; a group takes all its descendants along (upstream).
+/// Pause / resume changes only the monitor's own `active`; for a group the engine stops / starts the
+/// descendants (Revision 3), so children keep their own paused state.
 pub(crate) async fn set_active(state: &AppState, id: i64, active: bool) -> Result<()> {
-    let m = get_one(&state.db, id).await?;
-    let mut ids = if m.kind == "group" {
-        descendants(&state.db, id).await?
-    } else {
-        vec![]
-    };
-    ids.push(id);
-    sqlx::query("UPDATE monitors SET active = $2 WHERE id = ANY($1)")
-        .bind(&ids)
+    let res = sqlx::query("UPDATE monitors SET active = $2 WHERE id = $1")
+        .bind(id)
         .bind(active)
         .execute(&state.db)
         .await?;
-    for &i in &ids {
-        engine(
-            state,
-            if active {
-                EngineCmd::Restart(i)
-            } else {
-                EngineCmd::Stop(i)
-            },
-        );
+    if res.rows_affected() == 0 {
+        return Err(not_found("Monitor not found"));
     }
-    emit_changed(state, &ids).await
+    engine(
+        state,
+        if active {
+            EngineCmd::Restart(id)
+        } else {
+            EngineCmd::Stop(id)
+        },
+    );
+    emit_changed(state, &[id]).await
 }
 
 const HB_COLS: &str =
     "id, monitor_id, status, msg, time, ping, duration, important, retries, down_count";
+/// Per-monitor reads also carry the saved response body; bulk lists never do (size).
+const HB_COLS_RESPONSE: &str =
+    "id, monitor_id, status, msg, time, ping, duration, important, retries, down_count, response";
 
 fn hb_from_row(r: &PgRow) -> sqlx::Result<Heartbeat> {
     let status: i16 = r.try_get("status")?;
+    let response = match r.try_get("response") {
+        Ok(v) => v,
+        Err(sqlx::Error::ColumnNotFound(_)) => None,
+        Err(e) => return Err(e),
+    };
     Ok(Heartbeat {
         id: r.try_get("id")?,
         monitor_id: r.try_get("monitor_id")?,
@@ -452,6 +524,7 @@ fn hb_from_row(r: &PgRow) -> sqlx::Result<Heartbeat> {
         important: r.try_get("important")?,
         retries: r.try_get("retries")?,
         down_count: r.try_get("down_count")?,
+        response,
     })
 }
 
@@ -475,12 +548,29 @@ pub(crate) async fn heartbeats(
 ) -> Result<Vec<Heartbeat>> {
     ensure_exists(db, id).await?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {HB_COLS} FROM heartbeats WHERE monitor_id = $1 AND ($2::timestamptz IS NULL OR time < $2) \
+        "SELECT {HB_COLS_RESPONSE} FROM heartbeats WHERE monitor_id = $1 AND ($2::timestamptz IS NULL OR time < $2) \
          ORDER BY time DESC, id DESC LIMIT $3"
     )))
     .bind(id)
     .bind(before)
     .bind(limit.clamp(1, 1000))
+    .fetch_all(db)
+    .await?;
+    Ok(rows.iter().map(hb_from_row).collect::<sqlx::Result<_>>()?)
+}
+
+/// Upstream getMonitorBeats: every beat of the last `hours` hours, oldest first.
+pub(crate) async fn heartbeats_since(db: &PgPool, id: i64, hours: i64) -> Result<Vec<Heartbeat>> {
+    if !(1..=8760).contains(&hours) {
+        return Err(bad("Invalid period."));
+    }
+    ensure_exists(db, id).await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {HB_COLS_RESPONSE} FROM heartbeats WHERE monitor_id = $1 AND time > now() - make_interval(hours => $2) \
+         ORDER BY time, id"
+    )))
+    .bind(id)
+    .bind(hours as i32)
     .fetch_all(db)
     .await?;
     Ok(rows.iter().map(hb_from_row).collect::<sqlx::Result<_>>()?)
@@ -502,8 +592,13 @@ pub(crate) async fn important(
             .bind(id)
             .fetch_one(db)
             .await?;
+    let cols = if id.is_some() {
+        HB_COLS_RESPONSE
+    } else {
+        HB_COLS
+    };
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {HB_COLS} FROM heartbeats WHERE ($1::bigint IS NULL OR monitor_id = $1) AND important ORDER BY time DESC, id DESC LIMIT $2 OFFSET $3"
+        "SELECT {cols} FROM heartbeats WHERE ($1::bigint IS NULL OR monitor_id = $1) AND important ORDER BY time DESC, id DESC LIMIT $2 OFFSET $3"
     )))
     .bind(id)
     .bind(per_page)
@@ -664,6 +759,7 @@ async fn resume_h<A: Auth>(
 struct BeatsQuery {
     limit: Option<i64>,
     before: Option<DateTime<Utc>>,
+    hours: Option<i64>,
 }
 
 async fn heartbeats_h<A: Auth>(
@@ -672,9 +768,10 @@ async fn heartbeats_h<A: Auth>(
     Path(id): Path<i64>,
     Query(q): Query<BeatsQuery>,
 ) -> Result<Json<Vec<Heartbeat>>> {
-    Ok(Json(
-        heartbeats(&s.db, id, q.limit.unwrap_or(100), q.before).await?,
-    ))
+    Ok(Json(match q.hours {
+        Some(h) => heartbeats_since(&s.db, id, h).await?,
+        None => heartbeats(&s.db, id, q.limit.unwrap_or(100), q.before).await?,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -757,6 +854,144 @@ async fn monitor_uptime_h<A: Auth>(
 ) -> Result<Json<UptimeSummary>> {
     ensure_exists(&s.db, id).await?;
     Ok(Json(ruptime_engine::uptime::summary(&s.db, id).await?))
+}
+
+/// Last real-browser screenshot, written by the check to `<data_dir>/screenshots/<id>.png`.
+async fn screenshot_h<A: Auth>(
+    _: A,
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<axum::response::Response> {
+    use axum::http::header;
+    use axum::response::IntoResponse;
+    let path = std::path::Path::new(&s.config.data_dir)
+        .join("screenshots")
+        .join(format!("{id}.png"));
+    match tokio::fs::read(&path).await {
+        Ok(png) => Ok((
+            [
+                (header::CONTENT_TYPE, "image/png"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            png,
+        )
+            .into_response()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err(not_found("Screenshot not found"))
+        }
+        Err(e) => Err(crate::Error::Internal(e.into())),
+    }
+}
+
+/// Upstream extra/push-examples (MIT, see LICENSE-THIRD-PARTY): `(id, name, code)`, names as in the
+/// upstream language picker.
+const PUSH_EXAMPLES: &[(&str, &str, &str)] = &[
+    (
+        "csharp",
+        "C#",
+        include_str!("../push-examples/csharp/index.cs"),
+    ),
+    ("go", "Go", include_str!("../push-examples/go/index.go")),
+    (
+        "java",
+        "Java",
+        include_str!("../push-examples/java/index.java"),
+    ),
+    (
+        "javascript-fetch",
+        "JavaScript (fetch)",
+        include_str!("../push-examples/javascript-fetch/index.js"),
+    ),
+    ("php", "PHP", include_str!("../push-examples/php/index.php")),
+    (
+        "python",
+        "Python",
+        include_str!("../push-examples/python/index.py"),
+    ),
+    (
+        "typescript-fetch",
+        "TypeScript (fetch)",
+        include_str!("../push-examples/typescript-fetch/index.ts"),
+    ),
+    (
+        "bash-curl",
+        "Bash (curl)",
+        include_str!("../push-examples/bash-curl/index.sh"),
+    ),
+    (
+        "powershell",
+        "PowerShell",
+        include_str!("../push-examples/powershell/index.ps1"),
+    ),
+    (
+        "docker",
+        "Docker",
+        include_str!("../push-examples/docker/index.sh"),
+    ),
+];
+
+const PUSH_URL_PLACEHOLDER: &str = "https://example.com/api/push/key?status=up&msg=OK&ping=";
+
+/// Upstream Details.vue loadPushExample: the first "60" becomes the interval, the placeholder the push URL.
+pub(crate) fn push_example(language: &str, base_url: &str, m: &Monitor) -> Option<String> {
+    let (_, _, code) = PUSH_EXAMPLES.iter().find(|(id, _, _)| *id == language)?;
+    let url = format!(
+        "{}/api/push/{}?status=up&msg=OK&ping=",
+        base_url.trim_end_matches('/'),
+        m.push_token.as_deref().unwrap_or_default()
+    );
+    Some(
+        code.replacen("60", &m.interval.to_string(), 1)
+            .replacen(PUSH_URL_PLACEHOLDER, &url, 1),
+    )
+}
+
+/// Upstream baseURL: `primaryBaseURL`, else the address the browser used (Origin, else Host).
+async fn base_url(s: &AppState, headers: &axum::http::HeaderMap) -> Result<String> {
+    if let Some(url) = crate::system::setting_str(&s.db, "primaryBaseURL").await? {
+        return Ok(url);
+    }
+    let get = |n: &str| headers.get(n).and_then(|v| v.to_str().ok());
+    if let Some(origin) = get("origin").filter(|o| *o != "null") {
+        return Ok(origin.to_string());
+    }
+    Ok(format!("http://{}", get("host").unwrap_or("localhost")))
+}
+
+#[derive(Deserialize)]
+struct LanguageQuery {
+    language: String,
+}
+
+async fn push_example_h<A: Auth>(
+    _: A,
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+    Query(q): Query<LanguageQuery>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<serde_json::Value>> {
+    // upstream: /^[a-z-]+$/
+    if q.language.is_empty()
+        || !q
+            .language
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c == '-')
+    {
+        return Err(bad("Invalid language"));
+    }
+    let m = get_one(&s.db, id).await?;
+    let base = base_url(&s, &headers).await?;
+    let code = push_example(&q.language, &base, &m).ok_or_else(|| not_found("Not found"))?;
+    Ok(Json(serde_json::json!({ "code": code })))
+}
+
+async fn push_examples_h<A: Auth>(_: A) -> Json<serde_json::Value> {
+    Json(serde_json::Value::Array(
+        PUSH_EXAMPLES
+            .iter()
+            .map(|(id, name, _)| serde_json::json!({"id": id, "name": name}))
+            .collect(),
+    ))
 }
 
 #[derive(Deserialize)]

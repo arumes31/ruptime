@@ -22,6 +22,7 @@ pub(crate) fn routes<A: Auth>() -> Router<AppState> {
             "/api/tags/{id}",
             put(update_tag_h::<A>).delete(delete_tag_h::<A>),
         )
+        .route("/api/tags/{id}/monitors", put(tag_monitors_h::<A>))
         .route(
             "/api/notifications",
             axum::routing::get(list_h::<A>).post(create_h::<A>),
@@ -110,6 +111,71 @@ async fn delete_tag_h<A: Auth>(
     if res.rows_affected() == 0 {
         return Err(not_found("Tag not found"));
     }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct TagMonitors {
+    monitor_ids: Vec<i64>,
+    value: Option<String>,
+}
+
+/// Upstream TagEditDialog: the tag ends up on exactly these monitors. Monitors that already carry it keep
+/// their values; new ones get `value` (default empty). Returns the monitors whose tags changed.
+pub(crate) async fn set_tag_monitors(
+    conn: &mut PgConnection,
+    tag_id: i64,
+    monitor_ids: &[i64],
+    value: &str,
+) -> Result<Vec<i64>> {
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tags WHERE id = $1)")
+        .bind(tag_id)
+        .fetch_one(&mut *conn)
+        .await?;
+    if !exists {
+        return Err(not_found("Tag not found"));
+    }
+    let mut changed: Vec<i64> = sqlx::query_scalar(
+        "DELETE FROM monitor_tags WHERE tag_id = $1 AND NOT (monitor_id = ANY($2)) RETURNING monitor_id",
+    )
+    .bind(tag_id)
+    .bind(monitor_ids)
+    .fetch_all(&mut *conn)
+    .await?;
+    changed.extend(
+        sqlx::query_scalar::<_, i64>(
+            "INSERT INTO monitor_tags (monitor_id, tag_id, value) SELECT m.id, $1, $3 FROM monitors m \
+             WHERE m.id = ANY($2) AND NOT EXISTS (SELECT 1 FROM monitor_tags mt WHERE mt.monitor_id = m.id \
+             AND mt.tag_id = $1) RETURNING monitor_id",
+        )
+        .bind(tag_id)
+        .bind(monitor_ids)
+        .bind(value)
+        .fetch_all(&mut *conn)
+        .await?,
+    );
+    changed.sort_unstable();
+    changed.dedup();
+    Ok(changed)
+}
+
+async fn tag_monitors_h<A: Auth>(
+    _: A,
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+    Body(b): Body<TagMonitors>,
+) -> Result<StatusCode> {
+    let mut tx = s.db.begin().await?;
+    let changed = set_tag_monitors(
+        &mut tx,
+        id,
+        &b.monitor_ids,
+        b.value.as_deref().unwrap_or_default(),
+    )
+    .await?;
+    tx.commit().await?;
+    crate::monitors::emit_changed(&s, &changed).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -246,7 +312,7 @@ pub(crate) async fn test(s: &AppState, n: &Notification) -> Result<Msg> {
         heartbeat: None,
         http: s.http.clone(),
         base_url: crate::system::setting_str(&s.db, "primaryBaseURL").await?,
-        timezone: crate::system::server_timezone(&s.db).await?,
+        timezone: ruptime_engine::server_timezone(&s.db).await,
         last_down_time: None,
     };
     match ruptime_engine::notify::send(s, n, ctx).await {

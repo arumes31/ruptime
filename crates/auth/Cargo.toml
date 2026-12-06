@@ -23,7 +23,10 @@ base64 = { workspace = true }
 argon2 = "0.6.0"
 totp-rs = { version = "6.0.0", features = ["otpauth", "gen_secret"] }
 axum-extra = { version = "0.12", features = ["cookie"] }
+sha1 = "0.11.0"
+chrono-tz = "0.10"
+ruptime-engine = { workspace = true }
+reqwest = { workspace = true }
 
 [dev-dependencies]
-reqwest = { workspace = true }
 tower = { workspace = true, features = ["util"] }

@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::{Auth, Result};
+use crate::{Auth, Body, Error, Msg, Result, bad};
 
 pub(crate) fn routes<A: Auth>() -> Router<AppState> {
     Router::new()
@@ -25,6 +25,10 @@ pub(crate) fn routes<A: Auth>() -> Router<AppState> {
         .route("/api/database/size", get(db_size_h::<A>))
         .route("/api/database/shrink", post(db_shrink_h::<A>))
         .route("/api/webpush/vapid-public-key", get(vapid_h::<A>))
+        .route("/api/pm2-processes", get(pm2_h::<A>))
+        .route("/api/apprise", get(apprise_h::<A>))
+        .route("/api/chrome/test", post(chrome_test_h::<A>))
+        .route("/api/server-timezone/init", post(timezone_init_h::<A>))
 }
 
 async fn ws_h<A: Auth>(
@@ -32,8 +36,42 @@ async fn ws_h<A: Auth>(
     State(s): State<AppState>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
-) -> Response {
-    ws.on_upgrade(move |socket| forward_events::<A>(s, headers, socket))
+) -> Result<Response> {
+    let bypass = std::env::var("RUPTIME_WS_ORIGIN_CHECK").is_ok_and(|v| v == "bypass");
+    if !bypass {
+        let trust_proxy = ruptime_state::get_setting(&s.db, "trustProxy")
+            .await?
+            .is_some_and(|v| v.as_bool() == Some(true));
+        if !origin_allowed(&headers, trust_proxy) {
+            tracing::error!(
+                "WebSocket origin {:?} does not match host {:?}",
+                headers.get("origin"),
+                headers.get("host")
+            );
+            return Err(Error::Forbidden("Origin not allowed".into()));
+        }
+    }
+    Ok(ws.on_upgrade(move |socket| forward_events::<A>(s, headers, socket)))
+}
+
+/// Upstream uptime-kuma-server.ts allowRequest: no Origin (not a browser) passes; otherwise the Origin's
+/// host[:port] must equal Host, or X-Forwarded-Host behind a trusted proxy (upstream compares
+/// X-Forwarded-For there, which can never hold a host; deliberate fix).
+pub(crate) fn origin_allowed(headers: &HeaderMap, trust_proxy: bool) -> bool {
+    let get = |n: &str| headers.get(n).map(|v| v.to_str().unwrap_or_default());
+    let Some(origin) = get("origin") else {
+        return true;
+    };
+    let Some(origin_host) = origin
+        .split_once("://")
+        .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or_default())
+        .filter(|h| !h.is_empty())
+    else {
+        return false;
+    };
+    let same = |h: Option<&str>| h.is_some_and(|h| h.trim().eq_ignore_ascii_case(origin_host));
+    same(get("host"))
+        || (trust_proxy && same(get("x-forwarded-host").and_then(|h| h.split(',').next())))
 }
 
 /// How often an open socket re-checks that its session still exists.
@@ -100,23 +138,11 @@ pub(crate) async fn setting_str(db: &PgPool, key: &str) -> Result<Option<String>
         .filter(|v| !v.is_empty()))
 }
 
-/// Upstream getTimezone: `serverTimezone` setting, then TZ, then the system zone, then UTC.
-pub(crate) async fn server_timezone(db: &PgPool) -> Result<String> {
-    if let Some(tz) = setting_str(db, "serverTimezone").await? {
-        return Ok(tz);
-    }
-    Ok(std::env::var("TZ")
-        .ok()
-        .filter(|tz| !tz.is_empty())
-        .or_else(|| iana_time_zone::get_timezone().ok())
-        .unwrap_or_else(|| "UTC".into()))
-}
-
 pub(crate) async fn server_info(s: &AppState) -> Result<ServerInfo> {
     Ok(ServerInfo {
         version: env!("CARGO_PKG_VERSION").into(),
         latest_version: None,
-        server_timezone: server_timezone(&s.db).await?,
+        server_timezone: ruptime_engine::server_timezone(&s.db).await,
         server_time: Some(Utc::now()),
         primary_base_url: setting_str(&s.db, "primaryBaseURL").await?,
         is_container: std::path::Path::new("/.dockerenv").exists()
@@ -174,4 +200,84 @@ async fn vapid_h<A: Auth>(_: A, State(s): State<AppState>) -> Result<Json<Value>
         .await?
         .unwrap_or(public);
     Ok(Json(json!({ "key": key })))
+}
+
+async fn pm2_h<A: Auth>(_: A) -> Result<Json<Vec<String>>> {
+    Ok(Json(
+        ruptime_monitors_svc::pm2::process_list()
+            .await
+            .map_err(|e| bad(format!("{e:#}")))?,
+    ))
+}
+
+/// Upstream checkApprise: whether the `apprise` CLI can be run.
+async fn apprise_h<A: Auth>(_: A) -> Json<Value> {
+    let installed = tokio::process::Command::new("apprise")
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .status();
+    let installed = tokio::time::timeout(Duration::from_secs(10), installed)
+        .await
+        .is_ok_and(|r| r.is_ok_and(|s| s.success()));
+    Json(json!({ "installed": installed }))
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct ChromeTest {
+    executable: String,
+}
+
+async fn chrome_test_h<A: Auth>(_: A, Body(b): Body<ChromeTest>) -> Result<Json<Msg>> {
+    let msg = ruptime_monitors_svc::real_browser::test_chrome(b.executable.trim())
+        .await
+        .map_err(|e| bad(format!("{e:#}")))?;
+    Ok(Json(Msg { msg }))
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct TimezoneInit {
+    timezone: String,
+}
+
+/// Upstream initServerTimezone (once, on the first login): adopt the browser's zone unless one is set.
+pub(crate) async fn init_timezone(db: &PgPool, tz: &str) -> Result<()> {
+    let tz = tz.trim();
+    if tz.parse::<chrono_tz::Tz>().is_err() {
+        return Err(bad("Invalid timezone"));
+    }
+    let mut tx = db.begin().await?;
+    // Claims the one-time flag atomically; a second call finds it set and changes nothing.
+    let first = sqlx::query(
+        "INSERT INTO settings (key, value) VALUES ('initServerTimezone', 'true') ON CONFLICT (key) DO NOTHING",
+    )
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        == 1;
+    if first {
+        sqlx::query(
+            "INSERT INTO settings (key, value) VALUES ('serverTimezone', $1) ON CONFLICT (key) DO UPDATE \
+             SET value = EXCLUDED.value WHERE settings.value IS NULL OR settings.value #>> '{}' IS NULL \
+             OR settings.value #>> '{}' = ''",
+        )
+        .bind(Value::String(tz.to_string()))
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn timezone_init_h<A: Auth>(
+    _: A,
+    State(s): State<AppState>,
+    Body(b): Body<TimezoneInit>,
+) -> Result<StatusCode> {
+    init_timezone(&s.db, &b.timezone).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

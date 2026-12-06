@@ -48,6 +48,7 @@ pub(crate) struct Backup {
 
 /// All reads run in one REPEATABLE READ snapshot, so links never point at rows deleted mid-export.
 pub(crate) async fn export(s: &AppState) -> Result<Backup> {
+    let tz = ruptime_engine::server_timezone(&s.db).await;
     let mut tx = s.db.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
@@ -62,7 +63,7 @@ pub(crate) async fn export(s: &AppState) -> Result<Backup> {
         docker_hosts: infra::list_docker(&mut tx).await?,
         remote_browsers: infra::list_browsers(&mut tx).await?,
         status_pages: status_pages::list(&mut tx).await?,
-        maintenance: maintenance::list(&mut tx).await?,
+        maintenance: maintenance::list(&mut tx, &tz).await?,
     };
     tx.commit().await?;
     Ok(backup)

@@ -1,7 +1,4 @@
 //! Proxies, Docker hosts and remote browsers (upstream proxy.js, docker.js, remote-browser.js + socket handlers).
-use std::sync::Arc;
-use std::time::Duration;
-
 use crate::Path;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -99,17 +96,18 @@ type ProxyRow = (
     Option<String>,
     Option<String>,
     bool,
+    bool,
 );
 
 pub(crate) async fn list_proxies(conn: &mut PgConnection) -> Result<Vec<Proxy>> {
     let rows: Vec<ProxyRow> =
-        sqlx::query_as("SELECT id, protocol, host, port, auth, username, password, is_default FROM proxies ORDER BY id")
+        sqlx::query_as("SELECT id, protocol, host, port, auth, username, password, is_default, active FROM proxies ORDER BY id")
             .fetch_all(conn)
             .await?;
     Ok(rows
         .into_iter()
         .map(
-            |(id, protocol, host, port, auth, username, password, is_default)| Proxy {
+            |(id, protocol, host, port, auth, username, password, is_default, active)| Proxy {
                 id,
                 protocol,
                 host,
@@ -118,6 +116,7 @@ pub(crate) async fn list_proxies(conn: &mut PgConnection) -> Result<Vec<Proxy>> 
                 username,
                 password,
                 is_default,
+                active,
                 apply_existing: false,
             },
         )
@@ -155,12 +154,12 @@ pub(crate) async fn save_proxy(
     }
     let q = match id {
         None => sqlx::query_scalar(
-            "INSERT INTO proxies (protocol, host, port, auth, username, password, is_default) \
-             VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id",
+            "INSERT INTO proxies (protocol, host, port, auth, username, password, is_default, active) \
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id",
         ),
         Some(_) => sqlx::query_scalar(
-            "UPDATE proxies SET protocol=$1, host=$2, port=$3, auth=$4, username=$5, password=$6, is_default=$7 \
-             WHERE id=$8 RETURNING id",
+            "UPDATE proxies SET protocol=$1, host=$2, port=$3, auth=$4, username=$5, password=$6, is_default=$7, \
+             active=$8 WHERE id=$9 RETURNING id",
         ),
     };
     let q = q
@@ -170,7 +169,8 @@ pub(crate) async fn save_proxy(
         .bind(p.auth)
         .bind(&p.username)
         .bind(&p.password)
-        .bind(p.is_default);
+        .bind(p.is_default)
+        .bind(p.active);
     let id: i64 = match id {
         Some(id) => q.bind(id),
         None => q,
@@ -326,16 +326,13 @@ async fn delete_docker_h<A: Auth>(
     .await
 }
 
-/// Upstream DockerHost.testDockerHost (socket, named pipe or tcp), shared with the docker monitor type.
-pub(crate) async fn test_docker(d: &DockerHost) -> Result<Msg> {
+/// Upstream DockerHost.testDockerHost (socket, named pipe or tcp with client certificates), shared with the
+/// docker monitor type.
+pub(crate) async fn test_docker(d: &DockerHost, data_dir: &str) -> Result<Msg> {
     validate_docker(d)?;
-    let msg = match ruptime_monitors_svc::docker::test_docker_host(d)
+    let msg = ruptime_monitors_svc::docker::test_host(d, data_dir)
         .await
-        .map_err(|e| bad(format!("{e:#}")))?
-    {
-        0 => "Connected Successfully, but there are no containers?".to_string(),
-        n => format!("Connected Successfully. Amount of containers: {n}"),
-    };
+        .map_err(|e| bad(format!("{e:#}")))?;
     Ok(Msg { msg })
 }
 
@@ -410,33 +407,13 @@ async fn save_browser_h(
     Ok(Json(saved))
 }
 
-/// Upstream testRemoteBrowser: success means the browser endpoint accepted the connection.
+/// Upstream testRemoteBrowser: connects over CDP and reports the browser version.
 pub(crate) async fn test_browser(b: &RemoteBrowser) -> Result<Msg> {
     validate_browser(b)?;
-    let mut roots = rustls::RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    // Explicit provider: the workspace enables both ring and aws-lc-rs, so rustls cannot pick a default.
-    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|e| crate::Error::Internal(e.into()))?
-    .with_root_certificates(roots)
-    .with_no_client_auth();
-    let connect = tokio_tungstenite::connect_async_tls_with_config(
-        b.url.trim(),
-        None,
-        false,
-        Some(tokio_tungstenite::Connector::Rustls(Arc::new(tls))),
-    );
-    let (mut ws, _) = tokio::time::timeout(Duration::from_secs(10), connect)
+    let msg = ruptime_monitors_svc::real_browser::test_remote(b.url.trim())
         .await
-        .map_err(|_| bad("Connection to remote browser timed out."))?
-        .map_err(|e| bad(e.to_string()))?;
-    let _ = ws.close(None).await;
-    Ok(Msg {
-        msg: "Connected Successfully.".into(),
-    })
+        .map_err(|e| bad(format!("{e:#}")))?;
+    Ok(Msg { msg })
 }
 
 async fn list_browsers_h<A: Auth>(
@@ -478,8 +455,12 @@ async fn delete_browser_h<A: Auth>(
     .await
 }
 
-async fn test_docker_h<A: Auth>(_: A, Body(d): Body<DockerHost>) -> Result<Json<Msg>> {
-    Ok(Json(test_docker(&d).await?))
+async fn test_docker_h<A: Auth>(
+    _: A,
+    State(s): State<AppState>,
+    Body(d): Body<DockerHost>,
+) -> Result<Json<Msg>> {
+    Ok(Json(test_docker(&d, &s.config.data_dir).await?))
 }
 
 async fn test_browser_h<A: Auth>(_: A, Body(b): Body<RemoteBrowser>) -> Result<Json<Msg>> {

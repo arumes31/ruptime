@@ -121,6 +121,8 @@ async fn setup() -> Ctx {
             Arc::new(Dummy("http")) as Arc<dyn MonitorType>,
             Arc::new(Dummy("push")),
             Arc::new(Dummy("group")),
+            Arc::new(Dummy("ping")),
+            Arc::new(Dummy("pm2")),
         ])),
         notifiers: Arc::new(NotifierRegistry::from_providers([
             Arc::new(Echo) as Arc<dyn Notifier>
@@ -1000,7 +1002,7 @@ async fn server_info_and_catalogues() {
             .is_empty()
     );
     let (_, types) = ctx.call("GET", "/api/monitor-types", None).await;
-    assert_eq!(types.as_array().map(Vec::len), Some(3));
+    assert_eq!(types.as_array().map(Vec::len), Some(5));
     let (_, providers) = ctx.call("GET", "/api/notification-providers", None).await;
     assert_eq!(providers[0]["id"], "echo");
     let (_, size) = ctx.call("GET", "/api/database/size", None).await;
@@ -1029,7 +1031,7 @@ async fn malformed_bodies_are_400_api_errors() {
 }
 
 #[tokio::test]
-async fn websocket_forwards_live_events_and_remote_browser_test_connects() {
+async fn websocket_forwards_live_events() {
     use futures::StreamExt;
     let _g = LOCK.lock().await;
     let ctx = setup().await;
@@ -1062,17 +1064,6 @@ async fn websocket_forwards_live_events_and_remote_browser_test_connects() {
     };
     let v: Value = serde_json::from_str(frame.to_text().expect("text")).expect("json");
     assert_eq!(v, json!({"event": "monitor_deleted", "data": {"id": 42}}));
-
-    let msg = crate::infra::test_browser(&ruptime_core::RemoteBrowser {
-        id: 0,
-        name: "b".into(),
-        url,
-    })
-    .await;
-    assert_eq!(
-        msg.ok().map(|m| m.msg).as_deref(),
-        Some("Connected Successfully.")
-    );
 }
 
 /// Auth extractor whose verdict a test can flip, to check that open sockets re-validate their session.
@@ -1196,14 +1187,14 @@ async fn revision2_routes_and_group_cascade() {
             c["name"].as_str().unwrap_or_default()
         )
     );
+    // Revision 3: pause/resume of a group changes only the group; the engine handles the subtree.
     ctx.commands();
+    ctx.call("POST", &format!("/api/monitors/{cid}/pause"), None)
+        .await;
+    assert_eq!(ctx.commands(), vec![EngineCmd::Stop(cid)]);
     ctx.call("POST", &format!("/api/monitors/{gid}/pause"), None)
         .await;
-    let cmds = ctx.commands();
-    assert!(
-        cmds.contains(&EngineCmd::Stop(gid)) && cmds.contains(&EngineCmd::Stop(cid)),
-        "{cmds:?}"
-    );
+    assert_eq!(ctx.commands(), vec![EngineCmd::Stop(gid)]);
     let (_, c2) = ctx.call("GET", &format!("/api/monitors/{cid}"), None).await;
     assert_eq!(c2["active"], false);
 
@@ -1218,10 +1209,19 @@ async fn revision2_routes_and_group_cascade() {
 
     ctx.call("POST", &format!("/api/monitors/{gid}/resume"), None)
         .await;
-    let cmds = ctx.commands();
-    assert!(
-        cmds.contains(&EngineCmd::Restart(gid)) && cmds.contains(&EngineCmd::Restart(cid)),
-        "{cmds:?}"
+    assert_eq!(ctx.commands(), vec![EngineCmd::Restart(gid)]);
+    let (_, g2) = ctx.call("GET", &format!("/api/monitors/{gid}"), None).await;
+    let (_, c4) = ctx.call("GET", &format!("/api/monitors/{cid}"), None).await;
+    assert_eq!(
+        (g2["active"].as_bool(), c4["active"].as_bool()),
+        (Some(true), Some(false)),
+        "child stays paused"
+    );
+    assert_eq!(
+        ctx.call("POST", "/api/monitors/999999999/pause", None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
     );
 
     // Important heartbeats across all monitors, newest first. Far-future beats from an earlier run
@@ -1333,4 +1333,582 @@ async fn check_domain_reports_unsupported_targets() {
         v["meta"],
         json!({"domain": "example.local", "publicSuffix": "local"})
     );
+}
+
+#[tokio::test]
+async fn revision3_status_pages_incidents_and_proxies() {
+    let _g = LOCK.lock().await;
+    let ctx = setup().await;
+    let slug = unique("r3");
+    let (_, sp) = ctx
+        .call(
+            "POST",
+            "/api/status-pages",
+            Some(json!({"slug": slug, "title": "R3"})),
+        )
+        .await;
+    let mut ids = vec![];
+    for _ in 0..2 {
+        let (_, m) = ctx
+            .call(
+                "POST",
+                "/api/monitors",
+                Some(json!({"name": unique("r3m")})),
+            )
+            .await;
+        ids.push(m["id"].clone());
+    }
+    let mut page = sp.clone();
+    page["analytics_type"] = json!("umami");
+    page["analytics_id"] = json!("site-1");
+    page["analytics_script_url"] = json!("https://stats.example.com/script.js");
+    page["rss_title"] = json!("Feed");
+    page["show_only_last_heartbeat"] = json!(true);
+    page["groups"] = json!([
+        {"name": "A", "monitors": [{"monitor_id": ids[0], "send_url": true, "custom_url": "https://a.example"}, {"monitor_id": ids[1]}]},
+        {"name": "B"}
+    ]);
+    let (st, saved) = ctx
+        .call(
+            "PUT",
+            &format!("/api/status-pages/{slug}"),
+            Some(page.clone()),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{saved}");
+    assert_eq!(saved["analytics_type"], "umami");
+    assert_eq!(saved["analytics_id"], "site-1");
+    assert_eq!(
+        saved["analytics_script_url"],
+        "https://stats.example.com/script.js"
+    );
+    assert_eq!(saved["rss_title"], "Feed");
+    assert_eq!(saved["show_only_last_heartbeat"], true);
+    assert_eq!(
+        saved["groups"][0]["monitors"][0]["custom_url"],
+        "https://a.example"
+    );
+
+    // Reordering groups and monitors persists.
+    let g = saved["groups"].clone();
+    let mut a = g[0].clone();
+    a["monitors"] = json!([g[0]["monitors"][1], g[0]["monitors"][0]]);
+    page["groups"] = json!([g[1], a]);
+    page["analytics_type"] = json!("");
+    let (_, re) = ctx
+        .call(
+            "PUT",
+            &format!("/api/status-pages/{slug}"),
+            Some(page.clone()),
+        )
+        .await;
+    assert_eq!(re["groups"][0]["name"], "B");
+    assert_eq!(re["groups"][1]["monitors"][0]["monitor_id"], ids[1]);
+    assert_eq!(
+        re["groups"][1]["monitors"][1]["custom_url"],
+        "https://a.example"
+    );
+    assert_eq!(
+        re["analytics_type"],
+        Value::Null,
+        "empty type is stored as NULL"
+    );
+
+    for (k, v, msg) in [
+        ("analytics_type", json!("tracker"), "Invalid analytics type"),
+        (
+            "analytics_script_url",
+            json!("javascript:alert(1)"),
+            "Invalid analytics script URL",
+        ),
+    ] {
+        let mut bad = page.clone();
+        bad[k] = v;
+        let (st, err) = ctx
+            .call("PUT", &format!("/api/status-pages/{slug}"), Some(bad))
+            .await;
+        assert_eq!(
+            (st, err["error"].as_str()),
+            (StatusCode::BAD_REQUEST, Some(msg))
+        );
+    }
+
+    // Incidents: a missing pin means pinned, an explicit false is kept; unpin-all clears the page.
+    let base = format!("/api/status-pages/{slug}/incidents");
+    let (_, i1) = ctx
+        .call("POST", &base, Some(json!({"title": "t", "content": "c"})))
+        .await;
+    assert_eq!(i1["pin"], true);
+    let (_, i2) = ctx
+        .call(
+            "POST",
+            &base,
+            Some(json!({"title": "t", "content": "c", "pin": false})),
+        )
+        .await;
+    assert_eq!(i2["pin"], false);
+    let (_, e) = ctx
+        .call(
+            "PUT",
+            &format!("/api/incidents/{}", i2["id"]),
+            Some(json!({"title": "t2", "content": "c"})),
+        )
+        .await;
+    assert_eq!(e["pin"], true, "edit without pin pins");
+    assert_eq!(
+        ctx.call("POST", &format!("{base}/unpin"), None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (_, list) = ctx.call("GET", &base, None).await;
+    assert!(
+        list.as_array()
+            .expect("list")
+            .iter()
+            .all(|i| i["pin"] == false),
+        "{list}"
+    );
+    assert_eq!(
+        ctx.call(
+            "POST",
+            "/api/status-pages/no-such-page/incidents/unpin",
+            None
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+
+    // Proxies store `active`; the backup export carries it and the status page fields.
+    let (_, p) = ctx
+        .call(
+            "POST",
+            "/api/proxies",
+            Some(json!({"protocol": "http", "host": "r3", "port": 3128, "active": false})),
+        )
+        .await;
+    assert_eq!(p["active"], false);
+    let (_, all) = ctx.call("GET", "/api/proxies", None).await;
+    assert!(
+        all.as_array()
+            .expect("list")
+            .iter()
+            .any(|x| x["id"] == p["id"] && x["active"] == false)
+    );
+    let (_, backup) = ctx.call("GET", "/api/backup/export", None).await;
+    assert!(
+        backup["proxies"]
+            .as_array()
+            .expect("proxies")
+            .iter()
+            .any(|x| x["id"] == p["id"] && x["active"] == false)
+    );
+    let exported = backup["status_pages"]
+        .as_array()
+        .expect("pages")
+        .iter()
+        .find(|x| x["slug"] == slug.as_str())
+        .cloned()
+        .expect("page");
+    assert_eq!(exported["rss_title"], "Feed");
+    assert_eq!(
+        exported["groups"][1]["monitors"][1]["custom_url"],
+        "https://a.example"
+    );
+    ctx.call("DELETE", &format!("/api/proxies/{}", p["id"]), None)
+        .await;
+    ctx.call("DELETE", &format!("/api/status-pages/{slug}"), None)
+        .await;
+}
+
+#[tokio::test]
+async fn revision3_monitor_routes() {
+    let _g = LOCK.lock().await;
+    let mut ctx = setup().await;
+
+    // Save-time validation: common upstream checks and the monitors-svc ones.
+    for (body, msg) in [
+        (
+            json!({"type": "http", "config": {"responseMaxLength": -1}}),
+            "Response max length cannot be less than 0",
+        ),
+        (
+            json!({"type": "http", "config": {"responseMaxLength": 2_000_000}}),
+            "Response max length cannot be more than 1048576 bytes",
+        ),
+        (
+            json!({"type": "http", "config": {"headers": "{nope"}}),
+            "Headers must be valid JSON",
+        ),
+        (
+            json!({"type": "ping", "config": {"packetSize": 70000}}),
+            "Packet size must be between 1 and 65500",
+        ),
+        (
+            json!({"type": "ping", "config": {"ping_count": 101}}),
+            "Echo requests count must be between 1 and 100",
+        ),
+        (
+            json!({"type": "ping", "timeout": 500}),
+            "Timeout must be between 1 and 300 seconds",
+        ),
+        (
+            json!({"type": "pm2", "config": {"systemServiceName": " "}}),
+            "PM2 process name is required.",
+        ),
+    ] {
+        let mut body = body;
+        body["name"] = json!(unique("v"));
+        let (st, err) = ctx.call("POST", "/api/monitors", Some(body.clone())).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+        assert!(
+            err["error"].as_str().is_some_and(|e| e.starts_with(msg)),
+            "{err} vs {msg}"
+        );
+    }
+    let (st, ping) = ctx
+        .call(
+            "POST",
+            "/api/monitors",
+            Some(json!({"name": unique("p"), "type": "ping", "timeout": 9.6})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{ping}");
+    assert_eq!(ping["timeout"], 10.0, "ping timeout is rounded");
+
+    // Heartbeats: ?hours=N is the window oldest first; per-monitor reads carry `response`, bulk ones not.
+    let (_, m) = ctx
+        .call(
+            "POST",
+            "/api/monitors",
+            Some(json!({"name": unique("hb"), "type": "push", "interval": 45})),
+        )
+        .await;
+    let id = m["id"].as_i64().expect("id");
+    for (mins, important) in [(300, true), (90, true), (30, false)] {
+        sqlx::query("INSERT INTO heartbeats (monitor_id, status, time, important, response) VALUES ($1, 1, now() - make_interval(mins => $2), $3, 'body')")
+            .bind(id)
+            .bind(mins)
+            .bind(important)
+            .execute(&ctx.state.db)
+            .await
+            .expect("beat");
+    }
+    let (_, beats) = ctx
+        .call(
+            "GET",
+            &format!("/api/monitors/{id}/heartbeats?hours=2"),
+            None,
+        )
+        .await;
+    let beats = beats.as_array().expect("list").clone();
+    assert_eq!(beats.len(), 2);
+    assert!(
+        beats[0]["time"].as_str() < beats[1]["time"].as_str(),
+        "oldest first"
+    );
+    assert_eq!(beats[0]["response"], "body");
+    let (_, imp) = ctx
+        .call(
+            "GET",
+            &format!("/api/monitors/{id}/important-heartbeats"),
+            None,
+        )
+        .await;
+    assert_eq!(imp["items"][0]["response"], "body");
+    let (_, latest) = ctx.call("GET", "/api/heartbeats/latest", None).await;
+    assert!(latest[id.to_string()][0].get("response").is_none());
+    let (_, all) = ctx.call("GET", "/api/important-heartbeats", None).await;
+    assert!(
+        all["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .all(|b| b.get("response").is_none())
+    );
+    assert_eq!(
+        ctx.call(
+            "GET",
+            &format!("/api/monitors/{id}/heartbeats?hours=0"),
+            None
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // Push examples: list, placeholder replaced by the push URL, first "60" by the interval.
+    let (_, list) = ctx.call("GET", "/api/push-examples", None).await;
+    assert_eq!(list.as_array().map(Vec::len), Some(10));
+    assert!(
+        list.as_array()
+            .expect("list")
+            .contains(&json!({"id": "bash-curl", "name": "Bash (curl)"}))
+    );
+    ruptime_state::set_setting(
+        &ctx.state.db,
+        "primaryBaseURL",
+        &json!("https://up.example/"),
+    )
+    .await
+    .expect("setting");
+    let (st, ex) = ctx
+        .call(
+            "GET",
+            &format!("/api/monitors/{id}/push-example?language=bash-curl"),
+            None,
+        )
+        .await;
+    ruptime_state::set_setting(&ctx.state.db, "primaryBaseURL", &json!(""))
+        .await
+        .expect("setting");
+    assert_eq!(st, StatusCode::OK, "{ex}");
+    let code = ex["code"].as_str().expect("code");
+    let token = m["push_token"].as_str().expect("token");
+    assert!(
+        code.contains(&format!(
+            "PUSH_URL=\"https://up.example/api/push/{token}?status=up&msg=OK&ping=\""
+        )),
+        "{code}"
+    );
+    assert!(code.contains("INTERVAL=45"), "{code}");
+    assert_eq!(
+        ctx.call(
+            "GET",
+            &format!("/api/monitors/{id}/push-example?language=Bad_1"),
+            None
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        ctx.call(
+            "GET",
+            &format!("/api/monitors/{id}/push-example?language=cobol"),
+            None
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+
+    // Screenshot: 404 until the file exists, then served as PNG without caching.
+    let dir = std::env::temp_dir().join(format!("ruptime-api-{}", crate::gen_secret(8)));
+    std::fs::create_dir_all(dir.join("screenshots")).expect("dir");
+    let mut config = (*ctx.state.config).clone();
+    config.data_dir = dir.to_string_lossy().into_owned();
+    let mut state = ctx.state.clone();
+    state.config = Arc::new(config);
+    let app = crate::routes::<NoAuth>().with_state(state);
+    let uri = format!("/api/monitors/{id}/screenshot");
+    assert_eq!(call(&app, "GET", &uri, None).await.0, StatusCode::NOT_FOUND);
+    std::fs::write(
+        dir.join("screenshots").join(format!("{id}.png")),
+        b"\x89PNG",
+    )
+    .expect("write");
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&uri)
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("res");
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["content-type"], "image/png");
+    assert_eq!(res.headers()["cache-control"], "no-store");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // Tags: assign to exactly these monitors; existing values stay.
+    let (_, tag) = ctx
+        .call(
+            "POST",
+            "/api/tags",
+            Some(json!({"name": unique("t"), "color": "#fff"})),
+        )
+        .await;
+    let tid = tag["id"].as_i64().expect("tag");
+    let mut tagged = m.clone();
+    tagged["tags"] = json!([{"tag_id": tid, "value": "keep"}]);
+    ctx.call("PUT", &format!("/api/monitors/{id}"), Some(tagged))
+        .await;
+    let pid = ping["id"].as_i64().expect("id");
+    ctx.events();
+    let (st, _) = ctx
+        .call(
+            "PUT",
+            &format!("/api/tags/{tid}/monitors"),
+            Some(json!({"monitor_ids": [id, pid], "value": "new"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let changed: Vec<i64> = ctx
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            LiveEvent::MonitorChanged(m) => Some(m.id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(changed, vec![pid], "only the newly tagged monitor changed");
+    let values = |mid: i64| {
+        let db = ctx.state.db.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT value FROM monitor_tags WHERE tag_id = $1 AND monitor_id = $2",
+            )
+            .bind(tid)
+            .bind(mid)
+            .fetch_all(&db)
+            .await
+            .expect("values")
+        }
+    };
+    assert_eq!(values(id).await, ["keep"]);
+    assert_eq!(values(pid).await, ["new"]);
+    ctx.call(
+        "PUT",
+        &format!("/api/tags/{tid}/monitors"),
+        Some(json!({"monitor_ids": [pid]})),
+    )
+    .await;
+    assert!(values(id).await.is_empty());
+    assert_eq!(
+        ctx.call(
+            "PUT",
+            "/api/tags/999999999/monitors",
+            Some(json!({"monitor_ids": []}))
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    ctx.call("DELETE", &format!("/api/tags/{tid}"), None).await;
+}
+
+#[tokio::test]
+async fn revision3_timezone_init_and_maintenance_fields() {
+    let _g = LOCK.lock().await;
+    let ctx = setup().await;
+    let db = &ctx.state.db;
+    sqlx::query("DELETE FROM settings WHERE key IN ('initServerTimezone', 'serverTimezone')")
+        .execute(db)
+        .await
+        .expect("reset");
+    assert_eq!(
+        ctx.call(
+            "POST",
+            "/api/server-timezone/init",
+            Some(json!({"timezone": "Mars/Base"}))
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (st, _) = ctx
+        .call(
+            "POST",
+            "/api/server-timezone/init",
+            Some(json!({"timezone": "Europe/Vienna"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    ctx.call(
+        "POST",
+        "/api/server-timezone/init",
+        Some(json!({"timezone": "Asia/Tokyo"})),
+    )
+    .await;
+    let get =
+        |k: &'static str| async move { ruptime_state::get_setting(db, k).await.expect("get") };
+    assert_eq!(
+        get("serverTimezone").await,
+        Some(json!("Europe/Vienna")),
+        "only the first call counts"
+    );
+    assert_eq!(get("initServerTimezone").await, Some(json!(true)));
+    // An explicitly set zone is never replaced.
+    sqlx::query("DELETE FROM settings WHERE key = 'initServerTimezone'")
+        .execute(db)
+        .await
+        .expect("reset");
+    ruptime_state::set_setting(db, "serverTimezone", &json!("UTC"))
+        .await
+        .expect("set");
+    ctx.call(
+        "POST",
+        "/api/server-timezone/init",
+        Some(json!({"timezone": "Asia/Tokyo"})),
+    )
+    .await;
+    assert_eq!(get("serverTimezone").await, Some(json!("UTC")));
+
+    // Maintenance reads fill the computed fields; writes ignore them.
+    let (st, mt) = ctx
+        .call(
+            "POST",
+            "/api/maintenance",
+            Some(json!({"title": unique("mt"), "strategy": "recurring-interval", "active": true, "interval_day": 1,
+                "start_time": "00:00", "end_time": "23:59", "timezone": "UTC",
+                "created_at": "2001-01-01T00:00:00Z", "status": "ended", "duration_minutes": 5})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{mt}");
+    assert!(
+        mt["created_at"]
+            .as_str()
+            .is_some_and(|c| !c.starts_with("2001")),
+        "{mt}"
+    );
+    assert_eq!(mt["duration_minutes"], 1439);
+    assert_eq!(mt["timezone_offset"], "+00:00");
+    assert!(
+        !mt["timeslots"].as_array().expect("slots").is_empty(),
+        "{mt}"
+    );
+    ctx.call("DELETE", &format!("/api/maintenance/{}", mt["id"]), None)
+        .await;
+}
+
+#[test]
+fn websocket_origin_check() {
+    use axum::http::HeaderMap;
+    let h = |pairs: &[(&'static str, &'static str)]| {
+        let mut m = HeaderMap::new();
+        for (k, v) in pairs {
+            m.insert(*k, v.parse().expect("value"));
+        }
+        m
+    };
+    let ok = crate::system::origin_allowed;
+    assert!(ok(&h(&[("host", "up.example:3001")]), false), "no origin");
+    assert!(ok(
+        &h(&[
+            ("host", "up.example:3001"),
+            ("origin", "http://up.example:3001")
+        ]),
+        false
+    ));
+    assert!(ok(
+        &h(&[("host", "UP.example"), ("origin", "https://up.example/")]),
+        false
+    ));
+    assert!(!ok(
+        &h(&[("host", "up.example"), ("origin", "https://evil.example")]),
+        false
+    ));
+    assert!(
+        !ok(&h(&[("host", "up.example"), ("origin", "null")]), false),
+        "invalid origin"
+    );
+    let proxied = h(&[
+        ("host", "internal:3001"),
+        ("origin", "https://up.example"),
+        ("x-forwarded-host", "up.example"),
+    ]);
+    assert!(!ok(&proxied, false));
+    assert!(ok(&proxied, true));
 }

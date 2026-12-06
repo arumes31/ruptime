@@ -11,8 +11,47 @@ use tokio::sync::{Mutex, broadcast, mpsc};
 use tower::ServiceExt;
 
 static SERIAL: Mutex<()> = Mutex::const_new(());
+/// Each `app()` gets its own client address, so one test's logins do not drain another's rate limit.
+static CLIENT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+const LEAKED: &str = "pwnedpassword1";
+
+/// Stand-in for the Have I Been Pwned range API: knows exactly one leaked password.
+async fn leak_mock() -> String {
+    use sha1::Digest;
+    let hex: String = sha1::Sha1::digest(LEAKED.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect();
+    let (prefix, suffix) = (hex[..5].to_string(), hex[5..].to_string());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let base = format!("http://{}/range/", listener.local_addr().expect("addr"));
+    let mock = Router::new().route(
+        "/range/{prefix}",
+        axum::routing::get(
+            move |axum::extract::Path(p): axum::extract::Path<String>,
+                  headers: axum::http::HeaderMap| async move {
+                assert_eq!(
+                    headers.get("add-padding").map(|v| v.as_bytes()),
+                    Some(&b"true"[..])
+                );
+                if p == prefix {
+                    format!("0000000000000000000000000000000000A:0\r\n{suffix}:7\r\n")
+                } else {
+                    String::new()
+                }
+            },
+        ),
+    );
+    tokio::spawn(async move { axum::serve(listener, mock).await });
+    base
+}
 
 async fn app() -> (Router, AppState) {
+    CLIENT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    ruptime_auth::test_hooks::set_leak_check_url(Some(leak_mock().await));
+    ruptime_auth::test_hooks::set_setup_window(std::time::Duration::from_secs(600));
     let url = std::env::var("AUTH_TEST_DATABASE_URL")
         .unwrap_or_else(|_| "postgres://postgres:ruptime@localhost:55432/agent_auth".into());
     let db = ruptime_state::connect(&url).await.expect("connect test db");
@@ -47,13 +86,30 @@ async fn call(
     cookie: Option<&str>,
     body: Option<Value>,
 ) -> (StatusCode, Option<String>, Value) {
+    call_with(app, method, path, cookie, body, &[]).await
+}
+
+async fn call_with(
+    app: &Router,
+    method: &str,
+    path: &str,
+    cookie: Option<&str>,
+    body: Option<Value>,
+    headers: &[(&str, &str)],
+) -> (StatusCode, Option<String>, Value) {
     let mut req = Request::builder()
         .method(method)
         .uri(path)
         .header("x-forwarded-for", "10.0.0.1");
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
     if let Some(c) = cookie {
         req = req.header(header::COOKIE, c);
     }
+    let client = CLIENT.load(std::sync::atomic::Ordering::SeqCst);
+    let addr: std::net::SocketAddr = format!("192.0.2.{client}:1234").parse().expect("addr");
+    let req = req.extension(axum::extract::ConnectInfo(addr));
     let req = match body {
         Some(b) => req
             .header(header::CONTENT_TYPE, "application/json")
@@ -445,6 +501,30 @@ async fn api_keys() {
         "expired key"
     );
 
+    // Upstream: an expiry in the past is dropped on creation, a future one is kept.
+    let (_, _, past) = call(
+        &app,
+        "POST",
+        "/api/api-keys",
+        Some(&cookie),
+        Some(json!({"name": "past", "expires": "2001-01-01T00:00:00Z"})),
+    )
+    .await;
+    assert!(past["expires"].is_null(), "{past}");
+    assert_eq!(
+        ruptime_auth::verify_api_key(&state.db, past["key"].as_str().expect("key")).await,
+        Some(user_id)
+    );
+    let (_, _, future) = call(
+        &app,
+        "POST",
+        "/api/api-keys",
+        Some(&cookie),
+        Some(json!({"name": "future", "expires": "2999-01-01T00:00:00Z"})),
+    )
+    .await;
+    assert_eq!(future["expires"], "2999-01-01T00:00:00Z");
+
     let (s, _, _) = call(
         &app,
         "DELETE",
@@ -522,18 +602,290 @@ async fn settings_and_disable_auth() {
     let (s, _, me) = call(&app, "GET", "/api/auth/me", None, None).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(me["username"], "admin");
-    // Re-enabling needs no password (upstream).
+    let (_, c, _) = call(
+        &app,
+        "POST",
+        "/api/auth/login",
+        None,
+        Some(json!({"username": "admin", "password": "password123"})),
+    )
+    .await;
+    let other = cookie_pair(&c.expect("cookie"));
+    // Re-enabling needs no password (upstream) and logs out every other session (GHSA-23q2-5gf8-gjpp).
     let (s, _, _) = call(
         &app,
         "PUT",
         "/api/settings",
-        None,
+        Some(&cookie),
         Some(json!({"settings": {"disableAuth": false}})),
     )
     .await;
     assert_eq!(s, StatusCode::NO_CONTENT);
     let (s, _, _) = call(&app, "GET", "/api/auth/me", None, None).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, _, _) = call(&app, "GET", "/api/auth/me", Some(&other), None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED, "other sessions revoked");
+    let (s, _, _) = call(&app, "GET", "/api/auth/me", Some(&cookie), None).await;
+    assert_eq!(s, StatusCode::OK, "the session that switched auth on stays");
+}
+
+#[tokio::test]
+async fn settings_allow_list_and_timezone() {
+    let _g = SERIAL.lock().await;
+    let (app, state) = app().await;
+    let cookie = setup_admin(&app).await;
+    for (k, v) in [
+        ("jwtSecret", json!("s3cret")),
+        ("webpushPrivateVapidKey", json!("priv")),
+        ("apiKeysEnabled", json!(true)),
+        ("initServerTimezone", json!(true)),
+    ] {
+        ruptime_state::set_setting(&state.db, k, &v)
+            .await
+            .expect("set");
+    }
+    let put = |settings: Value| {
+        let (app, cookie) = (app.clone(), cookie.clone());
+        async move {
+            call(
+                &app,
+                "PUT",
+                "/api/settings",
+                Some(&cookie),
+                Some(json!({"settings": settings})),
+            )
+            .await
+        }
+    };
+    let (s, _, _) = put(
+        json!({"jwtSecret": "overwritten", "apiKeysEnabled": false, "madeUp": 1,
+        "steamAPIKey": "k", "serverTimezone": "Europe/Berlin"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, _, st) = call(&app, "GET", "/api/settings", Some(&cookie), None).await;
+    for hidden in [
+        "jwtSecret",
+        "webpushPrivateVapidKey",
+        "apiKeysEnabled",
+        "initServerTimezone",
+        "madeUp",
+    ] {
+        assert!(st.get(hidden).is_none(), "{hidden} leaked: {st}");
+    }
+    assert_eq!(st["steamAPIKey"], "k");
+    assert_eq!(
+        st["serverTimezone"],
+        ruptime_engine::server_timezone(&state.db).await
+    );
+    let stored = |k: &'static str| {
+        let db = state.db.clone();
+        async move { ruptime_state::get_setting(&db, k).await.expect("get") }
+    };
+    assert_eq!(
+        stored("jwtSecret").await,
+        Some(json!("s3cret")),
+        "internal key not writable"
+    );
+    assert_eq!(stored("apiKeysEnabled").await, Some(json!(true)));
+    assert_eq!(stored("madeUp").await, None);
+    assert_eq!(stored("serverTimezone").await, Some(json!("Europe/Berlin")));
+
+    for bad in [json!("Mars/Base"), json!(5)] {
+        let (s, _, body) = put(json!({"serverTimezone": bad, "steamAPIKey": "changed"})).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"], "Invalid timezone");
+    }
+    assert_eq!(
+        stored("steamAPIKey").await,
+        Some(json!("k")),
+        "rejected PUT wrote nothing"
+    );
+}
+
+#[tokio::test]
+async fn setup_expires_after_the_window() {
+    let _g = SERIAL.lock().await;
+    let (app, _) = app().await;
+    let creds = json!({"username": "admin", "password": "password123"});
+    ruptime_auth::test_hooks::set_setup_window(std::time::Duration::from_millis(100));
+    // Setup was never offered yet: the clock has not started.
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    let (_, _, st) = call(&app, "GET", "/api/auth/status", None, None).await;
+    assert_eq!(st["setup_required"], true);
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    let (s, _, body) = call(&app, "POST", "/api/auth/setup", None, Some(creds.clone())).await;
+    let (_, _, st) = call(&app, "GET", "/api/auth/status", None, None).await;
+    ruptime_auth::test_hooks::set_setup_window(std::time::Duration::from_secs(600));
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert_eq!(
+        body["error"],
+        "Setup has expired. Please restart the server"
+    );
+    assert_eq!(
+        st["setup_required"], false,
+        "upstream needSetup is false once expired"
+    );
+    let (s, _, _) = call(&app, "POST", "/api/auth/setup", None, Some(creds)).await;
+    assert_eq!(
+        s,
+        StatusCode::OK,
+        "a fresh window (server restart) allows setup again"
+    );
+}
+
+#[tokio::test]
+async fn leaked_passwords_are_rejected() {
+    let _g = SERIAL.lock().await;
+    let (app, _) = app().await;
+    let (s, _, body) = call(
+        &app,
+        "POST",
+        "/api/auth/setup",
+        None,
+        Some(json!({"username": "admin", "password": LEAKED})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["error"],
+        "The password you entered has been compromised. Please choose a different password."
+    );
+    let cookie = setup_admin(&app).await;
+    let change = |new: &'static str| {
+        let (app, cookie) = (app.clone(), cookie.clone());
+        async move {
+            call(
+                &app,
+                "POST",
+                "/api/auth/password",
+                Some(&cookie),
+                Some(json!({"current_password": "password123", "new_password": new})),
+            )
+            .await
+            .0
+        }
+    };
+    assert_eq!(change(LEAKED).await, StatusCode::BAD_REQUEST);
+    // A lookup that fails never blocks.
+    ruptime_auth::test_hooks::set_leak_check_url(Some("http://127.0.0.1:9/range/".into()));
+    assert_eq!(change(LEAKED).await, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn cookie_is_secure_over_https() {
+    let _g = SERIAL.lock().await;
+    let (app, state) = app().await;
+    setup_admin(&app).await;
+    let secure = |headers: &'static [(&'static str, &'static str)]| {
+        let app = app.clone();
+        async move {
+            let creds = json!({"username": "admin", "password": "password123"});
+            let (s, c, _) =
+                call_with(&app, "POST", "/api/auth/login", None, Some(creds), headers).await;
+            assert_eq!(s, StatusCode::OK);
+            c.expect("cookie").contains("; Secure")
+        }
+    };
+    assert!(!secure(&[]).await);
+    assert!(secure(&[("origin", "https://ruptime.example")]).await);
+    assert!(
+        !secure(&[
+            ("origin", "http://ruptime.example"),
+            ("x-forwarded-proto", "https")
+        ])
+        .await
+    );
+    assert!(
+        !secure(&[("x-forwarded-proto", "https")]).await,
+        "client-controlled header without trustProxy"
+    );
+    ruptime_state::set_setting(&state.db, "trustProxy", &json!(true))
+        .await
+        .expect("set");
+    assert!(secure(&[("x-forwarded-proto", "https, http")]).await);
+    assert!(!secure(&[("x-forwarded-proto", "http")]).await);
+}
+
+#[tokio::test]
+async fn library_helpers_for_cli_and_metrics() {
+    let _g = SERIAL.lock().await;
+    let (app, state) = app().await;
+    let db = &state.db;
+    assert!(
+        ruptime_auth::reset_password(db, None, "newpassword1")
+            .await
+            .is_err(),
+        "no user yet"
+    );
+    let cookie = setup_admin(&app).await;
+
+    assert!(
+        ruptime_auth::verify_password(db, " admin ", "password123")
+            .await
+            .expect("verify")
+    );
+    assert!(
+        !ruptime_auth::verify_password(db, "admin", "wrong")
+            .await
+            .expect("verify")
+    );
+    assert!(
+        !ruptime_auth::verify_password(db, "nobody", "password123")
+            .await
+            .expect("verify")
+    );
+
+    assert!(
+        ruptime_auth::reset_password(db, Some("nobody"), "newpassword1")
+            .await
+            .is_err()
+    );
+    assert!(
+        ruptime_auth::reset_password(db, None, "short")
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        ruptime_auth::reset_password(db, None, "newpassword1")
+            .await
+            .expect("reset"),
+        "admin"
+    );
+    assert!(
+        ruptime_auth::verify_password(db, "admin", "newpassword1")
+            .await
+            .expect("verify")
+    );
+    let (s, _, _) = call(&app, "GET", "/api/auth/me", Some(&cookie), None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED, "reset revokes sessions");
+
+    sqlx::query("UPDATE users SET twofa_enabled = TRUE, twofa_secret = 'JBSWY3DPEHPK3PXP'")
+        .execute(db)
+        .await
+        .expect("2fa on");
+    assert_eq!(
+        ruptime_auth::remove_2fa(db, Some("admin"))
+            .await
+            .expect("remove"),
+        "admin"
+    );
+    let (on, secret): (bool, Option<String>) =
+        sqlx::query_as("SELECT twofa_enabled, twofa_secret FROM users")
+            .fetch_one(db)
+            .await
+            .expect("row");
+    assert_eq!((on, secret), (false, None));
+
+    // Without the env variables this is a no-op, and never adds a second user.
+    ruptime_auth::ensure_initial_admin(db)
+        .await
+        .expect("initial admin");
+    let users: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+        .fetch_one(db)
+        .await
+        .expect("count");
+    assert_eq!(users, 1);
 }
 
 /// Fires 25 bad logins at once; returns how many got 429.

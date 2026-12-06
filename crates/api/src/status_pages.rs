@@ -31,6 +31,10 @@ pub(crate) fn routes<A: Auth>() -> Router<AppState> {
         )
         .route("/api/incidents/{id}/resolve", post(resolve_h::<A>))
         .route("/api/incidents/{id}/unpin", post(unpin_h::<A>))
+        .route(
+            "/api/status-pages/{slug}/incidents/unpin",
+            post(unpin_all_h::<A>),
+        )
 }
 
 const NOT_FOUND: &str = "Status Page is not found";
@@ -53,7 +57,8 @@ pub(crate) fn check_slug(slug: &str) -> Result<()> {
 }
 
 const COLS: &str = "id, slug, title, description, icon, theme, published, show_tags, show_powered_by, \
-    show_certificate_expiry, footer_text, custom_css, google_analytics_id, auto_refresh_interval";
+    show_certificate_expiry, footer_text, custom_css, analytics_id, analytics_type, analytics_script_url, rss_title, \
+    show_only_last_heartbeat, auto_refresh_interval";
 
 fn from_row(r: &PgRow) -> sqlx::Result<StatusPage> {
     Ok(StatusPage {
@@ -70,7 +75,11 @@ fn from_row(r: &PgRow) -> sqlx::Result<StatusPage> {
         domain_names: vec![],
         footer_text: r.try_get("footer_text")?,
         custom_css: r.try_get("custom_css")?,
-        google_analytics_id: r.try_get("google_analytics_id")?,
+        analytics_id: r.try_get("analytics_id")?,
+        analytics_type: r.try_get("analytics_type")?,
+        analytics_script_url: r.try_get("analytics_script_url")?,
+        rss_title: r.try_get("rss_title")?,
+        show_only_last_heartbeat: r.try_get("show_only_last_heartbeat")?,
         auto_refresh_interval: r.try_get("auto_refresh_interval")?,
         groups: vec![],
     })
@@ -100,13 +109,15 @@ async fn load(conn: &mut PgConnection, row: &PgRow) -> Result<StatusPage> {
         .await?;
         let monitors = monitors
             .into_iter()
-            .map(|(monitor_id, name, send_url, url)| StatusPageMonitor {
-                monitor_id,
-                name,
-                send_url,
-                url,
-                ..Default::default()
-            })
+            .map(
+                |(monitor_id, name, send_url, custom_url)| StatusPageMonitor {
+                    monitor_id,
+                    name,
+                    send_url,
+                    custom_url,
+                    ..Default::default()
+                },
+            )
             .collect();
         sp.groups.push(StatusPageGroup {
             id,
@@ -195,14 +206,43 @@ fn check_icon(icon: &Option<String>) -> Result<()> {
     Ok(())
 }
 
+const ANALYTICS_TYPES: [&str; 5] = ["google", "umami", "plausible", "matomo", "rybbit"];
+
+/// Upstream saveStatusPage analytics checks; an empty type means none (NULL). The script URL ends up in a
+/// `<script src>`, so only http(s) is accepted.
+fn check_analytics(sp: &StatusPage) -> Result<Option<&str>> {
+    let kind = sp
+        .analytics_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    if kind.is_some_and(|t| !ANALYTICS_TYPES.contains(&t)) {
+        return Err(bad("Invalid analytics type"));
+    }
+    if let Some(url) = sp
+        .analytics_script_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+    {
+        let lower = url.to_ascii_lowercase();
+        if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+            return Err(bad("Invalid analytics script URL"));
+        }
+    }
+    Ok(kind)
+}
+
 /// Upstream saveStatusPage body: config, domains and groups for page `id`. Caller runs it in a transaction.
 pub(crate) async fn save_content(conn: &mut PgConnection, id: i64, sp: &StatusPage) -> Result<()> {
     check_slug(&sp.slug)?;
     check_icon(&sp.icon)?;
+    let analytics_type = check_analytics(sp)?;
     sqlx::query(
         "UPDATE status_pages SET slug=$1, title=$2, description=$3, icon=$4, theme=$5, published=$6, show_tags=$7, \
-         show_powered_by=$8, show_certificate_expiry=$9, footer_text=$10, custom_css=$11, google_analytics_id=$12, \
-         auto_refresh_interval=$13, modified_at=now() WHERE id=$14",
+         show_powered_by=$8, show_certificate_expiry=$9, footer_text=$10, custom_css=$11, analytics_id=$12, \
+         auto_refresh_interval=$13, analytics_type=$14, analytics_script_url=$15, rss_title=$16, \
+         show_only_last_heartbeat=$17, modified_at=now() WHERE id=$18",
     )
     .bind(sp.slug.trim())
     .bind(&sp.title)
@@ -215,8 +255,12 @@ pub(crate) async fn save_content(conn: &mut PgConnection, id: i64, sp: &StatusPa
     .bind(sp.show_certificate_expiry)
     .bind(&sp.footer_text)
     .bind(&sp.custom_css)
-    .bind(&sp.google_analytics_id)
+    .bind(&sp.analytics_id)
     .bind(sp.auto_refresh_interval)
+    .bind(analytics_type)
+    .bind(&sp.analytics_script_url)
+    .bind(&sp.rss_title)
+    .bind(sp.show_only_last_heartbeat)
     .bind(id)
     .execute(&mut *conn)
     .await?;
@@ -282,7 +326,7 @@ pub(crate) async fn save_content(conn: &mut PgConnection, id: i64, sp: &StatusPa
             .bind(m.monitor_id)
             .bind(j as i32 + 1)
             .bind(m.send_url)
-            .bind(&m.url)
+            .bind(&m.custom_url)
             .execute(&mut *conn)
             .await?;
         }
@@ -411,6 +455,28 @@ fn incident_from_row(r: &PgRow) -> sqlx::Result<Incident> {
     })
 }
 
+/// Incident write body: like `Incident`, but a missing `pin` means pinned (upstream postIncident).
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(crate) struct IncidentInput {
+    title: String,
+    content: String,
+    style: String,
+    pin: Option<bool>,
+}
+
+impl From<IncidentInput> for Incident {
+    fn from(i: IncidentInput) -> Self {
+        Incident {
+            title: i.title,
+            content: i.content,
+            style: i.style,
+            pin: i.pin.unwrap_or(true),
+            ..Default::default()
+        }
+    }
+}
+
 /// Upstream validateIncident; unknown styles fall back to "warning" as in editIncident.
 fn validate_incident(i: &mut Incident) -> Result<()> {
     if i.title.trim().is_empty() {
@@ -454,12 +520,13 @@ pub(crate) async fn create_incident(db: &PgPool, slug: &str, mut i: Incident) ->
     let page = slug_to_id(db, slug).await?;
     validate_incident(&mut i)?;
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO incidents (status_page_id, title, content, style, pin) VALUES ($1,$2,$3,$4,TRUE) RETURNING id",
+        "INSERT INTO incidents (status_page_id, title, content, style, pin) VALUES ($1,$2,$3,$4,$5) RETURNING id",
     )
     .bind(page)
     .bind(&i.title)
     .bind(&i.content)
     .bind(&i.style)
+    .bind(i.pin)
     .fetch_one(db)
     .await?;
     get_incident(db, id).await
@@ -500,18 +567,18 @@ async fn create_incident_h<A: Auth>(
     _: A,
     State(s): State<AppState>,
     Path(slug): Path<String>,
-    Body(i): Body<Incident>,
+    Body(i): Body<IncidentInput>,
 ) -> Result<Json<Incident>> {
-    Ok(Json(create_incident(&s.db, &slug, i).await?))
+    Ok(Json(create_incident(&s.db, &slug, i.into()).await?))
 }
 
 async fn update_incident_h<A: Auth>(
     _: A,
     State(s): State<AppState>,
     Path(id): Path<i64>,
-    Body(i): Body<Incident>,
+    Body(i): Body<IncidentInput>,
 ) -> Result<Json<Incident>> {
-    Ok(Json(update_incident(&s.db, id, i).await?))
+    Ok(Json(update_incident(&s.db, id, i.into()).await?))
 }
 
 async fn delete_incident_h<A: Auth>(
@@ -536,4 +603,18 @@ async fn unpin_h<A: Auth>(
     Path(id): Path<i64>,
 ) -> Result<StatusCode> {
     exec_incident(&s.db, "UPDATE incidents SET pin = FALSE WHERE id = $1", id).await
+}
+
+/// Upstream unpinIncident: unpins every pinned incident of the page.
+async fn unpin_all_h<A: Auth>(
+    _: A,
+    State(s): State<AppState>,
+    Path(slug): Path<String>,
+) -> Result<StatusCode> {
+    let page = slug_to_id(&s.db, &slug).await?;
+    sqlx::query("UPDATE incidents SET pin = FALSE WHERE status_page_id = $1 AND pin")
+        .bind(page)
+        .execute(&s.db)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }

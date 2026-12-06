@@ -1,6 +1,7 @@
 //! Authentication, sessions, 2FA, API keys and settings. OWNER: auth agent.
 use std::net::SocketAddr;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use argon2::Argon2;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
@@ -23,16 +24,48 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
 mod api_keys;
+mod leak_check;
 mod rate_limit;
 mod settings;
 
 pub use api_keys::verify_api_key;
+
+/// Switches for integration tests (the leak-check mock and the setup window). Not part of the API.
+#[doc(hidden)]
+pub mod test_hooks {
+    /// `None` restores the real Have I Been Pwned range URL.
+    pub fn set_leak_check_url(url: Option<String>) {
+        crate::leak_check::set_base(url);
+    }
+    /// Sets the setup window and forgets when setup was first offered.
+    pub fn set_setup_window(window: std::time::Duration) {
+        if let Ok(mut s) = crate::SETUP.lock() {
+            *s = (window, None);
+        }
+    }
+}
 
 const COOKIE: &str = "ruptime_session";
 // better-auth defaults (upstream sets no session options): 7 days, or 1 day + browser-session cookie without remember-me.
 const REMEMBER_SECS: i64 = 7 * 24 * 3600;
 const SESSION_SECS: i64 = 24 * 3600;
 const TOTP_ISSUER: &str = "ruptime";
+const SETUP_EXPIRED: &str = "Setup has expired. Please restart the server";
+
+/// (window, first time `/api/auth/status` offered setup). Upstream better-auth-router.ts: setup closes
+/// 10 minutes after it was first offered, until the server restarts.
+static SETUP: Mutex<(Duration, Option<Instant>)> = Mutex::new((Duration::from_secs(600), None));
+
+/// `offer` starts the clock on first use. True once the window has passed.
+fn setup_expired(offer: bool) -> bool {
+    let Ok(mut s) = SETUP.lock() else {
+        return true;
+    };
+    if offer && s.1.is_none() {
+        s.1 = Some(Instant::now());
+    }
+    s.1.is_some_and(|t| t.elapsed() >= s.0)
+}
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -207,6 +240,116 @@ pub(crate) async fn check_password(db: &PgPool, user_id: i64, password: &str) ->
     }
 }
 
+/// Username + password check against the active user (for /metrics basic auth). Unknown users burn the
+/// same argon2 time. Rate limiting is the caller's job.
+pub async fn verify_password(db: &PgPool, username: &str, password: &str) -> anyhow::Result<bool> {
+    let hash = sqlx::query_scalar::<_, String>(
+        "SELECT password_hash FROM users WHERE TRIM(username) = $1 AND active ORDER BY id LIMIT 1",
+    )
+    .bind(username.trim())
+    .fetch_optional(db)
+    .await?;
+    Ok(verify_secret(password.to_string(), hash).await)
+}
+
+/// The named user, or the first one (upstream extra/reset-password.js picks the first user).
+async fn cli_user(db: &PgPool, username: Option<&str>) -> anyhow::Result<(i64, String)> {
+    let row = match username {
+        Some(u) => {
+            sqlx::query_as::<_, (i64, String)>(
+                "SELECT id, username FROM users WHERE TRIM(username) = $1 ORDER BY id LIMIT 1",
+            )
+            .bind(u.trim())
+            .fetch_optional(db)
+            .await?
+        }
+        None => {
+            sqlx::query_as("SELECT id, username FROM users ORDER BY id LIMIT 1")
+                .fetch_optional(db)
+                .await?
+        }
+    };
+    row.ok_or_else(|| match username {
+        Some(u) => anyhow::anyhow!("User {u:?} not found."),
+        None => anyhow::anyhow!("No user found, have you installed ruptime?"),
+    })
+}
+
+/// CLI `reset-password`: sets the password and revokes every session of the user. Returns the username.
+pub async fn reset_password(
+    db: &PgPool,
+    username: Option<&str>,
+    new_password: &str,
+) -> anyhow::Result<String> {
+    let (id, name) = cli_user(db, username).await?;
+    validate_password(new_password).map_err(|e| anyhow::anyhow!(e.1))?;
+    let hash = hash_secret(new_password.to_string())
+        .await
+        .map_err(|e| anyhow::anyhow!(e.1))?;
+    let mut tx = db.begin().await?;
+    sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2")
+        .bind(hash)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM sessions WHERE user_id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(name)
+}
+
+/// CLI `remove-2fa` (upstream extra/remove-2fa.js). Returns the username.
+pub async fn remove_2fa(db: &PgPool, username: Option<&str>) -> anyhow::Result<String> {
+    let (id, name) = cli_user(db, username).await?;
+    sqlx::query("UPDATE users SET twofa_enabled = FALSE, twofa_secret = NULL, twofa_last_token = NULL WHERE id = $1")
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(name)
+}
+
+/// Creates the admin from env `RUPTIME_INITIAL_ADMIN_USERNAME` / `RUPTIME_INITIAL_ADMIN_PASSWORD` when no
+/// user exists yet. Does nothing when either variable is missing.
+pub async fn ensure_initial_admin(db: &PgPool) -> anyhow::Result<()> {
+    let var = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+    let (Some(username), Some(password)) = (
+        var("RUPTIME_INITIAL_ADMIN_USERNAME"),
+        var("RUPTIME_INITIAL_ADMIN_PASSWORD"),
+    ) else {
+        return Ok(());
+    };
+    create_initial_admin(db, username.trim(), &password).await
+}
+
+async fn create_initial_admin(db: &PgPool, username: &str, password: &str) -> anyhow::Result<()> {
+    validate_password(password).map_err(|e| anyhow::anyhow!("initial admin: {}", e.1))?;
+    let hash = hash_secret(password.to_string())
+        .await
+        .map_err(|e| anyhow::anyhow!(e.1))?;
+    // The WHERE clause keeps this a no-op once any user exists.
+    let n = sqlx::query(
+        "INSERT INTO users (username, password_hash) SELECT $1, $2 WHERE NOT EXISTS (SELECT 1 FROM users)",
+    )
+    .bind(username)
+    .bind(hash)
+    .execute(db)
+    .await?
+    .rows_affected();
+    if n == 1 {
+        tracing::info!("created initial admin user {username:?}");
+    }
+    Ok(())
+}
+
+async fn reject_leaked(state: &AppState, password: &str) -> Result<()> {
+    if leak_check::is_leaked(&state.http, password).await {
+        return Err(err(StatusCode::BAD_REQUEST, leak_check::MESSAGE));
+    }
+    Ok(())
+}
+
 /// better-auth emailAndPassword defaults: 8..=128 characters.
 fn validate_password(p: &str) -> Result<()> {
     match p.chars().count() {
@@ -265,12 +408,27 @@ async fn load_me(db: &PgPool, id: i64) -> Result<Me> {
     })
 }
 
-fn cookie_header(state: &AppState, value: &str, max_age: Option<i64>) -> Result<HeaderValue> {
+/// Upstream util.ts shouldSecureCookies: forced by config, an https Origin/Referer, or the proxy's
+/// X-Forwarded-Proto (only when `trustProxy` is on — otherwise the client controls that header).
+async fn secure_request(state: &AppState, headers: &HeaderMap) -> Result<bool> {
+    if state.config.cookie_secure {
+        return Ok(true);
+    }
+    let get = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    if let Some(origin) = get("origin").or_else(|| get("referer")) {
+        return Ok(origin.starts_with("https://"));
+    }
+    Ok(get("x-forwarded-proto")
+        .is_some_and(|p| p.split(',').next().map(str::trim) == Some("https"))
+        && settings::trust_proxy(&state.db).await?)
+}
+
+fn cookie_header(secure: bool, value: &str, max_age: Option<i64>) -> Result<HeaderValue> {
     let mut c = format!("{COOKIE}={value}; HttpOnly; SameSite=Lax; Path=/");
     if let Some(s) = max_age {
         c.push_str(&format!("; Max-Age={s}"));
     }
-    if state.config.cookie_secure {
+    if secure {
         c.push_str("; Secure");
     }
     HeaderValue::from_str(&c).map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "invalid cookie"))
@@ -307,7 +465,11 @@ async fn create_session(
     .bind(ip)
     .execute(&state.db)
     .await?;
-    cookie_header(state, &token, remember.then_some(secs))
+    cookie_header(
+        secure_request(state, headers).await?,
+        &token,
+        remember.then_some(secs),
+    )
 }
 
 // ---------- TOTP ----------
@@ -369,7 +531,8 @@ async fn status(
         }
     };
     Ok(Json(AuthStatus {
-        setup_required: users == 0,
+        // Upstream needSetup: false once the window has passed.
+        setup_required: users == 0 && !setup_expired(true),
         logged_in: me.is_some(),
         me,
     }))
@@ -385,7 +548,12 @@ async fn setup(
     if username.is_empty() || username.chars().count() > 255 {
         return Err(err(StatusCode::BAD_REQUEST, "Invalid username"));
     }
+    if setup_expired(false) {
+        tracing::error!("{SETUP_EXPIRED}");
+        return Err(err(StatusCode::FORBIDDEN, SETUP_EXPIRED));
+    }
     validate_password(&req.password)?;
+    reject_leaked(&state, &req.password).await?;
     let hash = hash_secret(req.password).await?;
 
     let mut tx = state.db.begin().await?;
@@ -496,7 +664,7 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<Res
             .execute(&state.db)
             .await?;
     }
-    let cookie = cookie_header(&state, "", Some(0))?;
+    let cookie = cookie_header(secure_request(&state, &headers).await?, "", Some(0))?;
     Ok((StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response())
 }
 
@@ -521,6 +689,7 @@ async fn change_password(
 ) -> Result<StatusCode> {
     check_password(&state.db, user.id, &req.current_password).await?;
     validate_password(&req.new_password)?;
+    reject_leaked(&state, &req.new_password).await?;
     let hash = hash_secret(req.new_password).await?;
     sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2")
         .bind(hash)
@@ -636,4 +805,38 @@ async fn twofa_verify(
         None => false,
     };
     Ok(Json(json!({ "valid": valid })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Runs in the unit-test binary, which cargo runs before the integration tests (same database).
+    #[tokio::test]
+    async fn initial_admin_is_created_only_when_no_user_exists() {
+        let url = std::env::var("AUTH_TEST_DATABASE_URL")
+            .unwrap_or_else(|_| "postgres://postgres:ruptime@localhost:55432/agent_auth".into());
+        let db = ruptime_state::connect(&url).await.expect("connect test db");
+        sqlx::query("TRUNCATE users CASCADE")
+            .execute(&db)
+            .await
+            .expect("truncate");
+        assert!(create_initial_admin(&db, "root", "short").await.is_err());
+        create_initial_admin(&db, "root", "password123")
+            .await
+            .expect("create");
+        create_initial_admin(&db, "second", "password123")
+            .await
+            .expect("no-op");
+        let names: Vec<String> = sqlx::query_scalar("SELECT username FROM users")
+            .fetch_all(&db)
+            .await
+            .expect("users");
+        assert_eq!(names, ["root"]);
+        assert!(
+            verify_password(&db, "root", "password123")
+                .await
+                .expect("verify")
+        );
+    }
 }

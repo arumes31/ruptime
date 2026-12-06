@@ -1,9 +1,9 @@
-//! Per-IP login rate limiter: token bucket, 20 tokens per minute (upstream server/rate-limiter.js loginRateLimiter).
+//! Per-IP login rate limiter: token bucket, 10 tokens per minute (upstream better-auth.ts rateLimit: 10 requests / 60 s).
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-const TOKENS: f64 = 20.0;
+const TOKENS: f64 = 10.0;
 const INTERVAL: Duration = Duration::from_secs(60);
 const MAX_KEYS: usize = 10_000;
 
@@ -42,18 +42,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn twenty_per_minute_then_refills() {
+    fn ten_per_minute_then_refills() {
         let mut map = HashMap::new();
         let t0 = Instant::now();
-        for _ in 0..20 {
+        for _ in 0..10 {
             assert!(take(&mut map, "a", t0));
         }
         assert!(!take(&mut map, "a", t0));
         assert!(take(&mut map, "b", t0), "buckets are per key");
         assert!(
-            take(&mut map, "a", t0 + Duration::from_secs(3)),
-            "one token back after 3s"
+            take(&mut map, "a", t0 + Duration::from_secs(6)),
+            "one token back after 6s"
         );
-        assert!(!take(&mut map, "a", t0 + Duration::from_secs(3)));
+        assert!(!take(&mut map, "a", t0 + Duration::from_secs(6)));
     }
 }

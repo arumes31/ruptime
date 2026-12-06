@@ -77,7 +77,8 @@ pub(crate) async fn create(
     .bind(user.id)
     .bind(name)
     .bind(hash)
-    .bind(req.expires)
+    // Upstream: an expiry in the past is dropped (the key never expires).
+    .bind(req.expires.filter(|e| *e > Utc::now()))
     .fetch_one(&state.db)
     .await?;
     // Upstream turns on API key auth once a key exists.

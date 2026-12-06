@@ -37,7 +37,7 @@ const STRATEGIES: [&str; 6] = [
 ];
 
 const COLS: &str = "id, title, description, strategy, active, start_date, end_date, start_time, end_time, weekdays, \
-    days_of_month, interval_day, cron, duration, timezone";
+    days_of_month, interval_day, cron, duration, timezone, created_at";
 
 fn from_row(r: &PgRow) -> sqlx::Result<Maintenance> {
     Ok(Maintenance {
@@ -59,10 +59,17 @@ fn from_row(r: &PgRow) -> sqlx::Result<Maintenance> {
         status: String::new(),
         monitor_ids: vec![],
         status_page_ids: vec![],
+        created_at: r.try_get("created_at")?,
+        ..Default::default()
     })
 }
 
-async fn load(conn: &mut PgConnection, id: Option<i64>) -> Result<Vec<Maintenance>> {
+/// `server_tz` comes from `ruptime_engine::server_timezone` (needs the pool, not this connection).
+async fn load(
+    conn: &mut PgConnection,
+    id: Option<i64>,
+    server_tz: &str,
+) -> Result<Vec<Maintenance>> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLS} FROM maintenance WHERE $1::bigint IS NULL OR id = $1 ORDER BY id"
     )))
@@ -99,17 +106,18 @@ async fn load(conn: &mut PgConnection, id: Option<i64>) -> Result<Vec<Maintenanc
     for m in &mut list {
         m.monitor_ids = monitors.remove(&m.id).unwrap_or_default();
         m.status_page_ids = pages.remove(&m.id).unwrap_or_default();
-        m.status = ruptime_engine::maintenance::status(m, now);
+        ruptime_engine::maintenance::describe(m, now, server_tz);
     }
     Ok(list)
 }
 
-pub(crate) async fn list(conn: &mut PgConnection) -> Result<Vec<Maintenance>> {
-    load(conn, None).await
+pub(crate) async fn list(conn: &mut PgConnection, server_tz: &str) -> Result<Vec<Maintenance>> {
+    load(conn, None, server_tz).await
 }
 
 pub(crate) async fn get_one(db: &PgPool, id: i64) -> Result<Maintenance> {
-    load(&mut *db.acquire().await?, Some(id))
+    let tz = ruptime_engine::server_timezone(db).await;
+    load(&mut *db.acquire().await?, Some(id), &tz)
         .await?
         .pop()
         .ok_or_else(|| not_found("Maintenance not found"))
@@ -267,7 +275,8 @@ async fn set_active(s: &AppState, id: i64, active: bool) -> Result<StatusCode> {
 }
 
 async fn list_h<A: Auth>(_: A, State(s): State<AppState>) -> Result<Json<Vec<Maintenance>>> {
-    Ok(Json(list(&mut *s.db.acquire().await?).await?))
+    let tz = ruptime_engine::server_timezone(&s.db).await;
+    Ok(Json(list(&mut *s.db.acquire().await?, &tz).await?))
 }
 
 async fn get_h<A: Auth>(
