@@ -2129,6 +2129,101 @@ async fn public_api_and_mcp_with_api_key() {
     .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
 
+    // MCP 2026-07-28 (stateless, per-request _meta + mirrored headers) on the same endpoint.
+    let modern = |method: &'static str, name: Option<&'static str>, body: Value| {
+        let mut h = vec![
+            auth[0],
+            ("mcp-protocol-version", "2026-07-28"),
+            ("mcp-method", method),
+        ];
+        if let Some(n) = name {
+            h.push(("mcp-name", n));
+        }
+        async move {
+            let (st, _, b) = call_with(app, "POST", "/mcp", &h, Some(body)).await;
+            (st, json_of(&b))
+        }
+    };
+    let meta = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}});
+    let (st, r) = modern(
+        "server/discover",
+        None,
+        json!({"jsonrpc": "2.0", "id": 10, "method": "server/discover", "params": {"_meta": meta}}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    assert_eq!(r["result"]["resultType"], "complete");
+    assert_eq!(r["result"]["supportedVersions"], json!(["2026-07-28"]));
+    assert!(r["result"]["capabilities"]["tools"].is_object());
+    assert_eq!(
+        r["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        "ruptime"
+    );
+    assert!(r["result"]["ttlMs"].is_u64() && r["result"]["cacheScope"] == "private");
+    let (_, r) = modern(
+        "tools/list",
+        None,
+        json!({"jsonrpc": "2.0", "id": 11, "method": "tools/list", "params": {"_meta": meta}}),
+    )
+    .await;
+    assert_eq!(r["result"]["tools"].as_array().map(Vec::len), Some(2));
+    assert_eq!(r["result"]["resultType"], "complete");
+    // Mcp-Name may be base64-encoded ("get_info").
+    let (st, r) = modern("tools/call", Some("=?base64?Z2V0X2luZm8=?="), json!({"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "get_info", "arguments": {}, "_meta": meta}})).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    assert_eq!(r["result"]["resultType"], "complete");
+    assert!(
+        json_of(
+            r["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .as_bytes()
+        )["info"]
+            .is_object()
+    );
+    let (st, r) = modern("tools/call", Some("get_monitors"), json!({"jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {"name": "get_info", "_meta": meta}})).await;
+    assert_eq!(
+        (st, r["error"]["code"].clone()),
+        (StatusCode::BAD_REQUEST, json!(-32020))
+    );
+    let (st, r) = modern(
+        "tools/list",
+        None,
+        json!({"jsonrpc": "2.0", "id": 14, "method": "tools/list", "params": {}}),
+    )
+    .await;
+    assert_eq!(
+        (st, r["error"]["code"].clone()),
+        (StatusCode::BAD_REQUEST, json!(-32020)),
+        "header without _meta"
+    );
+    let (st, r) = modern("tools/list", None, json!({"jsonrpc": "2.0", "id": 15, "method": "tools/list", "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2025-11-25"}}})).await;
+    assert_eq!(
+        (st, r["error"]["code"].clone()),
+        (StatusCode::BAD_REQUEST, json!(-32020)),
+        "header/_meta mismatch"
+    );
+    let wrong = [
+        auth[0],
+        ("mcp-protocol-version", "2099-01-01"),
+        ("mcp-method", "tools/list"),
+    ];
+    let (st, _, b) = call_with(app, "POST", "/mcp", &wrong, Some(json!({"jsonrpc": "2.0", "id": 16, "method": "tools/list", "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2099-01-01"}}}))).await;
+    let r = json_of(&b);
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(r["error"]["code"], -32022);
+    assert_eq!(r["error"]["data"]["requested"], "2099-01-01");
+    let (st, r) = modern(
+        "initialize",
+        None,
+        json!({"jsonrpc": "2.0", "id": 17, "method": "initialize", "params": {"_meta": meta}}),
+    )
+    .await;
+    assert_eq!(
+        (st, r["error"]["code"].clone()),
+        (StatusCode::NOT_FOUND, json!(-32601))
+    );
+
     // The global API bucket (60/min) runs dry; rejected requests count too.
     let mut limited = false;
     for _ in 0..80 {
