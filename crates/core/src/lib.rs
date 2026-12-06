@@ -80,6 +80,9 @@ pub struct Field {
     /// Show the field only while another field's value is one of `values` (the form still keeps its value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show_when: Option<FieldCond>,
+    /// Further conditions that must all hold as well (upstream forms with two-key `v-if`s).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub and_when: Vec<FieldCond>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -100,6 +103,7 @@ impl Field {
             help: None,
             placeholder: None,
             show_when: None,
+            and_when: Vec::new(),
         }
     }
     pub fn text(key: impl Into<String>, label: impl Into<String>) -> Self {
@@ -159,6 +163,14 @@ impl Field {
     }
     pub fn show_when(mut self, key: impl Into<String>, values: &[&str]) -> Self {
         self.show_when = Some(FieldCond {
+            key: key.into(),
+            values: values.iter().map(|v| (*v).to_string()).collect(),
+        });
+        self
+    }
+    /// An extra condition on another key; the field shows only when `show_when` and every `and_when` hold.
+    pub fn and_when(mut self, key: impl Into<String>, values: &[&str]) -> Self {
+        self.and_when.push(FieldCond {
             key: key.into(),
             values: values.iter().map(|v| (*v).to_string()).collect(),
         });

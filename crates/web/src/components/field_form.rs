@@ -42,12 +42,13 @@ fn default_one(f: &Field, map: &mut JsonMap) {
     }
 }
 
-/// Whether `f` is shown for the current values (`Field.show_when`).
+/// Whether `f` is shown for the current values (`Field.show_when` and every `Field.and_when`).
 pub fn visible(f: &Field, map: &JsonMap) -> bool {
-    f.show_when.as_ref().is_none_or(|c| {
+    let holds = |c: &ruptime_core::FieldCond| {
         let v = display(&FieldKind::Text, map.get(&c.key));
         c.values.contains(&v)
-    })
+    };
+    f.show_when.as_ref().is_none_or(holds) && f.and_when.iter().all(holds)
 }
 
 /// Check required fields that are shown. Returns the translated label of the first missing one.
@@ -355,5 +356,19 @@ mod tests {
         m.insert("authMethod".into(), Value::from("basic"));
         assert!(visible(&f, &m) && !visible(&none, &m));
         assert!(validate(std::slice::from_ref(&f), &m).is_err());
+    }
+
+    #[test]
+    fn and_when_needs_every_condition() {
+        let f = Field::text("body", "Body")
+            .show_when("method", &["POST", "PUT"])
+            .and_when("custom", &["true"]);
+        let mut m = JsonMap::new();
+        m.insert("method".into(), Value::from("POST"));
+        assert!(!visible(&f, &m));
+        m.insert("custom".into(), Value::Bool(true));
+        assert!(visible(&f, &m));
+        m.insert("method".into(), Value::from("GET"));
+        assert!(!visible(&f, &m));
     }
 }
