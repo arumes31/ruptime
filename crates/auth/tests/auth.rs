@@ -961,3 +961,70 @@ async fn login_rate_limit_not_bypassed_by_xff() {
             >= 1
     );
 }
+
+#[tokio::test]
+async fn double_check_password_uses_the_session_user() {
+    let _g = SERIAL.lock().await;
+    let (app, state) = app().await;
+    let cookie = setup_admin(&app).await;
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(header::COOKIE, cookie.parse().expect("cookie header"));
+    assert!(ruptime_auth::has_session_cookie(&headers));
+    let check = |pw: &'static str| ruptime_auth::double_check_password(&state.db, &headers, pw);
+    assert_eq!(check("password123").await.expect("db"), Ok(()));
+    assert_eq!(
+        check("wrong-password").await.expect("db"),
+        Err("Incorrect current password".into())
+    );
+    let none = axum::http::HeaderMap::new();
+    assert!(!ruptime_auth::has_session_cookie(&none));
+    assert!(
+        ruptime_auth::double_check_password(&state.db, &none, "password123")
+            .await
+            .expect("db")
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn imported_upstream_hashes_log_in_and_are_upgraded() {
+    let _g = SERIAL.lock().await;
+    let (app, state) = app().await;
+    setup_admin(&app).await;
+    // bcrypt from upstream server/password-hash.js, better-auth scrypt `salt:key`; both for "password123".
+    let hashes = [
+        "$2a$10$iPAbh/2dySwygBqNXCXNDOW0g6zPTnqC8Mr6wWvE2NiEWERnIMyIS",
+        "0123456789abcdef0123456789abcdef:e8b256b6f9f4b1641136a66d4a26ba41a47b6c8c9bad6aa4145559ffda45ece1f0f16dec8482a3e5545feada0ba62f2b05eeb943b750c9396874e1762c78d27d",
+    ];
+    for (i, hash) in hashes.iter().enumerate() {
+        let name = format!("imported{i}");
+        sqlx::query("INSERT INTO users (username, password_hash) VALUES ($1, $2)")
+            .bind(&name)
+            .bind(hash)
+            .execute(&state.db)
+            .await
+            .expect("insert");
+        let login = |pw: &'static str| {
+            call(
+                &app,
+                "POST",
+                "/api/auth/login",
+                None,
+                Some(json!({"username": name.clone(), "password": pw})),
+            )
+        };
+        let (s, _, _) = login("wrong-password").await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        let (s, _, body) = login("password123").await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let stored: String =
+            sqlx::query_scalar("SELECT password_hash FROM users WHERE username = $1")
+                .bind(&name)
+                .fetch_one(&state.db)
+                .await
+                .expect("hash");
+        assert!(stored.starts_with("$argon2"), "{stored}");
+        let (s, _, _) = login("password123").await;
+        assert_eq!(s, StatusCode::OK, "argon2 hash works afterwards");
+    }
+}

@@ -19,10 +19,12 @@ Usage:
   ruptime                                              start the server
   ruptime reset-password [--username U] --new-password P
   ruptime remove-2fa [--username U]
+  ruptime import-upstream <path-to-kuma.db | mysql://user:pass@host/db>
   ruptime --help | --version
 
 Environment: DATABASE_URL (required), RUPTIME_HOST / HOST, RUPTIME_PORT / PORT, RUPTIME_SSL_KEY and
-RUPTIME_SSL_CERT (PEM files, switch to HTTPS), RUPTIME_DISABLE_FRAME_SAMEORIGIN=1. A .env file in the
+RUPTIME_SSL_CERT (PEM files, switch to HTTPS), RUPTIME_DISABLE_FRAME_SAMEORIGIN=1,
+RUPTIME_CLOUDFLARED_TOKEN / UPTIME_KUMA_CLOUDFLARED_TOKEN (start a Cloudflare tunnel). A .env file in the
 working directory is loaded; variables already set win.";
 
 enum Cmd {
@@ -36,12 +38,27 @@ enum Cmd {
     Remove2fa {
         username: Option<String>,
     },
+    ImportUpstream {
+        source: String,
+    },
 }
 
 fn parse_args(args: &[String]) -> anyhow::Result<Cmd> {
     let Some((first, rest)) = args.split_first() else {
         return Ok(Cmd::Serve);
     };
+    if first == "import-upstream" {
+        return match rest {
+            [source] if !source.starts_with("--") => Ok(Cmd::ImportUpstream {
+                source: source.clone(),
+            }),
+            _ => anyhow::bail!(
+                "import-upstream needs one source
+
+{USAGE}"
+            ),
+        };
+    }
     let mut username = None;
     let mut password = None;
     let mut it = rest.iter();
@@ -164,6 +181,11 @@ async fn run(cmd: Cmd) -> anyhow::Result<()> {
             println!("2FA removed for user {name:?}.");
             return Ok(());
         }
+        Cmd::ImportUpstream { source } => {
+            let report = ruptime_import::import_upstream(&db, &source).await?;
+            println!("{report}");
+            return Ok(());
+        }
         Cmd::Serve | Cmd::Help | Cmd::Version => {}
     }
     ruptime_auth::ensure_initial_admin(&db).await?;
@@ -194,6 +216,14 @@ async fn run(cmd: Cmd) -> anyhow::Result<()> {
         http,
     };
     tokio::spawn(ruptime_engine::run(state.clone(), engine_rx));
+    tokio::spawn(ruptime_auth::update_check::run(
+        state.db.clone(),
+        state.http.clone(),
+    ));
+    let cloudflared_token = ["RUPTIME_CLOUDFLARED_TOKEN", "UPTIME_KUMA_CLOUDFLARED_TOKEN"]
+        .iter()
+        .find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()));
+    let db = state.db.clone();
 
     let frame_sameorigin = std::env::var("RUPTIME_DISABLE_FRAME_SAMEORIGIN").as_deref() != Ok("1");
     let app = app(state, frame_sameorigin);
@@ -202,17 +232,7 @@ async fn run(cmd: Cmd) -> anyhow::Result<()> {
         .await?
         .next()
         .ok_or_else(|| anyhow::anyhow!("cannot resolve {}", config.host))?;
-    let handle = axum_server::Handle::new();
-    tokio::spawn({
-        let handle = handle.clone();
-        async move {
-            shutdown_signal().await;
-            tracing::info!("shutting down");
-            handle.graceful_shutdown(Some(Duration::from_secs(10)));
-        }
-    });
-    let service = app.into_make_service_with_connect_info::<SocketAddr>();
-    match (
+    let tls = match (
         std::env::var("RUPTIME_SSL_KEY")
             .ok()
             .filter(|v| !v.is_empty()),
@@ -221,14 +241,46 @@ async fn run(cmd: Cmd) -> anyhow::Result<()> {
             .filter(|v| !v.is_empty()),
     ) {
         (Some(key), Some(cert)) => {
-            let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key).await?;
+            Some(axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key).await?)
+        }
+        _ => None,
+    };
+    // Upstream starts the tunnel at the end of startup; a failure is logged, not fatal.
+    if let Err(e) = ruptime_api::cloudflared::autostart(&db, cloudflared_token).await {
+        tracing::error!("cloudflared autostart failed: {e:#}");
+    }
+    let handle = axum_server::Handle::new();
+    let served = serve(app, addr, tls, handle, shutdown_signal()).await;
+    ruptime_api::cloudflared::shutdown().await;
+    served
+}
+
+/// Serves until `shutdown` resolves, then drains connections for up to 10 s.
+async fn serve(
+    app: axum::Router,
+    addr: SocketAddr,
+    tls: Option<axum_server::tls_rustls::RustlsConfig>,
+    handle: axum_server::Handle<SocketAddr>,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> anyhow::Result<()> {
+    tokio::spawn({
+        let handle = handle.clone();
+        async move {
+            shutdown.await;
+            tracing::info!("shutting down");
+            handle.graceful_shutdown(Some(Duration::from_secs(10)));
+        }
+    });
+    let service = app.into_make_service_with_connect_info::<SocketAddr>();
+    match tls {
+        Some(tls) => {
             tracing::info!("listening on https://{addr}");
             axum_server::bind_rustls(addr, tls)
                 .handle(handle)
                 .serve(service)
                 .await?;
         }
-        _ => {
+        None => {
             tracing::info!("listening on http://{addr}");
             axum_server::bind(addr)
                 .handle(handle)
@@ -378,6 +430,51 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// HTTPS with a self-signed PEM pair, then the shutdown future ends `serve` gracefully.
+    #[tokio::test]
+    async fn https_and_graceful_shutdown() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let ck = rcgen::generate_simple_self_signed(vec!["localhost".into()]).expect("cert");
+        let dir = std::env::temp_dir().join(format!("ruptime-tls-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let (cert, key) = (dir.join("cert.pem"), dir.join("key.pem"));
+        std::fs::write(&cert, ck.cert.pem()).expect("cert file");
+        std::fs::write(&key, ck.signing_key.serialize_pem()).expect("key file");
+        let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(&cert, &key)
+            .await
+            .expect("tls config");
+        let handle = axum_server::Handle::new();
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(serve(
+            test_app(".", true),
+            "127.0.0.1:0".parse().expect("addr"),
+            Some(tls),
+            handle.clone(),
+            async {
+                let _ = stop_rx.await;
+            },
+        ));
+        let addr = handle.listening().await.expect("listening");
+        let client = reqwest::Client::builder()
+            .danger_accept_invalid_certs(true)
+            .build()
+            .expect("client");
+        let res = client
+            .get(format!("https://localhost:{}/api/nope", addr.port()))
+            .send()
+            .await
+            .expect("https request");
+        assert_eq!(res.status(), reqwest::StatusCode::NOT_FOUND);
+        assert_eq!(res.text().await.expect("body"), r#"{"error":"Not found"}"#);
+        stop_tx.send(()).expect("stop");
+        tokio::time::timeout(Duration::from_secs(15), server)
+            .await
+            .expect("server stopped in time")
+            .expect("join")
+            .expect("serve ok");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
     }
@@ -402,6 +499,12 @@ mod tests {
         ));
         assert!(parse_args(&args(&["remove-2fa", "--bogus"])).is_err());
         assert!(parse_args(&args(&["frobnicate"])).is_err());
+        assert!(matches!(
+            parse_args(&args(&["import-upstream", "kuma.db"])),
+            Ok(Cmd::ImportUpstream { source }) if source == "kuma.db"
+        ));
+        assert!(parse_args(&args(&["import-upstream"])).is_err());
+        assert!(parse_args(&args(&["import-upstream", "a", "b"])).is_err());
     }
 
     #[test]

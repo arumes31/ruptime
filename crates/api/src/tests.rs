@@ -1912,3 +1912,280 @@ fn websocket_origin_check() {
     assert!(!ok(&proxied, false));
     assert!(ok(&proxied, true));
 }
+
+async fn call_with(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: Option<Value>,
+) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json");
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let req = req
+        .body(Body::from(body.map(|b| b.to_string()).unwrap_or_default()))
+        .expect("request");
+    let res = app.clone().oneshot(req).await.expect("response");
+    let (parts, body) = res.into_parts();
+    let bytes = axum::body::to_bytes(body, usize::MAX).await.expect("body");
+    (parts.status, parts.headers, bytes.to_vec())
+}
+
+fn json_of(bytes: &[u8]) -> Value {
+    serde_json::from_slice(bytes).unwrap_or(Value::Null)
+}
+
+#[tokio::test]
+async fn public_api_and_mcp_with_api_key() {
+    let _g = LOCK.lock().await;
+    let ctx = setup().await;
+    let db = &ctx.state.db;
+    let app = &ctx.app;
+    let user: i64 = sqlx::query_scalar(
+        "INSERT INTO users (username, password_hash) VALUES ($1, 'x') RETURNING id",
+    )
+    .bind(unique("apiuser"))
+    .fetch_one(db)
+    .await
+    .expect("user");
+    let key = ruptime_auth::test_hooks::create_api_key(db, user)
+        .await
+        .expect("key");
+    let bearer = format!("Bearer {key}");
+    let auth = [("authorization", bearer.as_str())];
+
+    ruptime_state::set_setting(db, "apiEnabled", &json!(false))
+        .await
+        .expect("setting");
+    let (st, _, b) = call_with(app, "GET", "/api/info", &auth, None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(
+        json_of(&b),
+        json!({"ok": false, "msg": "The API is disabled"})
+    );
+
+    ruptime_state::set_setting(db, "apiEnabled", &json!(true))
+        .await
+        .expect("setting");
+    let (st, _, b) = call_with(app, "GET", "/api/info", &[], None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert_eq!(json_of(&b)["msg"], "Missing API key");
+    let (st, _, b) = call_with(
+        app,
+        "GET",
+        "/api/info",
+        &[("authorization", "Bearer uk999999_nope")],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert_eq!(json_of(&b)["msg"], "Invalid API key");
+    let (st, _, b) = call_with(app, "GET", "/api/info", &auth, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let info = json_of(&b);
+    assert_eq!(info["ok"], true);
+    assert_eq!(info["info"]["dbType"], "postgres");
+    assert_eq!(info["info"]["version"], env!("CARGO_PKG_VERSION"));
+    assert!(
+        info["info"]["serverTimezoneOffset"]
+            .as_str()
+            .is_some_and(|o| o.len() == 6)
+    );
+
+    let group = unique("grp");
+    let gid: i64 = sqlx::query_scalar(
+        "INSERT INTO monitors (name, type, active, weight) VALUES ($1, 'group', FALSE, 5) RETURNING id",
+    )
+    .bind(&group)
+    .fetch_one(db)
+    .await
+    .expect("group");
+    let cid: i64 = sqlx::query_scalar(
+        "INSERT INTO monitors (name, type, parent_id) VALUES ('child', 'http', $1) RETURNING id",
+    )
+    .bind(gid)
+    .fetch_one(db)
+    .await
+    .expect("child");
+    let (st, _, b) = call_with(app, "GET", "/api/monitors", &auth, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let list = json_of(&b);
+    assert_eq!(list["ok"], true);
+    let find = |id: i64| {
+        list["monitors"]
+            .as_array()
+            .and_then(|a| a.iter().find(|m| m["id"] == id).cloned())
+            .expect("monitor listed")
+    };
+    let child = find(cid);
+    assert_eq!(child["path"], json!([group.clone(), "child"]));
+    assert_eq!(child["pathName"], format!("{group} / child"));
+    assert_eq!(
+        child["active"], false,
+        "a paused parent makes the child inactive"
+    );
+    assert_eq!(child["parent"], gid);
+    assert_eq!(find(gid)["childrenIDs"], json!([cid]));
+    assert!(child.get("url").is_none(), "compact form only");
+    // Without an API key the dashboard payload (a plain array) is returned.
+    let (st, _, b) = call_with(app, "GET", "/api/monitors", &[], None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(json_of(&b).is_array());
+
+    let (st, _, b) = call_with(app, "GET", "/api/openapi.json", &auth, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let doc = json_of(&b);
+    assert_eq!(doc["openapi"], "3.1.0");
+    assert_eq!(
+        doc["paths"]["/api/monitors"]["get"]["operationId"],
+        "get_monitors"
+    );
+    let (st, h, b) = call_with(app, "GET", "/api/docs", &auth, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        h["content-type"]
+            .to_str()
+            .is_ok_and(|c| c.starts_with("text/html"))
+    );
+    let html = String::from_utf8(b).expect("utf8");
+    assert!(html.contains("\"get_info\"") && !html.contains("/*OPENAPI*/"));
+    assert!(
+        !html.contains("http://") && !html.contains("https://"),
+        "no external assets"
+    );
+
+    let mcp = |body: Value| async move {
+        let (st, h, b) = call_with(app, "POST", "/mcp", &auth, Some(body)).await;
+        (st, h, json_of(&b))
+    };
+    let (st, h, r) = mcp(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}})).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        h["content-type"]
+            .to_str()
+            .is_ok_and(|c| c.starts_with("application/json"))
+    );
+    assert_eq!(r["id"], 1);
+    assert_eq!(r["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(r["result"]["serverInfo"]["name"], "ruptime");
+    assert!(r["result"]["capabilities"]["tools"].is_object());
+    let (_, _, r) = mcp(json!({"jsonrpc": "2.0", "id": "a", "method": "initialize", "params": {"protocolVersion": "1999-01-01"}})).await;
+    assert_eq!(r["result"]["protocolVersion"], "2025-11-25");
+    let (st, _, r) = mcp(json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await;
+    assert_eq!((st, r), (StatusCode::ACCEPTED, Value::Null));
+    let (_, _, r) = mcp(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).await;
+    let names: Vec<&str> = r["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert_eq!(names, ["get_info", "get_monitors"]);
+    let (_, _, r) = mcp(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "get_monitors", "arguments": {}}})).await;
+    let text = r["result"]["content"][0]["text"].as_str().expect("text");
+    assert!(text.contains('\n'), "pretty JSON");
+    assert!(json_of(text.as_bytes())["monitors"].is_array());
+    let (_, _, r) =
+        mcp(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "nope"}}))
+            .await;
+    assert_eq!(r["error"]["code"], -32602);
+    let (_, _, r) = mcp(json!({"jsonrpc": "2.0", "id": 5, "method": "ping"})).await;
+    assert_eq!(r["result"], json!({}));
+    let (_, _, r) = mcp(json!({"jsonrpc": "2.0", "id": 6, "method": "server/discover"})).await;
+    assert_eq!(r["error"]["code"], -32601);
+    let (st, h, _) = call_with(app, "GET", "/mcp", &auth, None).await;
+    assert_eq!(st, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(h["allow"], "POST");
+    let (st, _, _) = call_with(app, "GET", "/mcp", &[], None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "auth comes first");
+    let bad_version = [auth[0], ("mcp-protocol-version", "1999-01-01")];
+    let (st, _, _) = call_with(
+        app,
+        "POST",
+        "/mcp",
+        &bad_version,
+        Some(json!({"jsonrpc": "2.0", "id": 7, "method": "ping"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let foreign = [
+        auth[0],
+        ("origin", "https://evil.example"),
+        ("host", "up.example"),
+    ];
+    let (st, _, _) = call_with(
+        app,
+        "POST",
+        "/mcp",
+        &foreign,
+        Some(json!({"jsonrpc": "2.0", "id": 8, "method": "ping"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // The global API bucket (60/min) runs dry; rejected requests count too.
+    let mut limited = false;
+    for _ in 0..80 {
+        let (st, _, b) = call_with(app, "GET", "/api/info", &[], None).await;
+        if st == StatusCode::TOO_MANY_REQUESTS {
+            assert_eq!(json_of(&b)["msg"], "Too frequently, try again later.");
+            limited = true;
+            break;
+        }
+    }
+    assert!(limited);
+    ruptime_state::set_setting(db, "apiEnabled", &json!(false))
+        .await
+        .expect("setting");
+}
+
+#[tokio::test]
+async fn cloudflared_routes() {
+    let _g = LOCK.lock().await;
+    let ctx = setup().await;
+    let db = &ctx.state.db;
+    ruptime_state::set_setting(db, "disableAuth", &json!(false))
+        .await
+        .expect("setting");
+    let (st, s) = ctx.call("GET", "/api/cloudflared", None).await;
+    assert_eq!(st, StatusCode::OK);
+    for k in ["installed", "running", "token", "message", "errorMessage"] {
+        assert!(s.get(k).is_some(), "{k}");
+    }
+    // cloudflared is not installed on the test machines: the start fails like upstream's.
+    let (st, s) = ctx
+        .call(
+            "POST",
+            "/api/cloudflared/start",
+            Some(json!({"token": "cloudflared service install abc"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(s["token"], "cloudflared service install abc");
+    if s["installed"] == false {
+        assert_eq!(
+            s["errorMessage"],
+            "Cloudflared error: cloudflared is not found"
+        );
+        assert_eq!(s["running"], false);
+    }
+    let (st, s) = ctx
+        .call(
+            "POST",
+            "/api/cloudflared/stop",
+            Some(json!({"currentPassword": "wrong"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(s["error"], "Incorrect current password");
+    let (st, _) = ctx.call("DELETE", "/api/cloudflared/token", None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (_, s) = ctx.call("GET", "/api/cloudflared", None).await;
+    assert_eq!(s["token"], Value::Null);
+}

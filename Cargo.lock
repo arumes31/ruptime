@@ -97,7 +97,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3019c0b8d883a8a17df3129e417ef463c087807d245e8881a31d583dee1c0519"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "serde",
@@ -618,6 +617,19 @@ name = "base64ct"
 version = "1.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
+
+[[package]]
+name = "bcrypt"
+version = "0.19.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0cd0bd35a28836d528d2b58ad499bc3c5641d59379421b1be9eeb0c2f2b912a"
+dependencies = [
+ "base64 0.23.1",
+ "blowfish",
+ "getrandom 0.4.3",
+ "subtle",
+ "zeroize",
+]
 
 [[package]]
 name = "bcrypt-pbkdf"
@@ -5527,6 +5539,7 @@ dependencies = [
  "axum",
  "axum-extra",
  "base64 0.23.1",
+ "bcrypt",
  "chrono",
  "chrono-tz",
  "rand 0.10.4",
@@ -5535,6 +5548,7 @@ dependencies = [
  "ruptime-engine",
  "ruptime-plugin",
  "ruptime-state",
+ "scrypt",
  "serde",
  "serde_json",
  "sha1 0.11.0",
@@ -5545,6 +5559,7 @@ dependencies = [
  "totp-rs",
  "tower",
  "tracing",
+ "unicode-normalization",
 ]
 
 [[package]]

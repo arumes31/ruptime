@@ -127,6 +127,9 @@ pub(crate) async fn put_settings(
             .await?;
     }
     tx.commit().await?;
+    if body.settings.contains_key("checkUpdate") {
+        crate::update_check::wake();
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

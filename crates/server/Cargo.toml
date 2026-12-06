@@ -16,6 +16,7 @@ ruptime-monitors-net = { workspace = true }
 ruptime-monitors-svc = { workspace = true }
 ruptime-notify-a = { workspace = true }
 ruptime-notify-b = { workspace = true }
+ruptime-import = { path = "../import" }
 anyhow = { workspace = true }
 axum = { workspace = true }
 tokio = { workspace = true }
@@ -33,3 +34,4 @@ path = "src/main.rs"
 
 [dev-dependencies]
 sqlx = { workspace = true }
+rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }

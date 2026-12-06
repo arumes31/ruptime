@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, HashMap};
 use crate::{Path, Query};
 use axum::extract::State;
 use axum::http::StatusCode;
+use axum::http::request::Parts;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
@@ -677,7 +679,18 @@ pub(crate) async fn uptime_all(db: &PgPool) -> Result<Vec<UptimeSummary>> {
 
 // ---------- handlers ----------
 
-async fn list_h<A: Auth>(_: A, State(s): State<AppState>) -> Result<Json<Vec<Monitor>>> {
+/// API-key requests get the public API payload (upstream openAPIRouter GET /api/monitors), sessions the full list.
+async fn list_h<A: Auth>(State(s): State<AppState>, mut parts: Parts) -> Response {
+    if crate::public_api::is_api_request(&parts.headers) {
+        return crate::public_api::monitors(&s, &parts.headers).await;
+    }
+    if let Err(r) = A::from_request_parts(&mut parts, &s).await {
+        return r.into_response();
+    }
+    full_list(&s).await.into_response()
+}
+
+async fn full_list(s: &AppState) -> Result<Json<Vec<Monitor>>> {
     Ok(Json(list(&mut *s.db.acquire().await?).await?))
 }
 

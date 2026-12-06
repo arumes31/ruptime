@@ -1,38 +1,51 @@
-//! Per-IP login rate limiter: token bucket, 10 tokens per minute (upstream better-auth.ts rateLimit: 10 requests / 60 s).
+//! Token-bucket rate limiters: per-IP login, 10 per minute (upstream better-auth.ts rateLimit: 10 requests / 60 s),
+//! and one global bucket for the public API, 60 per minute (upstream rate-limiter.js apiRateLimiter).
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 const TOKENS: f64 = 10.0;
+const API_TOKENS: f64 = 60.0;
 const INTERVAL: Duration = Duration::from_secs(60);
 const MAX_KEYS: usize = 10_000;
 
 pub const MESSAGE: &str = "Too frequently, try again later.";
 
-static LOGIN: LazyLock<Mutex<HashMap<String, (f64, Instant)>>> = LazyLock::new(Default::default);
+type Buckets = Mutex<HashMap<String, (f64, Instant)>>;
+
+static LOGIN: LazyLock<Buckets> = LazyLock::new(Default::default);
+static API: LazyLock<Buckets> = LazyLock::new(Default::default);
 
 /// Takes one token for `key`; false when the bucket is empty.
 pub fn login_pass(key: &str) -> bool {
     let Ok(mut map) = LOGIN.lock() else {
         return false;
     };
-    take(&mut map, key, Instant::now())
+    take(&mut map, key, Instant::now(), TOKENS)
 }
 
-fn take(map: &mut HashMap<String, (f64, Instant)>, key: &str, now: Instant) -> bool {
+/// Public API (`requireApiKey`): one shared bucket, every request takes a token, rejected ones too.
+pub fn api_pass() -> bool {
+    let Ok(mut map) = API.lock() else {
+        return false;
+    };
+    take(&mut map, "api", Instant::now(), API_TOKENS)
+}
+
+fn take(map: &mut HashMap<String, (f64, Instant)>, key: &str, now: Instant, capacity: f64) -> bool {
     if map.len() >= MAX_KEYS {
         // Buckets idle for a full interval are full again, so dropping them changes nothing.
         map.retain(|_, (_, last)| now.duration_since(*last) < INTERVAL);
     }
-    let (tokens, last) = map.entry(key.to_string()).or_insert((TOKENS, now));
-    let refill = now.duration_since(*last).as_secs_f64() / INTERVAL.as_secs_f64() * TOKENS;
-    *tokens = (*tokens + refill).min(TOKENS);
+    let (tokens, last) = map.entry(key.to_string()).or_insert((capacity, now));
+    let refill = now.duration_since(*last).as_secs_f64() / INTERVAL.as_secs_f64() * capacity;
+    *tokens = (*tokens + refill).min(capacity);
     *last = now;
     if *tokens >= 1.0 {
         *tokens -= 1.0;
         true
     } else {
-        tracing::warn!(target: "rate-limit", "login rate limit exceeded for {key}");
+        tracing::warn!(target: "rate-limit", "rate limit exceeded for {key}");
         false
     }
 }
@@ -46,14 +59,24 @@ mod tests {
         let mut map = HashMap::new();
         let t0 = Instant::now();
         for _ in 0..10 {
-            assert!(take(&mut map, "a", t0));
+            assert!(take(&mut map, "a", t0, TOKENS));
         }
-        assert!(!take(&mut map, "a", t0));
-        assert!(take(&mut map, "b", t0), "buckets are per key");
+        assert!(!take(&mut map, "a", t0, TOKENS));
+        assert!(take(&mut map, "b", t0, TOKENS), "buckets are per key");
         assert!(
-            take(&mut map, "a", t0 + Duration::from_secs(6)),
+            take(&mut map, "a", t0 + Duration::from_secs(6), TOKENS),
             "one token back after 6s"
         );
-        assert!(!take(&mut map, "a", t0 + Duration::from_secs(6)));
+        assert!(!take(&mut map, "a", t0 + Duration::from_secs(6), TOKENS));
+        for _ in 0..60 {
+            assert!(take(&mut map, "api", t0, API_TOKENS));
+        }
+        assert!(!take(&mut map, "api", t0, API_TOKENS));
+        assert!(take(
+            &mut map,
+            "api",
+            t0 + Duration::from_secs(1),
+            API_TOKENS
+        ));
     }
 }

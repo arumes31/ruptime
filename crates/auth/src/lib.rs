@@ -27,8 +27,10 @@ mod api_keys;
 mod leak_check;
 mod rate_limit;
 mod settings;
+pub mod update_check;
 
 pub use api_keys::verify_api_key;
+pub use rate_limit::{MESSAGE as RATE_LIMIT_MESSAGE, api_pass};
 
 /// Switches for integration tests (the leak-check mock and the setup window). Not part of the API.
 #[doc(hidden)]
@@ -36,6 +38,21 @@ pub mod test_hooks {
     /// `None` restores the real Have I Been Pwned range URL.
     pub fn set_leak_check_url(url: Option<String>) {
         crate::leak_check::set_base(url);
+    }
+    /// Creates an active API key for the user and returns its `uk<id>_<secret>` form.
+    pub async fn create_api_key(db: &sqlx::PgPool, user_id: i64) -> anyhow::Result<String> {
+        let secret = crate::random_token();
+        let hash = crate::hash_secret(secret.clone())
+            .await
+            .map_err(|e| anyhow::anyhow!(e.1))?;
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO api_keys (user_id, name, key_hash, active) VALUES ($1, 'test', $2, TRUE) RETURNING id",
+        )
+        .bind(user_id)
+        .bind(hash)
+        .fetch_one(db)
+        .await?;
+        Ok(format!("uk{id}_{secret}"))
     }
     /// Sets the setup window and forgets when setup was first offered.
     pub fn set_setup_window(window: std::time::Duration) {
@@ -175,6 +192,38 @@ fn sha256_hex(s: &str) -> String {
         .collect()
 }
 
+/// Whether the request carries a session cookie (valid or not).
+pub fn has_session_cookie(headers: &HeaderMap) -> bool {
+    CookieJar::from_headers(headers).get(COOKIE).is_some()
+}
+
+/// Upstream doubleCheckPassword: the password of the user owning the request's session.
+pub async fn double_check_password(
+    db: &PgPool,
+    headers: &HeaderMap,
+    password: &str,
+) -> anyhow::Result<std::result::Result<(), String>> {
+    let id = match session_hash(headers) {
+        Some(hash) => {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT user_id FROM sessions WHERE token_hash = $1 AND expires_at > now()",
+            )
+            .bind(hash)
+            .fetch_optional(db)
+            .await?
+        }
+        None => None,
+    };
+    let Some(id) = id else {
+        return Ok(Err("Incorrect current password".into()));
+    };
+    Ok(match check_password(db, id, password).await {
+        Ok(()) => Ok(()),
+        Err(e) if e.0 == StatusCode::BAD_REQUEST => Err(e.1),
+        Err(e) => anyhow::bail!(e.1),
+    })
+}
+
 fn session_hash(headers: &HeaderMap) -> Option<String> {
     CookieJar::from_headers(headers)
         .get(COOKIE)
@@ -214,18 +263,68 @@ static DUMMY_HASH: LazyLock<String> = LazyLock::new(|| {
         .unwrap_or_default()
 });
 
-/// Argon2 verify (constant-time compare inside). `hash = None` burns the same time and returns false.
+/// Password/secret verify (constant-time compares inside). Argon2, plus the formats an imported upstream
+/// database holds: bcrypt (server/password-hash.js) and better-auth's scrypt `salt:key`.
+/// `hash = None` burns the same time as argon2 and returns false.
 pub(crate) async fn verify_secret(secret: String, hash: Option<String>) -> bool {
     tokio::task::spawn_blocking(move || {
         let ok_hash = hash.is_some();
         let hash = hash.unwrap_or_else(|| DUMMY_HASH.clone());
-        Argon2::default()
-            .verify_password(secret.as_bytes(), hash.as_str())
-            .is_ok()
-            && ok_hash
+        verify_hash(&secret, &hash) && ok_hash
     })
     .await
     .unwrap_or(false)
+}
+
+fn verify_hash(secret: &str, hash: &str) -> bool {
+    if ["$2a$", "$2b$", "$2y$"].iter().any(|p| hash.starts_with(p)) {
+        return bcrypt::verify(secret, hash).unwrap_or(false);
+    }
+    if let Some((salt, key)) = hash.split_once(':')
+        && !hash.starts_with('$')
+    {
+        return verify_better_auth_scrypt(secret, salt, key);
+    }
+    Argon2::default()
+        .verify_password(secret.as_bytes(), hash)
+        .is_ok()
+}
+
+/// @better-auth/utils 0.5 password.node: scrypt(NFKC(password), salt as its hex text, N=16384, r=16, p=1, 64 bytes).
+fn verify_better_auth_scrypt(secret: &str, salt: &str, key_hex: &str) -> bool {
+    use unicode_normalization::UnicodeNormalization;
+    let Ok(params) = scrypt::Params::new(14, 16, 1) else {
+        return false;
+    };
+    let password: String = secret.nfkc().collect();
+    let mut out = [0u8; 64];
+    if scrypt::scrypt(password.as_bytes(), salt.as_bytes(), &params, &mut out).is_err() {
+        return false;
+    }
+    let hex: String = out.iter().map(|b| format!("{b:02x}")).collect();
+    // Constant-time compare of the hex strings.
+    hex.len() == key_hex.len()
+        && hex
+            .bytes()
+            .zip(key_hex.bytes())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0
+}
+
+/// After a successful login: an imported upstream hash (bcrypt / scrypt) is replaced by argon2.
+async fn upgrade_hash(db: &PgPool, user_id: i64, password: &str, hash: &str) -> Result<()> {
+    if hash.starts_with("$argon2") {
+        return Ok(());
+    }
+    let new = hash_secret(password.to_string()).await?;
+    sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2 AND password_hash = $3")
+        .bind(new)
+        .bind(user_id)
+        .bind(hash)
+        .execute(db)
+        .await?;
+    tracing::info!("upgraded the password hash of user {user_id} to argon2");
+    Ok(())
 }
 
 pub(crate) async fn check_password(db: &PgPool, user_id: i64, password: &str) -> Result<()> {
@@ -612,7 +711,11 @@ async fn login(
     .bind(req.username.trim())
     .fetch_optional(&state.db)
     .await?;
-    let ok = verify_secret(req.password, row.as_ref().map(|r| r.password_hash.clone())).await;
+    let ok = verify_secret(
+        req.password.clone(),
+        row.as_ref().map(|r| r.password_hash.clone()),
+    )
+    .await;
     let Some(user) = row.filter(|_| ok) else {
         tracing::warn!(
             "Incorrect username or password for user {:?} from {ip}",
@@ -623,6 +726,8 @@ async fn login(
             "Incorrect username or password.",
         ));
     };
+
+    upgrade_hash(&state.db, user.id, &req.password, &user.password_hash).await?;
 
     if user.twofa_enabled {
         let Some(token) = req
@@ -810,6 +915,28 @@ async fn twofa_verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Vectors made with bcrypt (Python, prefix 2a) and Node crypto.scrypt using better-auth's parameters.
+    #[test]
+    fn upstream_hash_formats_verify() {
+        let bcrypt = "$2a$10$iPAbh/2dySwygBqNXCXNDOW0g6zPTnqC8Mr6wWvE2NiEWERnIMyIS";
+        assert!(verify_hash("password123", bcrypt));
+        assert!(!verify_hash("password124", bcrypt));
+        let salt = "0123456789abcdef0123456789abcdef";
+        let scrypt = format!(
+            "{salt}:e8b256b6f9f4b1641136a66d4a26ba41a47b6c8c9bad6aa4145559ffda45ece1f0f16dec8482a3e5545feada0ba62f2b05eeb943b750c9396874e1762c78d27d"
+        );
+        assert!(verify_hash("password123", &scrypt));
+        assert!(!verify_hash("password124", &scrypt));
+        // NFKC: the "fi" ligature normalizes to "fi" before hashing.
+        let nfkc = format!(
+            "{salt}:cb81a9e0cf83909be4a733582c5dfcb9e23daa50a1130786f741c9d8fb93e1f9835d389e5c63edc12a19ba00aa65be945c63fce9ce2eb1739a22c9da0f98c28d"
+        );
+        assert!(verify_hash("\u{fb01}-pass-1234", &nfkc));
+        assert!(verify_hash("fi-pass-1234", &nfkc));
+        assert!(!verify_hash("password123", "garbage"));
+        assert!(!verify_hash("password123", "abc:"));
+    }
 
     // Runs in the unit-test binary, which cargo runs before the integration tests (same database).
     #[tokio::test]

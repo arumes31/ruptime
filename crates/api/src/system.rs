@@ -141,7 +141,7 @@ pub(crate) async fn setting_str(db: &PgPool, key: &str) -> Result<Option<String>
 pub(crate) async fn server_info(s: &AppState) -> Result<ServerInfo> {
     Ok(ServerInfo {
         version: env!("CARGO_PKG_VERSION").into(),
-        latest_version: None,
+        latest_version: ruptime_auth::update_check::latest_version(),
         server_timezone: ruptime_engine::server_timezone(&s.db).await,
         server_time: Some(Utc::now()),
         primary_base_url: setting_str(&s.db, "primaryBaseURL").await?,

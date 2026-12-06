@@ -1,9 +1,11 @@
 //! Authenticated REST API + /api/ws live events. OWNER: api agent.
 mod backup;
+pub mod cloudflared;
 mod infra;
 mod maintenance;
 mod monitors;
 mod notifications;
+mod public_api;
 mod status_pages;
 mod system;
 #[cfg(test)]
@@ -33,6 +35,8 @@ fn routes<A: Auth>() -> Router<AppState> {
         .merge(maintenance::routes::<A>())
         .merge(status_pages::routes::<A>())
         .merge(backup::routes::<A>())
+        .merge(public_api::routes::<A>())
+        .merge(cloudflared::routes::<A>())
 }
 
 #[derive(Debug, thiserror::Error)]
