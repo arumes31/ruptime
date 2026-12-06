@@ -66,7 +66,7 @@ Decision: Fix security, crash, resource-leak and "feature can never work" bugs e
 - auth: rate limit keys on the last X-Forwarded-For entry (proxy-added), across repeated header lines.
 - public: internal error text is not returned to anonymous callers; /metrics limits failed Basic-auth attempts (60/min/IP).
 - api: /api/ws never broadcasts LoggedOut; sockets re-validate their own session.
-- monitors-net: DNS queries always go to the configured resolver (no local loopback/localhost short-circuit); NTLM removed from the HTTP auth choices (never worked); OAuth token cache keyed by credentials.
+- monitors-net: DNS queries always go to the configured resolver (no local loopback/localhost short-circuit); OAuth token cache keyed by credentials.
 - monitors-svc: real-browser gets a fresh profile per launch and always closes its tab; chromeExecutable must be on upstream's allow-list; RADIUS verifies the Response Authenticator; MQTT reports a rejected SUBACK; `systemctl is-active -- <name>`; Kafka honours disabled auto-topic-creation.
 - notify-a: Apprise errors omit the command line (credentials); Aliyun SMS over HTTPS; AlertNow and GoAlert use a stable per-monitor id so recoveries close incidents; DingDing mentions are sent; Mattermost honours the channel for test/cert messages; Octopush v1 falls back to the shared keys; Nostr does not echo the sender nsec in errors, counts an unreachable relay as failed instead of aborting the send, and skips blank relay/recipient lines (the `N/M relays connected.` total counts non-blank lines).
 - notify-b: Telegram MarkdownV2 escapes backticks; SMSEagle APIv1 honours unicode/priority; SMSC URL-encodes credentials; SMS Gateway continues after one recipient fails; YZJ keeps existing query strings; SMTP drops a user-supplied Content-Transfer-Encoding header (lettre would panic).
@@ -91,3 +91,28 @@ the sms.ir template parameter `uptkumaalert`, Flowtriq's `source` value (its rec
 `LICENSE-THIRD-PARTY` and `crates/web/assets/LICENSE-third-party.txt` without the project name.
 Consequences: Existing upstream push URLs, badges and metrics are unaffected (their paths never contained the name).
 Users moving over must rename env vars; sms.ir and the listed integrations keep working unchanged. Correlation ids that contained the name changed (GoAlert dedup, PagerDuty dedup_key, Splunk entity_id, AlertNow event_id, SIGNL4 external id): an incident opened by the original app is not closed by ruptime's recovery notification, so resolve open incidents before switching.
+
+## ADR-013: Parity audit fix round (2026-12-05)
+Status: accepted (2026-12-06)
+Context: A read-only audit of every crate against upstream 7ad2b5b found one security defect (monitor
+secrets in notification payloads), behavioural differences and missing features. All were fixed; API
+contract revision 3 in API.md lists the new fields and routes.
+Decision: Port upstream behaviour, with these deliberate differences:
+- notify: notification payloads strip upstream's sensitive monitor keys (as upstream) and also omit
+  `pushToken`; DKIM always signs with sha256 (lettre has no other hash), another configured hash logs a
+  warning; an empty enabled template is an error with our own text.
+- monitors-net: NTLMv2 is implemented natively (supersedes the ADR-010 note that removed it).
+- monitors-svc: remote browsers must be Chrome DevTools (CDP) endpoints, not Playwright servers (no
+  Playwright client exists in Rust); Kafka SASL `aws` is rejected (rskafka has no custom mechanism);
+  the GameDig token is stored but not sent (no rust-gamedig protocol takes one); Docker TLS client
+  certificates as upstream.
+- engine: saved responses are stored as plain text (upstream brotli+base64); the outer check guard is
+  `2 * max(timeout, 0.8 * interval) + 70 s` so it never fires before a type's own limit; certificate
+  expiry walks the presented chain up to the first root CA instead of a Node root store.
+- api: the WebSocket Origin check compares `X-Forwarded-Host` behind a trusted proxy (upstream compares
+  `X-Forwarded-For`, which holds no host).
+- server: loading `.env` uses `std::env::set_var` in one `unsafe` block, run in synchronous `main` before
+  the async runtime or any other thread exists (the only exception to the no-unsafe rule).
+- public: status page HTML is rendered on the server without upstream's `window.preloadData`; badge and
+  status-page routes send `Cache-Control: no-store` instead of keeping a server-side response cache.
+Consequences: MAP.md "Known gaps" lists what is still open.

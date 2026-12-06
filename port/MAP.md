@@ -4,6 +4,7 @@ Goal: upstream (upstream main 7ad2b5b) rewritten in Rust with PostgreSQL and a L
 API.md (REST contract), GLOSSARY.md, research/.
 
 States: `open`, `claimed by <agent> <date>`, `done (verified: ...)`, `done (unverified)`, `stub`.
+Parity audit 2026-12-05: every finding fixed or listed under Known gaps (ADR-013).
 Progress counter: `grep -rl "// STUB" crates | wc -l`.
 
 | Unit | Crate / paths | Upstream reference | State |
@@ -25,12 +26,14 @@ rust-anything: `analyze` ran (research/analyze-plan.md). `bridge` refused both p
 exports no functions; monitor-conditions uses types the bridge cannot see through), so no unit went through
 record/diff/gate. Nothing in this repo claims a gate result. Proof is the ported upstream tests plus the end-to-end run.
 
-## Known gaps in the "everything" scope (found in final review)
-- Update check (`checkUpdate`, `ServerInfo.latest_version`): not implemented.
-- `apiEnabled`, `nscd` settings: saved but not read. Upstream's `apiEnabled` gates API-key access to its REST/MCP API and API-key socket logins; ruptime accepts API keys only on `/metrics`, which upstream gates by `prometheusApiEnabled` (as ruptime does), so there is nothing for it to switch. nscd only matters inside upstream's Docker image.
-- Upstream MCP server, cloudflared tunnel, incident history page, status-page JSON field layout (ADR-011).
-- Verified 2026-12-01 in Chrome (DevTools): login through the UI form, settings sidebar, monitor form hiding auth fields until a method is chosen (`Field.show_when`), domain expiry checkbox and hint.
-- Not verified: Web Push subscribe; running on Linux (the workspace compiles in the rust:1.100 container; tests and the app were only run on Windows).
+## Known gaps (after the parity audit fix round, 2026-12-05, ADR-013)
+- Not ported: update check (`checkUpdate`), upstream MCP server, cloudflared tunnel, incident history page and route, `window.preloadData` in server-rendered status pages.
+- Kafka SASL `aws` (rskafka limitation); GameDig token not sent; remote browsers need CDP endpoints.
+- `show_when` takes one key: three upstream two-key form conditions are approximated (amoot line number, SMSEagle v1 options, webhook custom body under GET).
+- Liquid: no `json` filter; a missing key on a `for` loop variable or a scalar still errors (LiquidJS renders empty).
+- 360messenger: group IDs are typed (no live group picker); PM2 process picker needs `pm2` on the server.
+- `nscd` setting is saved but not read (only meaningful in upstream's Docker image).
+- Not verified at runtime: NTLM against a real IIS server, HTTPS listener and graceful shutdown, drag and drop / favicon badge / mobile layout in a browser, real provider APIs.
 
 ## Minor findings (CodeRabbit on the fix round, 2026-12-01)
 - Fixed: status-page rename locks the row (`FOR UPDATE`), so concurrent renames cannot strand the entryPage setting; group pause/resume reloads all affected monitors in one query; the important-heartbeats test clears far-future beats from earlier runs; failed /metrics logins are counted before the key check (no overshoot under concurrency); badge durations beyond i64 clamp like JS `parseInt` instead of NaN.
