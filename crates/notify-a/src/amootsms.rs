@@ -160,11 +160,8 @@ async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::R
         return Ok(nu::SENT.into());
     }
 
-    // shortcut: Asia/Tehran as fixed UTC+03:30 (Iran dropped DST in 2022); use chrono-tz if that changes
-    let tehran = chrono::FixedOffset::east_opt(3 * 3600 + 1800)
-        .ok_or_else(|| anyhow::anyhow!("invalid offset"))?;
     let send_time = chrono::Utc::now()
-        .with_timezone(&tehran)
+        .with_timezone(&chrono_tz::Asia::Tehran)
         .format("%Y-%m-%d %H:%M:%S")
         .to_string();
     let joined = mobiles.join(",");

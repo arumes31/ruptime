@@ -2,6 +2,8 @@
 //! NIP-17 kind-14 DMs, gift-wrapped per NIP-59 (seal kind 13, wrap kind 1059 from a throwaway key) with NIP-44 v2
 //! encryption and BIP-340 signatures, published to each relay over a websocket (NIP-42 auth when a relay asks).
 //! Pure Rust (k256, chacha20, hkdf) because the nostr crates need libsecp256k1 (C), which ADR-008 rules out.
+use std::collections::HashSet;
+use std::net::IpAddr;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, ensure};
@@ -21,9 +23,14 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 /// Connect and per-`OK` timeout (nostr-tools also times both out).
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// Connect timeout for a recipient-provided inbox relay.
+const INBOX_TIMEOUT: Duration = Duration::from_secs(5);
+/// NIP-17: "keep kind:10050 lists small (1-3 relays)"; later entries are ignored.
+const MAX_INBOX_RELAYS: usize = 3;
 /// NIP-59 backdates seal and wrap timestamps by up to two days.
 const TWO_DAYS: i64 = 2 * 24 * 60 * 60;
 
@@ -51,6 +58,17 @@ impl Notifier for Nostr {
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
+        send_with(config, ctx, is_public).await
+    }
+}
+
+/// `send`, with the address check for recipient-provided relays as a parameter (tests use loopback).
+async fn send_with(
+    config: &JsonMap,
+    ctx: &NotifyContext,
+    check: AddrCheck,
+) -> anyhow::Result<String> {
+    {
         // Unlike upstream, the sender key is not echoed in the error (it is a secret).
         let sender = decode_key(cfg_str(config, "sender").trim(), "nsec")
             .and_then(|k| k.ok_or_else(|| anyhow!("not an nsec")))
@@ -73,37 +91,117 @@ impl Notifier for Nostr {
 
         let relays = cfg_str(config, "relays");
         let relays: Vec<&str> = lines(&relays).collect();
-        // Unlike upstream, NIP-17 routing: each DM goes to the recipient's kind-10050 inbox relays (looked
-        // up on the configured relays), and to the configured relays only when no such list is found.
-        let authors: Vec<&str> = wraps.iter().map(|(pk, _)| pk.as_str()).collect();
-        let inboxes = fetch_inboxes(&relays, &authors).await;
-        let mut targets: Vec<(String, Vec<Value>)> = Vec::new();
-        for (pk, wrap) in wraps {
-            let urls = match inboxes.get(&pk) {
-                Some(inbox) => inbox.iter().map(String::as_str).collect(),
-                None => relays.clone(),
-            };
-            for url in urls {
-                let key = url.trim_end_matches('/');
-                match targets
-                    .iter_mut()
-                    .find(|(u, _)| u.trim_end_matches('/') == key)
-                {
-                    Some((_, events)) => events.push(wrap.clone()),
-                    None => targets.push((url.to_owned(), vec![wrap.clone()])),
-                }
+        send_wraps(&relays, &wraps, &sender, check).await
+    }
+}
+
+/// Recipient-provided inbox relays are connected to only when every address of their host passes this.
+type AddrCheck = fn(&IpAddr) -> bool;
+
+/// Unlike upstream, NIP-17 routing: each DM goes to the recipient's kind-10050 inbox relays (looked up on
+/// the configured relays; at most [`MAX_INBOX_RELAYS`], public addresses only, all at once with a short
+/// timeout), and to the configured relays when no such list is found or none of its relays took it.
+async fn send_wraps(
+    relays: &[&str],
+    wraps: &[(String, Value)],
+    sender: &SigningKey,
+    check: AddrCheck,
+) -> anyhow::Result<String> {
+    let authors: Vec<&str> = wraps.iter().map(|(pk, _)| pk.as_str()).collect();
+    let inboxes = fetch_inboxes(relays, &authors).await;
+    let mut inbox_targets = Vec::new();
+    for (i, (pk, _)) in wraps.iter().enumerate() {
+        for url in inboxes.get(pk).into_iter().flatten() {
+            add_target(&mut inbox_targets, url, i);
+        }
+    }
+    let inbox_ok = publish_targets(&inbox_targets, wraps, sender, Some(check)).await;
+    let delivered: HashSet<usize> = inbox_targets
+        .iter()
+        .zip(&inbox_ok)
+        .filter(|(_, ok)| **ok)
+        .flat_map(|((_, idx), _)| idx.iter().copied())
+        .collect();
+    let mut fallback = Vec::new();
+    for i in (0..wraps.len()).filter(|i| !delivered.contains(i)) {
+        for url in relays {
+            add_target(&mut fallback, url, i);
+        }
+    }
+    let fallback_ok = publish_targets(&fallback, wraps, sender, None).await;
+    let ok = inbox_ok
+        .iter()
+        .chain(&fallback_ok)
+        .filter(|ok| **ok)
+        .count();
+    ensure!(ok > 0, "Failed to connect to any relays.");
+    Ok(format!(
+        "{ok}/{} relays connected.",
+        inbox_targets.len() + fallback.len()
+    ))
+}
+
+/// Relay URL with the indexes of the recipients whose DM it gets (a trailing `/` does not count).
+type Target = (String, Vec<usize>);
+
+fn add_target(targets: &mut Vec<Target>, url: &str, recipient: usize) {
+    let key = url.trim_end_matches('/');
+    match targets
+        .iter_mut()
+        .find(|(u, _)| u.trim_end_matches('/') == key)
+    {
+        Some((_, idx)) if !idx.contains(&recipient) => idx.push(recipient),
+        Some(_) => {}
+        None => targets.push((url.to_owned(), vec![recipient])),
+    }
+}
+
+/// Publish to every target at once; whether each relay took all its events. Unlike upstream, a relay
+/// that cannot be reached counts as failed instead of aborting the whole send.
+async fn publish_targets(
+    targets: &[Target],
+    wraps: &[(String, Value)],
+    sender: &SigningKey,
+    check: Option<AddrCheck>,
+) -> Vec<bool> {
+    futures::future::join_all(targets.iter().map(|(url, idx)| async move {
+        let events: Vec<Value> = idx.iter().map(|i| wraps[*i].1.clone()).collect();
+        match publish_all(url, &events, sender, check).await {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!("Failed to publish event to {url}: {e:#}");
+                false
             }
         }
-        let mut ok = 0;
-        // Unlike upstream, a relay that cannot be reached counts as failed instead of aborting the whole send.
-        for (url, events) in &targets {
-            match publish_all(url, events, &sender).await {
-                Ok(()) => ok += 1,
-                Err(e) => tracing::warn!("Failed to publish event to {url}: {e:#}"),
-            }
+    }))
+    .await
+}
+
+/// Not loopback, private (RFC 1918, fc00::/7), link-local, CGNAT (100.64/10), unspecified or multicast.
+fn is_public(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            !(v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || a == 0
+                || (a == 100 && b & 0xc0 == 64))
         }
-        ensure!(ok > 0, "Failed to connect to any relays.");
-        Ok(format!("{ok}/{} relays connected.", targets.len()))
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => is_public(&IpAddr::V4(v4)),
+            None => {
+                let s = v6.segments()[0];
+                !(v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_multicast()
+                    || s & 0xfe00 == 0xfc00
+                    || s & 0xffc0 == 0xfe80)
+            }
+        },
     }
 }
 
@@ -140,6 +238,7 @@ async fn fetch_inboxes(
                 .filter(|t| t[0] == "relay")
                 .filter_map(|t| t[1].as_str())
                 .filter(|u| u.starts_with("wss://") || u.starts_with("ws://"))
+                .take(MAX_INBOX_RELAYS)
                 .map(str::to_owned)
                 .collect();
             newest.insert(pk.to_owned(), (at, inbox));
@@ -406,10 +505,13 @@ async fn publish(
 
 /// Upstream's per-relay flow, generalised: publish each event; if one is rejected after the relay sent a
 /// NIP-42 challenge (at any point), authenticate once (kind 22242) and retry that event only.
-async fn publish_all(url: &str, events: &[Value], sender: &SigningKey) -> anyhow::Result<()> {
-    let (mut ws, _) = timeout(TIMEOUT, tokio_tungstenite::connect_async(url))
-        .await
-        .map_err(|_| anyhow!("connection timed out"))??;
+async fn publish_all(
+    url: &str,
+    events: &[Value],
+    sender: &SigningKey,
+    check: Option<AddrCheck>,
+) -> anyhow::Result<()> {
+    let mut ws = connect(url, check).await?;
     let mut challenge = None;
     let res = async {
         let mut authed = false;
@@ -440,6 +542,46 @@ async fn publish_all(url: &str, events: &[Value], sender: &SigningKey) -> anyhow
     // Best effort; a stuck socket is simply dropped.
     let _ = timeout(TIMEOUT, ws.close(None)).await;
     res
+}
+
+/// Open a relay websocket. With `check` (recipient-provided relays), the host is resolved first, every
+/// address must pass, and the connection goes to those very addresses within [`INBOX_TIMEOUT`].
+async fn connect(url: &str, check: Option<AddrCheck>) -> anyhow::Result<Ws> {
+    let Some(check) = check else {
+        let (ws, _) = timeout(TIMEOUT, tokio_tungstenite::connect_async(url))
+            .await
+            .map_err(|_| anyhow!("connection timed out"))??;
+        return Ok(ws);
+    };
+    let req = url.into_client_request()?;
+    let host = req
+        .uri()
+        .host()
+        .ok_or_else(|| anyhow!("relay URL has no host"))?
+        .trim_matches(['[', ']'])
+        .to_owned();
+    let port = req
+        .uri()
+        .port_u16()
+        .unwrap_or(match req.uri().scheme_str() {
+            Some("wss") => 443,
+            _ => 80,
+        });
+    let open = async {
+        let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
+            .await?
+            .collect();
+        ensure!(
+            !addrs.is_empty() && addrs.iter().all(|a| check(&a.ip())),
+            "relay address is not public"
+        );
+        let stream = tokio::net::TcpStream::connect(&addrs[..]).await?;
+        let (ws, _) = tokio_tungstenite::client_async_tls(req, stream).await?;
+        anyhow::Ok(ws)
+    };
+    timeout(INBOX_TIMEOUT, open)
+        .await
+        .map_err(|_| anyhow!("connection timed out"))?
 }
 
 /// NIP-01 `REQ` for one filter: the stored events the relay sends before `EOSE` (or `CLOSED`).
@@ -868,8 +1010,9 @@ mod tests {
             "sender": "nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5",
             "recipients": format!("{}\n{}", hex::encode(pk(&recipients[0])), hex::encode(pk(&recipients[1]))),
         }));
+        // the mock relays are on loopback, which only the test's address check lets through
         assert_eq!(
-            Nostr.send(&c, &test_ctx()).await.unwrap(),
+            send_with(&c, &test_ctx(), |_| true).await.unwrap(),
             "3/4 relays connected."
         );
         // recipient 0's DM goes to its inbox only; recipient 1's to the configured relays
@@ -887,5 +1030,83 @@ mod tests {
         let c = cfg(json!({"relays": dead, "sender": c["sender"], "recipients": c["recipients"]}));
         let e = Nostr.send(&c, &test_ctx()).await.unwrap_err();
         assert_eq!(e.to_string(), "Failed to connect to any relays.");
+    }
+
+    fn dead_url() -> String {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("ws://{}/", l.local_addr().unwrap())
+    }
+
+    /// Config for one recipient whose kind-10050 list (served by the configured relay) names `inbox`.
+    async fn one_recipient(inbox: &[String]) -> (JsonMap, SigningKey, Arc<Mutex<Vec<Value>>>) {
+        let r = sk("0000000000000000000000000000000000000000000000000000000000000002");
+        let tags: Vec<Value> = inbox.iter().map(|u| json!(["relay", u])).collect();
+        let list = finalize(&r, 10050, 100, Value::Array(tags), "").unwrap();
+        let (plain, plain_seen) = relay(false, vec![list]).await;
+        let c = cfg(json!({
+            "relays": plain,
+            "sender": "nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5",
+            "recipients": hex::encode(pk(&r)),
+        }));
+        (c, r, plain_seen)
+    }
+
+    #[tokio::test]
+    async fn private_inbox_relay_is_skipped() {
+        let (inbox, inbox_seen) = relay(false, vec![]).await;
+        let (c, r, plain_seen) = one_recipient(&[inbox]).await;
+        // a recipient's list pointing at loopback is not connected to; the configured relay takes the DM
+        assert_eq!(
+            Nostr.send(&c, &test_ctx()).await.unwrap(),
+            "1/2 relays connected."
+        );
+        assert!(inbox_seen.lock().unwrap().is_empty());
+        let seen = plain_seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(open(&open(&seen[0], &r), &r)["content"], "Test message");
+    }
+
+    #[tokio::test]
+    async fn inbox_relays_are_capped_and_fall_back() {
+        let (inbox, inbox_seen) = relay(false, vec![]).await;
+        // only the first three entries count, and all three fail: back to the configured relay
+        let urls = [dead_url(), dead_url(), dead_url(), inbox];
+        let (c, _, plain_seen) = one_recipient(&urls).await;
+        assert_eq!(
+            send_with(&c, &test_ctx(), |_| true).await.unwrap(),
+            "1/4 relays connected."
+        );
+        assert!(inbox_seen.lock().unwrap().is_empty());
+        assert_eq!(plain_seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn public_addresses() {
+        let public = |s: &str| is_public(&s.parse().unwrap());
+        for ip in [
+            "1.1.1.1",
+            "2606:4700::1111",
+            "100.128.0.1",
+            "::ffff:8.8.8.8",
+        ] {
+            assert!(public(ip), "{ip}");
+        }
+        for ip in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "::1",
+            "::",
+            "fc00::1",
+            "fd12::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+        ] {
+            assert!(!public(ip), "{ip}");
+        }
     }
 }

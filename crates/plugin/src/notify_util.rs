@@ -1,16 +1,10 @@
 //! Shared helpers for notification providers. OWNER: notify-a agent.
 //! Port of upstream server/notification-providers/notification-provider.js helpers.
-#![expect(
-    deprecated,
-    reason = "liquid's ObjectView/ValueView traits are defined over its deprecated kstring aliases"
-)]
+
+mod template;
 
 use std::fmt::Write as _;
 
-use liquid::ObjectView;
-use liquid::model::{
-    ArrayView, DisplayCow, KString, KStringCow, State, Value as LValue, ValueView,
-};
 use reqwest::{RequestBuilder, Response};
 use ruptime_core::{Heartbeat, JsonMap, Monitor, Status};
 use serde_json::{Value, json};
@@ -239,7 +233,7 @@ pub fn status_text(ctx: &NotifyContext) -> &'static str {
     }
 }
 
-/// Upstream `renderTemplate` (LiquidJS, non-strict: unknown variables and indexes render empty).
+/// Upstream `renderTemplate` (LiquidJS defaults: unknown variables, keys and filters are skipped).
 pub fn render_template(template: &str, ctx: &NotifyContext) -> anyhow::Result<String> {
     render_template_json(
         template,
@@ -257,7 +251,6 @@ pub fn render_template_json(
     monitor_json: Value,
     heartbeat_json: Value,
 ) -> anyhow::Result<String> {
-    let tpl = parse_template(template)?;
     let (name, address) = if monitor_json.is_null() {
         (
             "Monitor Name not available".to_string(),
@@ -275,7 +268,9 @@ pub fn render_template_json(
         Some(s) if s == &Value::from(0) => "🔴 Down",
         Some(_) => "✅ Up",
     };
-    let globals = Lax::from_json(json!({
+    template::render(
+        template,
+        json!({
         "STATUS": st,
         "NAME": name,
         "HOSTNAME_OR_URL": address,
@@ -285,505 +280,8 @@ pub fn render_template_json(
         "monitorJSON": monitor_json,
         "heartbeatJSON": heartbeat_json,
         "msg": msg,
-    }))?;
-    Ok(tpl.render(&globals)?)
-}
-
-/// Parser with LiquidJS' defaults: the `json` filter, lenient `for` loops and, like
-/// `strictFilters: false`, unknown filters passing their input through.
-fn parse_template(template: &str) -> anyhow::Result<liquid::Template> {
-    let build = |unknown: &[String]| {
-        let mut b = liquid::ParserBuilder::with_stdlib()
-            .block(LaxFor)
-            .filter(JsonFilter("json"))
-            .filter(JsonFilter("jsonify"));
-        for name in unknown {
-            b = b.filter(Passthrough(name.clone()));
-        }
-        b.build()
-    };
-    let is_unknown_filter = |e: &liquid::Error| e.to_string().contains("Unknown filter");
-    let parser = build(&[])?;
-    match parser.parse(template) {
-        Ok(t) => Ok(t),
-        Err(e) if is_unknown_filter(&e) => {
-            let unknown: Vec<String> = filter_names(template)
-                .filter(|n| {
-                    parser
-                        .parse(&format!("{{{{ x | {n} }}}}"))
-                        .is_err_and(|e| is_unknown_filter(&e))
-                })
-                .collect();
-            Ok(build(&unknown)?.parse(template)?)
-        }
-        Err(e) => Err(e.into()),
-    }
-}
-
-/// Identifiers after a `|`: candidate filter names (text outside tags only adds unused ones).
-fn filter_names(template: &str) -> impl Iterator<Item = String> + '_ {
-    template.split('|').skip(1).filter_map(|rest| {
-        let name: String = rest
-            .trim_start()
-            .chars()
-            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
-            .collect();
-        Some(name).filter(|n| !n.is_empty())
-    })
-}
-
-/// LiquidJS `json` filter: `JSON.stringify(value, null, space)`.
-/// shortcut: object keys come out sorted, as liquid copies looked-up values into hash maps (LiquidJS
-/// keeps insertion order), and a missing value gives "null" (LiquidJS: "").
-#[derive(Clone, Debug)]
-struct JsonFilter(&'static str);
-
-#[derive(Debug)]
-struct Json(Option<liquid_core::Expression>);
-
-impl std::fmt::Display for Json {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("json")
-    }
-}
-
-impl liquid_core::FilterReflection for JsonFilter {
-    fn name(&self) -> &str {
-        self.0
-    }
-    fn description(&self) -> &str {
-        "JSON.stringify(value, null, space)"
-    }
-    fn positional_parameters(&self) -> &'static [liquid_core::parser::ParameterReflection] {
-        &[]
-    }
-    fn keyword_parameters(&self) -> &'static [liquid_core::parser::ParameterReflection] {
-        &[]
-    }
-}
-
-impl liquid_core::ParseFilter for JsonFilter {
-    fn parse(
-        &self,
-        mut args: liquid_core::parser::FilterArguments<'_>,
-    ) -> liquid_core::Result<Box<dyn liquid_core::Filter>> {
-        // further arguments are ignored, as in JavaScript
-        Ok(Box::new(Json(args.positional.next())))
-    }
-    fn reflection(&self) -> &dyn liquid_core::FilterReflection {
-        self
-    }
-}
-
-impl liquid_core::Filter for Json {
-    fn evaluate(
-        &self,
-        input: &dyn ValueView,
-        runtime: &dyn liquid_core::Runtime,
-    ) -> liquid_core::Result<LValue> {
-        let space = match &self.0 {
-            Some(e) => e.evaluate(runtime)?.into_owned(),
-            None => LValue::Nil,
-        };
-        // JSON.stringify: a number gives that many spaces (at most 10), a string its first 10 chars
-        let indent: String = match space.as_scalar() {
-            Some(s) if space.type_name() == "string" => s.into_cow_str().chars().take(10).collect(),
-            Some(s) => " ".repeat(s.to_float().map_or(0, |f| f.clamp(0.0, 10.0) as usize)),
-            None => String::new(),
-        };
-        let v = view_to_json(input);
-        let out = if indent.is_empty() {
-            v.to_string()
-        } else {
-            let mut buf = Vec::new();
-            let fmt = serde_json::ser::PrettyFormatter::with_indent(indent.as_bytes());
-            serde::Serialize::serialize(
-                &v,
-                &mut serde_json::Serializer::with_formatter(&mut buf, fmt),
-            )
-            .map_err(|e| liquid_core::Error::with_msg(e.to_string()))?;
-            String::from_utf8_lossy(&buf).into_owned()
-        };
-        Ok(LValue::scalar(out))
-    }
-}
-
-/// A liquid value as JSON, numbers printed like JavaScript (`1.0` is `1`).
-fn view_to_json(v: &dyn ValueView) -> Value {
-    if let Some(s) = v.as_scalar() {
-        if let Some(f) = s.to_float().filter(|f| {
-            v.type_name() != "string" && f.fract() == 0.0 && f.abs() < 9_007_199_254_740_992.0
-        }) {
-            return json!(f as i64);
-        }
-        serde_json::to_value(&s).unwrap_or(Value::Null)
-    } else if let Some(a) = v.as_array() {
-        Value::Array(a.values().map(view_to_json).collect())
-    } else if let Some(o) = v.as_object() {
-        let mut entries: Vec<_> = o.iter().collect();
-        entries.sort_by(|a, b| a.0.cmp(&b.0));
-        Value::Object(
-            entries
-                .into_iter()
-                .map(|(k, v)| (k.as_str().to_owned(), view_to_json(v)))
-                .collect(),
-        )
-    } else {
-        Value::Null
-    }
-}
-
-/// A filter LiquidJS would skip (`strictFilters: false`): passes its input through.
-#[derive(Clone, Debug)]
-struct Passthrough(String);
-
-impl std::fmt::Display for Passthrough {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl liquid_core::FilterReflection for Passthrough {
-    fn name(&self) -> &str {
-        &self.0
-    }
-    fn description(&self) -> &str {
-        "unknown filter, skipped"
-    }
-    fn positional_parameters(&self) -> &'static [liquid_core::parser::ParameterReflection] {
-        &[]
-    }
-    fn keyword_parameters(&self) -> &'static [liquid_core::parser::ParameterReflection] {
-        &[]
-    }
-}
-
-impl liquid_core::ParseFilter for Passthrough {
-    fn parse(
-        &self,
-        _args: liquid_core::parser::FilterArguments<'_>,
-    ) -> liquid_core::Result<Box<dyn liquid_core::Filter>> {
-        Ok(Box::new(self.clone()))
-    }
-    fn reflection(&self) -> &dyn liquid_core::FilterReflection {
-        self
-    }
-}
-
-impl liquid_core::Filter for Passthrough {
-    fn evaluate(
-        &self,
-        input: &dyn ValueView,
-        _runtime: &dyn liquid_core::Runtime,
-    ) -> liquid_core::Result<LValue> {
-        Ok(input.to_value())
-    }
-}
-
-/// The stdlib `for` block, run on a runtime that hands out the template's lenient values instead of
-/// strict copies, so loop items keep answering missing keys with nil. Other lookups that miss inside
-/// the loop give nil too.
-/// shortcut: items of a loop over an object (`[key, value]` pairs) are still strict, and so is a
-/// non-numeric key on an array (`tags.foo`); lifting that needs a forked `for` block.
-#[derive(Clone, Debug)]
-struct LaxFor;
-
-impl liquid_core::BlockReflection for LaxFor {
-    fn start_tag(&self) -> &str {
-        "for"
-    }
-    fn end_tag(&self) -> &str {
-        "endfor"
-    }
-    fn description(&self) -> &str {
-        ""
-    }
-}
-
-impl liquid_core::ParseBlock for LaxFor {
-    fn parse(
-        &self,
-        arguments: liquid_core::TagTokenIter<'_>,
-        block: liquid_core::TagBlock<'_, '_>,
-        options: &liquid_core::Language,
-    ) -> liquid_core::Result<Box<dyn liquid_core::Renderable>> {
-        let inner = liquid_lib::stdlib::ForBlock.parse(arguments, block, options)?;
-        Ok(Box::new(LaxRender(inner)))
-    }
-    fn reflection(&self) -> &dyn liquid_core::BlockReflection {
-        self
-    }
-}
-
-#[derive(Debug)]
-struct LaxRender(Box<dyn liquid_core::Renderable>);
-
-impl liquid_core::Renderable for LaxRender {
-    fn render_to(
-        &self,
-        writer: &mut dyn std::io::Write,
-        runtime: &dyn liquid_core::Runtime,
-    ) -> liquid_core::Result<()> {
-        self.0.render_to(writer, &LaxRuntime(runtime))
-    }
-}
-
-/// Runtime whose lookups borrow (`try_get`) instead of copying, and give nil when nothing is found.
-struct LaxRuntime<'a>(&'a dyn liquid_core::Runtime);
-
-impl liquid_core::Runtime for LaxRuntime<'_> {
-    fn partials(&self) -> &dyn liquid_core::runtime::PartialStore {
-        self.0.partials()
-    }
-    fn name(&self) -> Option<liquid::model::KStringRef<'_>> {
-        self.0.name()
-    }
-    fn roots(&self) -> std::collections::BTreeSet<KStringCow<'_>> {
-        self.0.roots()
-    }
-    fn try_get(
-        &self,
-        path: &[liquid::model::ScalarCow<'_>],
-    ) -> Option<liquid::model::ValueCow<'_>> {
-        self.0.try_get(path)
-    }
-    fn get(
-        &self,
-        path: &[liquid::model::ScalarCow<'_>],
-    ) -> liquid_core::Result<liquid::model::ValueCow<'_>> {
-        Ok(self
-            .0
-            .try_get(path)
-            .unwrap_or(liquid::model::ValueCow::Borrowed(&NIL)))
-    }
-    fn set_global(&self, name: KString, val: LValue) -> Option<LValue> {
-        self.0.set_global(name, val)
-    }
-    fn set_index(&self, name: KString, val: LValue) -> Option<LValue> {
-        self.0.set_index(name, val)
-    }
-    fn get_index<'a>(&'a self, name: &str) -> Option<liquid::model::ValueCow<'a>> {
-        self.0.get_index(name)
-    }
-    fn registers(&self) -> &liquid_core::runtime::Registers {
-        self.0.registers()
-    }
-}
-
-/// Lenient liquid value: objects (and nil) answer every key and arrays every index, missing ones
-/// with nil, like LiquidJS. Scalars also act as an object (so `name.x` is nil) whose only entry,
-/// under "", is the scalar itself, which keeps `==` between two of them a value comparison.
-#[derive(Debug)]
-enum Lax {
-    Nil,
-    /// A scalar and its `.size` (string length in UTF-16 units like JavaScript, else nil).
-    Val(LValue, LValue),
-    Arr(Vec<Lax>),
-    Obj(Vec<(KString, Lax)>),
-}
-
-static NIL: Lax = Lax::Nil;
-
-impl Lax {
-    fn from_json(v: Value) -> anyhow::Result<Lax> {
-        Ok(match v {
-            Value::Null => Lax::Nil,
-            Value::Array(a) => Lax::Arr(
-                a.into_iter()
-                    .map(Lax::from_json)
-                    .collect::<anyhow::Result<_>>()?,
-            ),
-            Value::Object(m) => Lax::Obj(
-                m.into_iter()
-                    .map(|(k, v)| Ok((KString::from(k), Lax::from_json(v)?)))
-                    .collect::<anyhow::Result<_>>()?,
-            ),
-            Value::String(s) => {
-                let size = LValue::scalar(s.encode_utf16().count() as i64);
-                Lax::Val(LValue::scalar(s), size)
-            }
-            other => Lax::Val(liquid::model::to_value(&other)?, LValue::Nil),
-        })
-    }
-}
-
-impl ValueView for Lax {
-    fn as_debug(&self) -> &dyn std::fmt::Debug {
-        self
-    }
-    fn render(&self) -> DisplayCow<'_> {
-        match self {
-            Lax::Val(v, _) => v.render(),
-            _ => DisplayCow::Owned(Box::new(self.to_value().render().to_string())),
-        }
-    }
-    fn source(&self) -> DisplayCow<'_> {
-        match self {
-            Lax::Val(v, _) => v.source(),
-            _ => DisplayCow::Owned(Box::new(self.to_value().source().to_string())),
-        }
-    }
-    fn type_name(&self) -> &'static str {
-        match self {
-            Lax::Nil => "nil",
-            Lax::Val(v, _) => v.type_name(),
-            Lax::Arr(_) => "array",
-            Lax::Obj(_) => "object",
-        }
-    }
-    fn query_state(&self, state: State) -> bool {
-        match self {
-            Lax::Nil => LValue::Nil.query_state(state),
-            Lax::Val(v, _) => v.query_state(state),
-            Lax::Arr(a) => match state {
-                State::Truthy => true,
-                State::DefaultValue | State::Empty | State::Blank => a.is_empty(),
-            },
-            Lax::Obj(o) => match state {
-                State::Truthy => true,
-                State::DefaultValue | State::Empty | State::Blank => o.is_empty(),
-            },
-        }
-    }
-    fn to_kstr(&self) -> KStringCow<'_> {
-        match self {
-            Lax::Val(v, _) => v.to_kstr(),
-            _ => KStringCow::from_string(self.render().to_string()),
-        }
-    }
-    fn to_value(&self) -> LValue {
-        match self {
-            Lax::Nil => LValue::Nil,
-            Lax::Val(v, _) => v.clone(),
-            Lax::Arr(a) => LValue::Array(a.iter().map(ValueView::to_value).collect()),
-            Lax::Obj(o) => {
-                LValue::Object(o.iter().map(|(k, v)| (k.clone(), v.to_value())).collect())
-            }
-        }
-    }
-    fn as_scalar(&self) -> Option<liquid::model::ScalarCow<'_>> {
-        match self {
-            Lax::Val(v, _) => v.as_scalar(),
-            _ => None,
-        }
-    }
-    fn as_array(&self) -> Option<&dyn ArrayView> {
-        match self {
-            Lax::Arr(_) => Some(self),
-            _ => None,
-        }
-    }
-    fn as_object(&self) -> Option<&dyn ObjectView> {
-        match self {
-            Lax::Arr(_) => None,
-            _ => Some(self),
-        }
-    }
-    fn is_nil(&self) -> bool {
-        match self {
-            Lax::Nil => true,
-            Lax::Val(v, _) => v.is_nil(),
-            Lax::Arr(_) | Lax::Obj(_) => false,
-        }
-    }
-}
-
-impl ArrayView for Lax {
-    fn as_value(&self) -> &dyn ValueView {
-        self
-    }
-    fn size(&self) -> i64 {
-        self.items().len() as i64
-    }
-    fn values<'k>(&'k self) -> Box<dyn Iterator<Item = &'k dyn ValueView> + 'k> {
-        Box::new(self.items().iter().map(|v| v as &dyn ValueView))
-    }
-    fn contains_key(&self, _index: i64) -> bool {
-        true
-    }
-    fn get(&self, index: i64) -> Option<&dyn ValueView> {
-        let items = self.items();
-        // negative indexes count from the end
-        let i = if index < 0 {
-            index + items.len() as i64
-        } else {
-            index
-        };
-        Some(
-            usize::try_from(i)
-                .ok()
-                .and_then(|i| items.get(i))
-                .unwrap_or(&NIL),
-        )
-    }
-    fn first(&self) -> Option<&dyn ValueView> {
-        ArrayView::get(self, 0)
-    }
-    fn last(&self) -> Option<&dyn ValueView> {
-        ArrayView::get(self, -1)
-    }
-}
-
-impl ObjectView for Lax {
-    fn as_value(&self) -> &dyn ValueView {
-        self
-    }
-    fn size(&self) -> i64 {
-        match self {
-            Lax::Obj(o) => o.len() as i64,
-            Lax::Val(..) => 1,
-            _ => 0,
-        }
-    }
-    fn keys<'k>(&'k self) -> Box<dyn Iterator<Item = KStringCow<'k>> + 'k> {
-        Box::new(ObjectView::iter(self).map(|(k, _)| k))
-    }
-    fn values<'k>(&'k self) -> Box<dyn Iterator<Item = &'k dyn ValueView> + 'k> {
-        Box::new(ObjectView::iter(self).map(|(_, v)| v))
-    }
-    fn iter<'k>(&'k self) -> Box<dyn Iterator<Item = (KStringCow<'k>, &'k dyn ValueView)> + 'k> {
-        match self {
-            Lax::Val(v, _) => Box::new(std::iter::once((KStringCow::from_static(""), v as _))),
-            _ => Box::new(
-                self.entries()
-                    .iter()
-                    .map(|(k, v)| (k.as_ref().into(), v as &dyn ValueView)),
-            ),
-        }
-    }
-    fn contains_key(&self, _index: &str) -> bool {
-        true
-    }
-    fn get<'s>(&'s self, index: &str) -> Option<&'s dyn ValueView> {
-        if let Lax::Val(v, size) = self {
-            return Some(match index {
-                "" => v,
-                "size" => size,
-                _ => &NIL,
-            });
-        }
-        match self.entries().iter().find(|(k, _)| k.as_str() == index) {
-            Some((_, v)) => Some(v),
-            // let liquid's built-in `size` apply
-            None if index == "size" => None,
-            None => Some(&NIL),
-        }
-    }
-}
-
-impl Lax {
-    fn entries(&self) -> &[(KString, Lax)] {
-        match self {
-            Lax::Obj(o) => o,
-            _ => &[],
-        }
-    }
-    fn items(&self) -> &[Lax] {
-        match self {
-            Lax::Arr(a) => a,
-            _ => &[],
-        }
-    }
+        }),
+    )
 }
 
 // ---------- HTTP helpers (axios equivalents) ----------
@@ -1159,40 +657,77 @@ mod tests {
         render_template_json(tpl, "m", monitor, Value::Null).map_err(|e| e.to_string())
     }
 
+    /// Expected outputs recorded from LiquidJS 10.30 (upstream's `liquidjs ~10.30.1`) with the
+    /// options and context shape of upstream's `renderTemplate` and this monitorJSON.
     #[test]
-    fn template_missing_keys_render_empty() {
-        let m = json!({"name": "N", "tags": [{"name": "a"}], "codes": ["200-299"], "o": {"k": 1}});
+    fn template_matches_liquidjs() {
+        let m = json!({"name": "N", "z": 1, "a": 2, "nul": null, "f": 1.5, "s": "é",
+            "tags": [{"name": "a", "value": ""}, {"name": "b"}], "codes": ["200-299"],
+            "o": {"k": 1, "j": {"x": 2}}});
         let cases = [
-            // missing key on a scalar, and on a for loop variable (object and scalar items)
-            ("[{{ name.x }}][{{ monitorJSON.name.x.y }}]", "[][]"),
             (
-                "{% for t in monitorJSON.tags %}[{{ t.missing }}]{% endfor %}",
-                "[]",
+                "[{{ monitorJSON.tags.foo }}][{{ monitorJSON.tags.foo.bar }}][{{ monitorJSON.tags.size }}][{{ monitorJSON.tags.first.name }}][{{ monitorJSON.tags.last.name }}][{{ monitorJSON.tags[-1].name }}][{{ monitorJSON.tags[9].name }}]",
+                "[][][2][a][b][b][]",
             ),
             (
-                "{% for c in monitorJSON.codes %}[{{ c }}{{ c.x }}]{% endfor %}",
-                "[200-299]",
+                "{% for p in monitorJSON.o %}[{{ p[0] }}|{{ p[1].x }}|{{ p[1] | json }}|{{ p.size }}|{{ p.first }}|{{ p[5] }}]{% endfor %}",
+                "[k||1|2|k|][j|2|{\"x\":2}|2|j|]",
             ),
-            ("[{{ nope }}][{{ nope.a[3].b }}]", "[][]"),
-            // nested loops stay lenient; lookups inside a loop compare lenient scalars by value
             (
-                "{% for t in monitorJSON.tags %}{% for c in monitorJSON.codes %}[{{ t.x }}{{ c.y }}]{% endfor %}{% endfor %}",
-                "[]",
+                "{{ monitorJSON | json }}",
+                "{\"name\":\"N\",\"z\":1,\"a\":2,\"nul\":null,\"f\":1.5,\"s\":\"é\",\"tags\":[{\"name\":\"a\",\"value\":\"\"},{\"name\":\"b\"}],\"codes\":[\"200-299\"],\"o\":{\"k\":1,\"j\":{\"x\":2}}}",
+            ),
+            (
+                "{{ monitorJSON.o | json: 2 }}",
+                "{\n  \"k\": 1,\n  \"j\": {\n    \"x\": 2\n  }\n}",
+            ),
+            (
+                "[{{ monitorJSON.missing | json }}][{{ nope | json }}][{{ monitorJSON.nul | json }}][{{ heartbeatJSON | json }}][{{ monitorJSON.tags[1].value | json }}][{{ nope.a.b | json }}]",
+                "[][][null][null][][]",
+            ),
+            (
+                "{% for t in monitorJSON.tags %}[{{ t | json }}][{{ t.value | json }}][{{ t.missing }}]{% endfor %}",
+                "[{\"name\":\"a\",\"value\":\"\"}][\"\"][][{\"name\":\"b\"}][][]",
+            ),
+            (
+                "[{{ name.x }}][{{ name.size }}][{{ monitorJSON.f | json }}][{{ monitorJSON.codes | json: \"--\" }}][{{ monitorJSON.codes | json: 0 }}][{{ monitorJSON.codes | json: 20 }}]",
+                "[][1][1.5][[\n--\"200-299\"\n]][[\"200-299\"]][[\n          \"200-299\"\n]]",
+            ),
+            (
+                "{% for c in monitorJSON.codes %}[{{ c }}{{ c.x }}]{% endfor %}{% for c in name %}[{{ c }}]{% endfor %}{% for c in monitorJSON.f %}x{% else %}e{% endfor %}",
+                "[200-299][N]e",
+            ),
+            (
+                "{% for i in (1..5) offset:1 limit:2 reversed %}{{ i }}{% endfor %}|{% for i in (1..5) reversed offset:1 limit:2 %}{{ i }}{% endfor %}|{% for i in (1..3) offset:1 limit:5 %}{{ i }}{% endfor %}",
+                "32|32|23",
+            ),
+            ("{{ name | nosuchfilter: 1 | upcase }}", "N"),
+            (
+                "{% assign m = monitorJSON.o.j %}{{ m | json }}[{{ m.zz }}]",
+                "{\"x\":2}[]",
             ),
             (
                 "{% for t in monitorJSON.tags %}{% if name == monitorJSON.name %}eq{% endif %}{% if name == msg %}bad{% endif %}{{ nope.z }}{% endfor %}",
-                "eq",
+                "eqeq",
             ),
-            // the built-in size still works on lenient scalars
-            ("{{ name.size }} {{ monitorJSON.tags.size }}", "1 1"),
-            // comparisons between two lenient scalars stay value comparisons
+            ("{% increment x %}{{ x }}", "01"),
             (
-                "{% if name == monitorJSON.name %}eq{% endif %}{% if name == msg %}bad{% endif %}",
-                "eq",
+                "{% for t in monitorJSON.tags %}{% for c in monitorJSON.codes %}{{ forloop.parentloop.index }}{{ forloop.index }}{{ t.x }}{{ c.y }}{% endfor %}{% if forloop.last %}L{% endif %}{% endfor %}",
+                "11L",
+            ),
+            (
+                "{% for t in monitorJSON.tags %}{% if forloop.first %}{% continue %}{% endif %}{{ t.name }}{% break %}{% endfor %}",
+                "b",
+            ),
+            (
+                "{{ status }} {{ name }} [{{ hostnameOrURL }}] {{ msg }} [{{ monitorJSON.name }}] [{{ nope.x.y }}]",
+                "⚠️ Test N [] m [N] []",
+            ),
+            (
+                "{% if monitorJSON.missing == nil %}nil{% endif %}{% if monitorJSON.missing %}t{% else %}f{% endif %}{{ monitorJSON.missing | default: \"d\" }}",
+                "nilfd",
             ),
             ("{% if monitorJSON.name contains 'N' %}c{% endif %}", "c"),
-            // strictFilters false: an unknown filter passes its input through
-            ("{{ name | nosuchfilter: 1 | upcase }}", "N"),
         ];
         for (tpl, want) in cases {
             assert_eq!(render(tpl, m.clone()), Ok(want.to_string()), "{tpl}");
@@ -1210,10 +745,9 @@ mod tests {
                 "{{ monitorJSON.n | json }}|{{ monitorJSON.f | json }}",
                 "1|1.5",
             ),
-            // shortcut documented on JsonFilter: a missing value is "null" here (LiquidJS: "")
             (
                 "{{ monitorJSON.nul | json }}|{{ monitorJSON.missing | json }}",
-                "null|null",
+                "null|",
             ),
             ("{{ heartbeatJSON | json }}", "null"),
             (
