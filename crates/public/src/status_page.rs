@@ -23,7 +23,7 @@ use crate::{Fail, Params, heartbeat_from_row, latest_heartbeat, param, setting_i
 const NOT_FOUND: &str = "Status Page Not Found";
 
 /// The published page with this slug (upstream lowercases slugs).
-async fn find_page(db: &PgPool, slug: &str) -> sqlx::Result<Option<PgRow>> {
+pub(crate) async fn find_page(db: &PgPool, slug: &str) -> sqlx::Result<Option<PgRow>> {
     sqlx::query("SELECT * FROM status_pages WHERE slug = $1 AND published")
         .bind(slug.to_lowercase())
         .fetch_optional(db)
@@ -67,7 +67,10 @@ async fn request_host(db: &PgPool, headers: &HeaderMap, keep_port: bool) -> sqlx
     Ok(host[..end].to_string())
 }
 
-async fn slug_for_request(db: &PgPool, headers: &HeaderMap) -> sqlx::Result<Option<String>> {
+pub(crate) async fn slug_for_request(
+    db: &PgPool,
+    headers: &HeaderMap,
+) -> sqlx::Result<Option<String>> {
     let host = request_host(db, headers, false).await?;
     sqlx::query_scalar(
         "SELECT p.slug FROM status_page_domains d JOIN status_pages p ON p.id = d.status_page_id WHERE d.domain = $1",
@@ -101,9 +104,10 @@ pub async fn entry_page(
     ))
 }
 
-fn page_config(r: &PgRow) -> sqlx::Result<StatusPage> {
+pub(crate) fn page_config(r: &PgRow) -> sqlx::Result<StatusPage> {
     Ok(StatusPage {
-        id: r.try_get("id")?,
+        // The numeric id is not public (upstream `toPublicJSON` leaves it out).
+        id: 0,
         slug: r.try_get("slug")?,
         title: r.try_get("title")?,
         description: r.try_get("description")?,
@@ -121,7 +125,11 @@ fn page_config(r: &PgRow) -> sqlx::Result<StatusPage> {
         domain_names: vec![],
         footer_text: r.try_get("footer_text")?,
         custom_css: r.try_get("custom_css")?,
-        google_analytics_id: r.try_get("google_analytics_id")?,
+        analytics_id: r.try_get("analytics_id")?,
+        analytics_type: r.try_get("analytics_type")?,
+        analytics_script_url: r.try_get("analytics_script_url")?,
+        rss_title: r.try_get("rss_title")?,
+        show_only_last_heartbeat: r.try_get("show_only_last_heartbeat")?,
         auto_refresh_interval: r.try_get("auto_refresh_interval")?,
         groups: vec![],
     })
@@ -150,18 +158,22 @@ async fn monitor_tags(db: &PgPool, monitor_id: i64) -> sqlx::Result<Vec<MonitorT
 }
 
 /// Public groups with their monitors (upstream `Group.toPublicJSON` / `Monitor.toPublicJSON`).
-async fn public_groups(db: &PgPool, page: &StatusPage) -> sqlx::Result<Vec<StatusPageGroup>> {
+async fn public_groups(
+    db: &PgPool,
+    page_id: i64,
+    page: &StatusPage,
+) -> sqlx::Result<Vec<StatusPageGroup>> {
     let groups = sqlx::query(
         "SELECT id, name, weight FROM status_page_groups WHERE public AND status_page_id = $1 ORDER BY weight, id",
     )
-    .bind(page.id)
+    .bind(page_id)
     .fetch_all(db)
     .await?;
     let mut out = Vec::with_capacity(groups.len());
     for g in &groups {
         let group_id: i64 = g.try_get("id")?;
         let rows = sqlx::query(
-            "SELECT m.id, m.name, m.url, gm.send_url, gm.custom_url
+            "SELECT m.id, m.name, m.url, m.type, gm.send_url, gm.custom_url
              FROM status_page_group_monitors gm JOIN monitors m ON m.id = gm.monitor_id
              WHERE gm.group_id = $1 ORDER BY gm.weight, gm.id",
         )
@@ -183,10 +195,13 @@ async fn public_groups(db: &PgPool, page: &StatusPage) -> sqlx::Result<Vec<Statu
             } else {
                 vec![]
             };
+            // upstream `getCertExpiry`: days only for a valid certificate with days left, else validCert false.
             let cert_expiry_days = if page.show_certificate_expiry {
                 tls_info(db, monitor_id)
                     .await?
+                    .filter(|t| t.valid)
                     .and_then(|t| t.days_remaining)
+                    .filter(|d| *d != 0)
             } else {
                 None
             };
@@ -194,9 +209,15 @@ async fn public_groups(db: &PgPool, page: &StatusPage) -> sqlx::Result<Vec<Statu
                 monitor_id,
                 name: r.try_get("name")?,
                 send_url,
+                // `url` already is the custom URL when one is set; the raw value stays private.
+                custom_url: None,
                 url,
+                kind: Some(r.try_get("type")?),
                 tags,
                 cert_expiry_days,
+                cert_valid: page
+                    .show_certificate_expiry
+                    .then_some(cert_expiry_days.is_some()),
             });
         }
         out.push(StatusPageGroup {
@@ -245,6 +266,7 @@ async fn active_maintenance(db: &PgPool, page_id: i64) -> anyhow::Result<Vec<Mai
     .fetch_all(db)
     .await?;
     let now = Utc::now();
+    let server_tz = ruptime_engine::server_timezone(db).await;
     let mut out = vec![];
     for r in &rows {
         let mut m = Maintenance {
@@ -263,9 +285,11 @@ async fn active_maintenance(db: &PgPool, page_id: i64) -> anyhow::Result<Vec<Mai
             cron: r.try_get("cron")?,
             duration: r.try_get("duration")?,
             timezone: r.try_get("timezone")?,
+            created_at: r.try_get("created_at")?,
+            // Monitor and status page ids stay private.
             ..Default::default()
         };
-        m.status = ruptime_engine::maintenance::status(&m, now);
+        ruptime_engine::maintenance::describe(&mut m, now, &server_tz);
         if m.status == "under-maintenance" {
             out.push(m);
         }
@@ -274,11 +298,12 @@ async fn active_maintenance(db: &PgPool, page_id: i64) -> anyhow::Result<Vec<Mai
 }
 
 async fn page_data(db: &PgPool, row: &PgRow) -> anyhow::Result<PublicStatusPage> {
+    let id: i64 = row.try_get("id")?;
     let mut config = page_config(row)?;
-    config.groups = public_groups(db, &config).await?;
+    config.groups = public_groups(db, id, &config).await?;
     Ok(PublicStatusPage {
-        incidents: incidents(db, config.id).await?,
-        maintenance: active_maintenance(db, config.id).await?,
+        incidents: incidents(db, id).await?,
+        maintenance: active_maintenance(db, id).await?,
         config,
     })
 }
@@ -295,14 +320,15 @@ pub async fn page(
 }
 
 /// GET /api/status-page/heartbeat/{slug}: last 100 beats (oldest first) and 24h uptime per public monitor.
+/// An unknown slug answers empty lists, as upstream. `show_only_last_heartbeat` only changes what the UI draws.
 pub async fn heartbeats(
     State(state): State<AppState>,
     Path(slug): Path<String>,
 ) -> Result<Json<StatusPageHeartbeats>, Fail> {
-    let row = find_page(&state.db, &slug)
-        .await?
-        .ok_or_else(|| Fail(NOT_FOUND.into()))?;
     let mut out = StatusPageHeartbeats::default();
+    let Some(row) = find_page(&state.db, &slug).await? else {
+        return Ok(Json(out));
+    };
     for id in public_monitor_ids(&state.db, row.try_get("id")?).await? {
         let rows = sqlx::query(
             "SELECT id, monitor_id, status, msg, time, ping, duration, important, retries, down_count
@@ -328,7 +354,8 @@ pub async fn heartbeats(
         out.heartbeat_list.insert(id.to_string(), list);
         out.uptime_list.insert(
             format!("{id}_24"),
-            ruptime_engine::uptime::uptime(&state.db, id, 24).await?,
+            // upstream `get24Hour`
+            ruptime_engine::uptime::uptime_minutes(&state.db, id, 1440).await?,
         );
     }
     Ok(Json(out))
@@ -470,6 +497,16 @@ fn db_time(t: DateTime<Utc>) -> String {
     t.format("%Y-%m-%d %H:%M:%S%.3f").to_string()
 }
 
+/// Scheme of the server's own listener: HTTPS when both TLS env vars are set (port/API.md, ruptime-server).
+fn listener_scheme() -> &'static str {
+    let set = |k| std::env::var_os(k).is_some_and(|v| !v.is_empty());
+    if set("RUPTIME_SSL_KEY") && set("RUPTIME_SSL_CERT") {
+        "https"
+    } else {
+        "http"
+    }
+}
+
 /// GET /status/{slug}/rss
 pub async fn rss(
     State(state): State<AppState>,
@@ -489,11 +526,7 @@ pub async fn rss(
         .and_then(|v| v.split(',').next())
         .map(str::trim)
         .filter(|_| trust_proxy);
-    let proto = forwarded_proto.unwrap_or(if state.config.cookie_secure {
-        "https"
-    } else {
-        "http"
-    });
+    let proto = forwarded_proto.unwrap_or(listener_scheme());
     let feed_url = format!("{proto}://{host}/status/{slug}");
 
     let mut items: Vec<FeedItem> = data
@@ -520,7 +553,7 @@ pub async fn rss(
         .flat_map(|g| &g.monitors)
         .map(|m| (m.monitor_id, m.name.as_str()))
         .collect();
-    for (id, beat) in latest_statuses(&state.db, data.config.id).await? {
+    for (id, beat) in latest_statuses(&state.db, row.try_get("id")?).await? {
         statuses.push(beat.status);
         if beat.status == Status::Down {
             let name = names.get(&id).copied().unwrap_or_default();
@@ -534,10 +567,10 @@ pub async fn rss(
             });
         }
     }
-    let title = if data.config.title.is_empty() {
-        "ruptime RSS Feed".to_string()
-    } else {
-        format!("{} RSS Feed", data.config.title)
+    let title = match data.config.rss_title.as_deref().filter(|t| !t.is_empty()) {
+        Some(t) => t.to_string(),
+        None if data.config.title.is_empty() => "ruptime RSS Feed".to_string(),
+        None => format!("{} RSS Feed", data.config.title),
     };
     let description = format!("Current status: {}", status_description(&statuses));
     let body = render_rss(&title, &description, &feed_url, &items);

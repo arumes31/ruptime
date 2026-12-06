@@ -2,6 +2,7 @@
 //! Paths, query parameters, status codes and bodies follow upstream (ADR-006); see port/research/compat-routes.md.
 mod badge;
 mod badges;
+mod html;
 mod metrics;
 mod push;
 mod status_page;
@@ -11,42 +12,71 @@ use axum::Router;
 use axum::extract::Query;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get};
+use axum::routing::{MethodRouter, any, get};
 use ruptime_core::{Heartbeat, Status};
 use ruptime_state::AppState;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 
+pub use html::spa_index;
+
 pub fn router() -> Router<AppState> {
-    Router::new()
-        .route("/api/entry", get(status_page::entry))
-        .route("/api/entry-page", get(status_page::entry_page))
-        .route("/api/status-page/{slug}", get(status_page::page))
-        .route(
+    // Express matches a trailing slash on every route (non-strict routing).
+    fn add(r: Router<AppState>, path: &str, m: MethodRouter<AppState>) -> Router<AppState> {
+        r.route(path, m.clone()).route(&format!("{path}/"), m)
+    }
+    // Routes upstream wraps in its response cache, which answers `cache-control: no-store`.
+    let cached = [
+        // `/status/` is the default page (upstream reads the empty slug as "index.html").
+        ("/status", get(html::status_default)),
+        ("/status-page", get(html::status_default)),
+        ("/status/{slug}", get(html::status_slug)),
+        ("/status/{slug}/rss", get(status_page::rss)),
+        ("/api/status-page/{slug}", get(status_page::page)),
+        (
             "/api/status-page/heartbeat/{slug}",
             get(status_page::heartbeats),
-        )
-        .route("/api/status-page/{slug}/badge", get(status_page::badge))
-        .route(
+        ),
+        ("/api/status-page/{slug}/badge", get(status_page::badge)),
+        (
             "/api/status-page/{slug}/manifest.json",
             get(status_page::manifest),
-        )
-        .route("/status/{slug}/rss", get(status_page::rss))
-        .route("/api/push/{token}", any(push::push))
-        .route("/api/badge/{id}/status", get(badges::status))
-        .route("/api/badge/{id}/uptime", get(badges::uptime))
-        .route("/api/badge/{id}/uptime/{duration}", get(badges::uptime))
-        .route("/api/badge/{id}/ping", get(badges::ping))
-        .route("/api/badge/{id}/ping/{duration}", get(badges::ping))
-        .route("/api/badge/{id}/avg-response", get(badges::avg_response))
-        .route(
+        ),
+        ("/api/badge/{id}/status", get(badges::status)),
+        ("/api/badge/{id}/uptime", get(badges::uptime)),
+        ("/api/badge/{id}/uptime/{duration}", get(badges::uptime)),
+        ("/api/badge/{id}/ping", get(badges::ping)),
+        ("/api/badge/{id}/ping/{duration}", get(badges::ping)),
+        ("/api/badge/{id}/avg-response", get(badges::avg_response)),
+        (
             "/api/badge/{id}/avg-response/{duration}",
             get(badges::avg_response),
-        )
-        .route("/api/badge/{id}/cert-exp", get(badges::cert_exp))
-        .route("/api/badge/{id}/response", get(badges::response))
-        .route("/metrics", get(metrics::metrics))
-        .route("/robots.txt", get(robots))
+        ),
+        ("/api/badge/{id}/cert-exp", get(badges::cert_exp)),
+        ("/api/badge/{id}/response", get(badges::response)),
+    ]
+    .into_iter()
+    .fold(Router::new(), |r, (path, m)| add(r, path, m))
+    .layer(axum::middleware::map_response(no_store));
+    [
+        ("/api/entry", get(status_page::entry)),
+        ("/api/entry-page", get(status_page::entry_page)),
+        ("/api/push/{token}", any(push::push)),
+        ("/metrics", get(metrics::metrics)),
+        ("/robots.txt", get(robots)),
+        ("/.well-known/change-password", get(html::change_password)),
+    ]
+    .into_iter()
+    .fold(cached, |r, (path, m)| add(r, path, m))
+    .route("/", get(html::root))
+}
+
+async fn no_store(mut res: Response) -> Response {
+    res.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    res
 }
 
 /// Query string as ordered pairs: repeated keys keep the first value, like upstream's query parser.
@@ -106,6 +136,8 @@ fn heartbeat_from_row(r: &PgRow) -> sqlx::Result<Heartbeat> {
         important: r.try_get("important")?,
         retries: r.try_get("retries")?,
         down_count: r.try_get("down_count")?,
+        // Never read for public routes: it can hold private response bodies.
+        response: None,
     })
 }
 

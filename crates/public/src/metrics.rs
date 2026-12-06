@@ -55,7 +55,7 @@ pub async fn metrics(
 }
 
 /// Failed Basic-auth attempts per client IP: at most 60 a minute (upstream `apiRateLimiter`), so bad
-/// attempts cannot keep the argon2 key check busy. Over the limit the request gets 401 without a check.
+/// attempts cannot keep the argon2 check busy. Over the limit the request gets 401 without a check.
 struct FailedAuth(Mutex<HashMap<Option<IpAddr>, (Instant, u32)>>);
 
 const MAX_FAILURES: u32 = 60;
@@ -90,7 +90,8 @@ impl FailedAuth {
     }
 }
 
-/// HTTP Basic auth, any user name, the password is an API key (upstream `apiAuth` with API keys).
+/// HTTP Basic auth (upstream `apiAuth`): user name + password of the dashboard user while the setting
+/// `apiKeysEnabled` is not true; once it is, the password is an API key and the user name is ignored.
 async fn authorized(db: &PgPool, headers: &HeaderMap) -> bool {
     let Some(encoded) = headers
         .get(header::AUTHORIZATION)
@@ -107,10 +108,22 @@ async fn authorized(db: &PgPool, headers: &HeaderMap) -> bool {
     let Ok(decoded) = String::from_utf8(decoded) else {
         return false;
     };
-    let Some((_, key)) = decoded.split_once(':') else {
+    let Some((user, password)) = decoded.split_once(':') else {
         return false;
     };
-    ruptime_auth::verify_api_key(db, key).await.is_some()
+    match setting_is_true(db, "apiKeysEnabled").await {
+        Ok(true) => ruptime_auth::verify_api_key(db, password).await.is_some(),
+        Ok(false) => ruptime_auth::verify_password(db, user, password)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::error!("metrics auth failed: {e:#}");
+                false
+            }),
+        Err(e) => {
+            tracing::error!("metrics auth failed: {e:#}");
+            false
+        }
+    }
 }
 
 /// upstream `Prometheus.sanitizeForPrometheus`.

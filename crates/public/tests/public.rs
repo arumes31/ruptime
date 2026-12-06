@@ -24,7 +24,7 @@ async fn state() -> AppState {
             database_url: url,
             host: "127.0.0.1".into(),
             port: 0,
-            web_dir: ".".into(),
+            web_dir: "tests/fixtures/web".into(),
             data_dir: ".".into(),
             cookie_secure: false,
         }),
@@ -62,13 +62,19 @@ impl Res {
 }
 
 async fn send(state: &AppState, method: &str, uri: &str, auth: Option<&str>) -> Res {
+    let auth: Vec<_> = auth.map(|a| ("authorization", a)).into_iter().collect();
+    request(state, method, uri, &auth).await
+}
+
+/// Request with extra headers; `host` defaults to localhost:3001.
+async fn request(state: &AppState, method: &str, uri: &str, headers: &[(&str, &str)]) -> Res {
     let app = ruptime_public::router().with_state(state.clone());
-    let mut req = Request::builder()
-        .method(method)
-        .uri(uri)
-        .header("host", "localhost:3001");
-    if let Some(a) = auth {
-        req = req.header("authorization", a);
+    let mut req = Request::builder().method(method).uri(uri);
+    if !headers.iter().any(|(k, _)| *k == "host") {
+        req = req.header("host", "localhost:3001");
+    }
+    for (k, v) in headers {
+        req = req.header(*k, *v);
     }
     let res = app
         .oneshot(req.body(Body::empty()).expect("request"))
@@ -146,6 +152,20 @@ async fn page(db: &sqlx::PgPool, published: bool, monitor_id: i64, private_monit
     slug
 }
 
+async fn set(db: &sqlx::PgPool, key: &str, value: Value) {
+    ruptime_state::set_setting(db, key, &value)
+        .await
+        .unwrap_or_else(|e| panic!("setting: {e:?}"));
+}
+
+async fn exec(db: &sqlx::PgPool, sql: &'static str, arg: &str) {
+    sqlx::query(sql)
+        .bind(arg)
+        .execute(db)
+        .await
+        .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+}
+
 async fn latest(db: &sqlx::PgPool, monitor_id: i64) -> (i16, String, Option<f64>, bool) {
     sqlx::query_as("SELECT status, msg, ping, important FROM heartbeats WHERE monitor_id = $1 ORDER BY id DESC LIMIT 1")
         .bind(monitor_id)
@@ -180,6 +200,32 @@ async fn push_with_valid_token_stores_beats() {
     let r = get(&s, &format!("/api/push/{token}?status=down&ping=0")).await;
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(latest(&s.db, id).await, (0, "OK".into(), None, false));
+}
+
+/// upstream: only `status=down` skips the retries; any other non-up value is a normal down result.
+#[tokio::test]
+async fn push_unknown_status_goes_through_retries() {
+    let s = state().await;
+    let token = unique("tok");
+    let id = monitor(&s.db, "push", true, Some(&token)).await;
+    sqlx::query("UPDATE monitors SET max_retries = 3 WHERE id = $1")
+        .bind(id)
+        .execute(&s.db)
+        .await
+        .unwrap_or_else(|e| panic!("retries: {e:?}"));
+
+    // Express also matches the trailing slash.
+    let r = get(&s, &format!("/api/push/{token}/?status=up")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(latest(&s.db, id).await.0, 1);
+
+    let r = get(&s, &format!("/api/push/{token}?status=foo")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(latest(&s.db, id).await.0, 2, "pending while retrying");
+
+    let r = get(&s, &format!("/api/push/{token}?status=down")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(latest(&s.db, id).await.0, 0, "explicit down");
 }
 
 #[tokio::test]
@@ -220,20 +266,74 @@ async fn published_status_page_json_and_heartbeats() {
     beat(&s.db, public, 1, Some(12.0)).await;
     let slug = page(&s.db, true, public, private).await;
 
-    let r = get(&s, &format!("/api/status-page/{}", slug.to_uppercase())).await;
+    exec(
+        &s.db,
+        "UPDATE status_pages SET analytics_type = 'umami', analytics_id = 'site-1', show_certificate_expiry = TRUE,
+         analytics_script_url = 'https://u.example/s.js', show_only_last_heartbeat = TRUE WHERE slug = $1",
+        &slug,
+    )
+    .await;
+    // A private response body must never reach the public routes.
+    sqlx::query("UPDATE heartbeats SET response = 'SECRET-BODY' WHERE monitor_id = $1")
+        .bind(public)
+        .execute(&s.db)
+        .await
+        .unwrap_or_else(|e| panic!("response: {e:?}"));
+    let maintenance: i64 = sqlx::query_scalar(
+        "INSERT INTO maintenance (title, strategy) VALUES ('Upgrade', 'manual') RETURNING id",
+    )
+    .fetch_one(&s.db)
+    .await
+    .unwrap_or_else(|e| panic!("maintenance: {e:?}"));
+    sqlx::query(
+        "INSERT INTO maintenance_status_pages (maintenance_id, status_page_id)
+         SELECT $1, id FROM status_pages WHERE slug = $2",
+    )
+    .bind(maintenance)
+    .bind(&slug)
+    .execute(&s.db)
+    .await
+    .unwrap_or_else(|e| panic!("maintenance page: {e:?}"));
+
+    let r = get(&s, &format!("/api/status-page/{}/", slug.to_uppercase())).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.headers["cache-control"], "no-store");
     let j = r.json();
-    assert_eq!(j["config"]["slug"], slug.as_str());
-    assert_eq!(j["config"]["icon"], "/icon.svg");
-    let groups = j["config"]["groups"].as_array().expect("groups");
+    let config = &j["config"];
+    assert_eq!(config["slug"], slug.as_str());
+    assert_eq!(config["id"], 0, "the numeric id is not public");
+    assert_eq!(config["icon"], "/icon.svg");
+    assert_eq!(config["analytics_type"], "umami");
+    assert_eq!(config["analytics_id"], "site-1");
+    assert_eq!(config["analytics_script_url"], "https://u.example/s.js");
+    assert_eq!(config["show_only_last_heartbeat"], true);
+    assert_eq!(config["rss_title"], Value::Null);
+    let groups = config["groups"].as_array().expect("groups");
     assert_eq!(groups.len(), 1, "private groups are hidden");
-    assert_eq!(groups[0]["monitors"][0]["monitor_id"], public);
-    assert_eq!(groups[0]["monitors"][0]["url"], "https://custom");
+    let m = &groups[0]["monitors"][0];
+    assert_eq!(m["monitor_id"], public);
+    assert_eq!(m["url"], "https://custom");
+    assert!(m.get("custom_url").is_none());
+    assert_eq!(m["type"], "http");
+    assert_eq!(
+        m["cert_valid"], false,
+        "no TLS info yet (upstream validCert)"
+    );
+    assert_eq!(m["cert_expiry_days"], Value::Null);
     assert_eq!(j["incidents"][0]["title"], "Outage");
-    assert!(j["maintenance"].as_array().is_some());
+    let mt = &j["maintenance"][0];
+    assert_eq!(mt["title"], "Upgrade");
+    assert_eq!(mt["status"], "under-maintenance");
+    assert!(mt["timeslots"].is_array());
+    assert!(mt["timezone_offset"].is_string());
+    assert_eq!(mt["status_page_ids"], serde_json::json!([]));
+    assert_eq!(mt["monitor_ids"], serde_json::json!([]));
+    assert!(!r.body.contains("SECRET-BODY"));
 
     let r = get(&s, &format!("/api/status-page/heartbeat/{slug}")).await;
     assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.headers["cache-control"], "no-store");
+    assert!(!r.body.contains("SECRET-BODY"));
     let j = r.json();
     assert_eq!(j["heartbeatList"][public.to_string()][0]["status"], 1);
     assert_eq!(
@@ -258,6 +358,123 @@ async fn published_status_page_json_and_heartbeats() {
             .contains(&format!("<link>http://localhost:3001/status/{slug}</link>"))
     );
     assert!(r.body.contains("All Systems Operational"));
+
+    // `rss_title` replaces the title; behind a trusted proxy the link takes the forwarded scheme and host.
+    exec(
+        &s.db,
+        "UPDATE status_pages SET rss_title = 'Custom Feed' WHERE slug = $1",
+        &slug,
+    )
+    .await;
+    let forwarded = [
+        ("x-forwarded-proto", "https, http"),
+        ("x-forwarded-host", "status.example"),
+    ];
+    let r = request(&s, "GET", &format!("/status/{slug}/rss"), &forwarded).await;
+    assert!(r.body.contains("<title>Custom Feed</title>"), "{}", r.body);
+    assert!(r.body.contains("<link>http://localhost:3001/status/"));
+    set(&s.db, "trustProxy", Value::Bool(true)).await;
+    let r = request(&s, "GET", &format!("/status/{slug}/rss"), &forwarded).await;
+    set(&s.db, "trustProxy", Value::Bool(false)).await;
+    assert!(
+        r.body.contains(&format!(
+            "<link>https://status.example/status/{slug}</link>"
+        )),
+        "{}",
+        r.body
+    );
+}
+
+/// Revision 3: server-rendered head for status pages, the entry page and the SPA fallback.
+#[tokio::test]
+async fn status_page_html_and_entry_page() {
+    let s = state().await;
+    let m = monitor(&s.db, "http", true, None).await;
+    let slug = page(&s.db, true, m, m).await;
+    exec(
+        &s.db,
+        "UPDATE status_pages SET title = 'Shop <Status>', description = 'All **good** <b>here</b>', icon = '/upload/logo.png',
+         analytics_type = 'google', analytics_id = 'G-TEST' WHERE slug = $1",
+        &slug,
+    )
+    .await;
+
+    let r = get(&s, &format!("/status/{}", slug.to_uppercase())).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.headers["content-type"], "text/html; charset=utf-8");
+    assert_eq!(r.headers["cache-control"], "no-store");
+    for part in [
+        "<title>Shop &lt;Status&gt;</title>".to_string(),
+        "<meta name=\"description\" content=\"All **good** here\">".to_string(),
+        "<meta property=\"og:title\" content=\"Shop &lt;Status&gt;\">".to_string(),
+        "<meta property=\"og:type\" content=\"website\">".to_string(),
+        "<link rel=\"icon\" href=\"/upload/logo.png\">".to_string(),
+        format!("<link rel=\"manifest\" href=\"/api/status-page/{slug}/manifest.json\">"),
+        "<script id=\"ruptime-analytics\" async src=\"https://www.googletagmanager.com/gtag/js?id=G-TEST\">".to_string(),
+        // The SPA still boots.
+        "<link rel=\"stylesheet\" href=\"/style-test.css\">".to_string(),
+        "import init from '/ruptime-web-test.js';".to_string(),
+    ] {
+        assert!(r.body.contains(&part), "missing {part} in {}", r.body);
+    }
+    assert!(!r.body.contains("favicon.ico"));
+
+    let index = std::fs::read_to_string("tests/fixtures/web/index.html").expect("fixture");
+    for uri in [
+        format!("/status/{}", unique("missing")),
+        format!("/status/{}", page(&s.db, false, m, m).await),
+    ] {
+        let r = get(&s, &uri).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(r.body, index);
+    }
+    // Slug "default" may or may not exist in the shared database; both answers are HTML.
+    for uri in ["/status", "/status/", "/status-page"] {
+        let r = get(&s, uri).await;
+        assert!(
+            matches!(r.status, StatusCode::OK | StatusCode::NOT_FOUND),
+            "{uri}"
+        );
+        assert!(r.body.starts_with("<!doctype html>"), "{uri}");
+    }
+
+    use axum::response::IntoResponse;
+    let res = ruptime_public::spa_index(axum::extract::State(s.clone()))
+        .await
+        .into_response();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["cache-control"], "no-cache");
+    assert_eq!(res.headers()["content-type"], "text/html; charset=utf-8");
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .expect("body");
+    assert_eq!(body, index.as_bytes());
+
+    // GET /: a mapped domain serves its page without a redirect.
+    let domain = format!("{}.example", unique("host"));
+    sqlx::query("INSERT INTO status_page_domains (status_page_id, domain) SELECT id, $1 FROM status_pages WHERE slug = $2")
+        .bind(&domain)
+        .bind(&slug)
+        .execute(&s.db)
+        .await
+        .unwrap_or_else(|e| panic!("domain: {e:?}"));
+    let r = request(&s, "GET", "/", &[("host", &format!("{domain}:8443"))]).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.body.contains("<title>Shop &lt;Status&gt;</title>"));
+
+    // Otherwise the entry page setting decides (global, so both cases live here).
+    set(&s.db, "entryPage", Value::from("statusPage-shop")).await;
+    let r = get(&s, "/").await;
+    set(&s.db, "entryPage", Value::from("dashboard")).await;
+    assert_eq!(r.status, StatusCode::FOUND);
+    assert_eq!(r.headers["location"], "/status/shop");
+    let r = get(&s, "/").await;
+    assert_eq!(r.status, StatusCode::FOUND);
+    assert_eq!(r.headers["location"], "/dashboard");
+
+    let r = get(&s, "/.well-known/change-password").await;
+    assert_eq!(r.status, StatusCode::FOUND);
+    assert_eq!(r.headers["location"], "/settings/security");
 }
 
 #[tokio::test]
@@ -267,7 +484,6 @@ async fn unpublished_or_missing_status_page_is_404() {
     let slug = page(&s.db, false, m, m).await;
     for uri in [
         format!("/api/status-page/{slug}"),
-        format!("/api/status-page/heartbeat/{slug}"),
         format!("/api/status-page/{}", unique("missing")),
     ] {
         let r = get(&s, &uri).await;
@@ -281,6 +497,15 @@ async fn unpublished_or_missing_status_page_is_404() {
         get(&s, &format!("/status/{slug}/rss")).await.status,
         StatusCode::NOT_FOUND
     );
+    // upstream answers empty lists for a slug it does not know.
+    for slug in [slug, unique("missing")] {
+        let r = get(&s, &format!("/api/status-page/heartbeat/{slug}")).await;
+        assert_eq!(r.status, StatusCode::OK);
+        assert_eq!(
+            r.json(),
+            serde_json::json!({ "heartbeatList": {}, "uptimeList": {} })
+        );
+    }
 }
 
 #[tokio::test]
@@ -341,6 +566,40 @@ async fn monitor_badges() {
 
     let r = get(&s, &format!("/api/badge/{public}/uptime/5x")).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
+
+    // Windows in upstream's units, with its limits and error bodies.
+    for (uri, label) in [
+        ("uptime/60m", "Uptime (60h): "),
+        ("uptime/720", "Uptime (720h): "),
+        ("uptime/1y", "Uptime (1h): "),
+        ("ping/30d/", "Avg. Ping (30h): "),
+    ] {
+        let r = get(&s, &format!("/api/badge/{public}/{uri}")).await;
+        assert_eq!(r.status, StatusCode::OK, "{uri}: {}", r.body);
+        assert_eq!(r.headers["cache-control"], "no-store");
+        assert!(
+            r.body.contains(&format!("aria-label=\"{label}")),
+            "{uri}: {}",
+            r.body
+        );
+    }
+    for (uri, msg) in [
+        ("uptime/721h", "The maximum number of hours is 720"),
+        ("uptime/1441m", "The maximum number of minutes is 1440"),
+        ("ping/366d", "The maximum number of days is 365"),
+        ("ping/2y", "The maximum number of days is 365"),
+        ("avg-response/abc", "Invalid duration: NaNh"),
+    ] {
+        let r = get(&s, &format!("/api/badge/{public}/{uri}")).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{uri}");
+        assert_eq!(
+            r.json(),
+            serde_json::json!({ "status": "fail", "msg": msg }),
+            "{uri}"
+        );
+    }
+    let r = get(&s, &format!("/api/badge/{public}/status/")).await;
+    assert_eq!(r.status, StatusCode::OK);
 }
 
 /// Settings are global, so every /metrics assertion lives in this one test.
@@ -379,6 +638,43 @@ async fn metrics_gate_auth_and_format() {
     assert_eq!(r.headers["www-authenticate"], "Basic");
     // "x:uk1_bogus" in base64: not a valid API key.
     let r = send(&s, "GET", "/metrics", Some("Basic eDp1azFfYm9ndXM=")).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+
+    // API keys off (upstream `apiAuth`): the dashboard user name and password.
+    use base64::Engine;
+    let basic = |user: &str, password: &str| {
+        let creds = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"));
+        format!("Basic {creds}")
+    };
+    let user = unique("admin");
+    exec(
+        &s.db,
+        "INSERT INTO users (username, password_hash) VALUES ($1, 'x')",
+        &user,
+    )
+    .await;
+    ruptime_auth::reset_password(&s.db, Some(&user), "Corr3ct-horse-battery")
+        .await
+        .unwrap_or_else(|e| panic!("password: {e:?}"));
+    set("apiKeysEnabled", false).await;
+    let ok = basic(&user, "Corr3ct-horse-battery");
+    assert_eq!(
+        send(&s, "GET", "/metrics", Some(&ok)).await.status,
+        StatusCode::OK
+    );
+    for bad in [
+        basic(&user, "wrong"),
+        basic("nobody", "Corr3ct-horse-battery"),
+    ] {
+        assert_eq!(
+            send(&s, "GET", "/metrics", Some(&bad)).await.status,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    // API keys on: the password must be an API key, the user's password no longer works.
+    set("apiKeysEnabled", true).await;
+    let r = send(&s, "GET", "/metrics", Some(&ok)).await;
+    set("apiKeysEnabled", false).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
 
     set("disableAuth", true).await;

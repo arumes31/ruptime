@@ -103,8 +103,16 @@ fn duration_param(path: &HashMap<String, String>) -> String {
     }
 }
 
-/// upstream `UptimeCalculator.getDataByDuration` units, converted to the hours ruptime-engine takes.
-fn duration_hours(duration: &str) -> Result<i64, Fail> {
+/// A badge window in the unit of upstream's bucket tier (`UptimeCalculator.getData(num, type)`).
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Window {
+    Minutes(i64),
+    Hours(i64),
+    Days(i64),
+}
+
+/// upstream `UptimeCalculator.getDataByDuration`, with the limits and error texts of `getData`.
+fn window(duration: &str) -> Result<Window, Fail> {
     let split = duration.len().saturating_sub(1);
     let (num, unit) = (
         duration.get(..split).unwrap_or(""),
@@ -113,25 +121,50 @@ fn duration_hours(duration: &str) -> Result<i64, Fail> {
     if num.is_empty() || !num.bytes().all(|b| b.is_ascii_digit()) {
         return Err(Fail(format!("Invalid duration: {duration}")));
     }
-    let n: i64 = num
-        .parse()
-        .map_err(|_| Fail(format!("Invalid duration: {duration}")))?;
-    let hours = match unit {
-        // shortcut: ruptime-engine works in whole hours, so minute windows round up to the next hour.
-        // (minute windows need a minute-based engine API; see the public agent's report)
-        "m" => Some(n / 60 + i64::from(n % 60 != 0)),
-        "h" => Some(n),
-        "d" => n.checked_mul(24),
-        "w" => n.checked_mul(7 * 24),
-        "M" => n.checked_mul(30 * 24),
-        "y" => n.checked_mul(365 * 24),
+    // All digits, so only an overflow fails; it is beyond every limit anyway.
+    let n: i64 = num.parse().unwrap_or(i64::MAX);
+    let days = |factor: i64| Window::Days(n.saturating_mul(factor));
+    let w = match unit {
+        "m" => Window::Minutes(n),
+        "h" => Window::Hours(n),
+        "d" => days(1),
+        "w" => days(7),
+        "M" => days(30),
+        "y" => days(365),
         _ => {
             return Err(Fail(format!(
                 "Unsupported unit ({unit}) for badge duration {duration}"
             )));
         }
     };
-    hours.ok_or_else(|| Fail(format!("Invalid duration: {duration}")))
+    let (value, unit, max) = match w {
+        Window::Minutes(v) => (v, "minutes", 1440),
+        Window::Hours(v) => (v, "hours", 720),
+        Window::Days(v) => (v, "days", 365),
+    };
+    if value > max {
+        return Err(Fail(format!("The maximum number of {unit} is {max}")));
+    }
+    Ok(w)
+}
+
+// The engine wants at least one bucket; upstream's empty window of 0 reads the same last bucket.
+async fn window_uptime(db: &PgPool, id: i64, w: Window) -> anyhow::Result<f64> {
+    use ruptime_engine::uptime::{uptime, uptime_days, uptime_minutes};
+    match w {
+        Window::Minutes(n) => uptime_minutes(db, id, n.max(1)).await,
+        Window::Hours(n) => uptime(db, id, n).await,
+        Window::Days(n) => uptime_days(db, id, n.max(1)).await,
+    }
+}
+
+async fn window_ping(db: &PgPool, id: i64, w: Window) -> anyhow::Result<Option<f64>> {
+    use ruptime_engine::uptime::{avg_ping, avg_ping_days, avg_ping_minutes};
+    match w {
+        Window::Minutes(n) => avg_ping_minutes(db, id, n.max(1)).await,
+        Window::Hours(n) => avg_ping(db, id, n).await,
+        Window::Days(n) => avg_ping_days(db, id, n.max(1)).await,
+    }
 }
 
 /// The label text before the unit (`requestedDuration.slice(0, -1)`), so "7d" reads "7" like upstream.
@@ -201,9 +234,7 @@ pub async fn uptime(
             .map(|s| parse_float(s).unwrap_or(f64::NAN));
         let uptime = match override_value {
             Some(u) => u,
-            None => {
-                ruptime_engine::uptime::uptime(&state.db, id, duration_hours(&duration)?).await?
-            }
+            None => window_uptime(&state.db, id, window(&duration)?).await?,
         };
         let default_label = format!(
             "Uptime ({}{})",
@@ -242,8 +273,7 @@ pub async fn ping(
     let duration = duration_param(&path);
     let mut v = Values::na(style);
     if is_monitor_public(&state.db, id).await? {
-        let avg =
-            ruptime_engine::uptime::avg_ping(&state.db, id, duration_hours(&duration)?).await?;
+        let avg = window_ping(&state.db, id, window(&duration)?).await?;
         let value = p("value")
             .filter(|s| !s.is_empty())
             .map(parse_float)
@@ -404,13 +434,27 @@ mod tests {
 
     #[test]
     fn durations() {
-        assert_eq!(duration_hours("24h").ok(), Some(24));
-        assert_eq!(duration_hours("30d").ok(), Some(720));
-        assert_eq!(duration_hours("1y").ok(), Some(8760));
-        assert!(duration_hours("h").is_err());
-        assert!(duration_hours("5x").is_err());
-        assert!(duration_hours("9223372036854775807d").is_err());
-        assert_eq!(duration_hours("90m").ok(), Some(2));
+        let msg = |d| window(d).map_err(|f| f.0);
+        assert_eq!(msg("24h"), Ok(Window::Hours(24)));
+        assert_eq!(msg("720h"), Ok(Window::Hours(720)));
+        assert_eq!(msg("90m"), Ok(Window::Minutes(90)));
+        assert_eq!(msg("30d"), Ok(Window::Days(30)));
+        assert_eq!(msg("2w"), Ok(Window::Days(14)));
+        assert_eq!(msg("12M"), Ok(Window::Days(360)));
+        assert_eq!(msg("1y"), Ok(Window::Days(365)));
+        let err = |d, text: &str| assert_eq!(msg(d), Err(text.to_string()), "{d}");
+        err("721h", "The maximum number of hours is 720");
+        err("1441m", "The maximum number of minutes is 1440");
+        err("366d", "The maximum number of days is 365");
+        err("2y", "The maximum number of days is 365");
+        err("9223372036854775807d", "The maximum number of days is 365");
+        err(
+            "99999999999999999999h",
+            "The maximum number of hours is 720",
+        );
+        err("h", "Invalid duration: h");
+        err("-1h", "Invalid duration: -1h");
+        err("5x", "Unsupported unit (x) for badge duration 5x");
         assert_eq!(duration_number("7d"), "7");
         let path = HashMap::from([("duration".to_string(), "48".to_string())]);
         assert_eq!(duration_param(&path), "48h");
