@@ -8,7 +8,7 @@ use ruptime_state::AppState;
 use sqlx::Row;
 
 use crate::Fail;
-use crate::status_page::{find_page, page_config, slug_for_request};
+use crate::status_page::{find_page, page_data, slug_for_request};
 
 /// `<web_dir>/index.html`, read once (a failed read is retried on the next request).
 async fn index_html(state: &AppState) -> std::io::Result<&'static str> {
@@ -62,12 +62,14 @@ async fn page_response(state: &AppState, slug: &str) -> Response {
     }
 }
 
-async fn render_page(state: &AppState, index: &str, slug: &str) -> sqlx::Result<Option<String>> {
+async fn render_page(state: &AppState, index: &str, slug: &str) -> anyhow::Result<Option<String>> {
     let Some(row) = find_page(&state.db, slug).await? else {
         return Ok(None);
     };
     let icon: Option<String> = row.try_get("icon")?;
-    Ok(Some(render(index, &page_config(&row)?, icon.as_deref())))
+    let data = page_data(&state.db, &row).await?;
+    let preload = serde_json::to_string(&data)?;
+    Ok(Some(render(index, &data.config, icon.as_deref(), &preload)))
 }
 
 /// GET /status/{slug}
@@ -130,9 +132,12 @@ fn esc(s: &str) -> String {
 
 /// JS string literal that is safe inside `<script>` (no `</script>`, `<!--` or `&` sequences).
 fn js(s: &str) -> String {
-    serde_json::Value::from(s)
-        .to_string()
-        .replace('<', "\\u003c")
+    script_safe(&serde_json::Value::from(s).to_string())
+}
+
+/// JSON that is safe inside `<script>`: `<`, `>` and `&` only occur inside JSON strings, where `\u` escapes keep them.
+fn script_safe(json: &str) -> String {
+    json.replace('<', "\\u003c")
         .replace('>', "\\u003e")
         .replace('&', "\\u0026")
 }
@@ -251,8 +256,9 @@ fn set_title(head: &mut String, title: &str) -> bool {
     }
 }
 
-/// `index` with the head of this status page: title, description, Open Graph, icon, manifest, analytics.
-fn render(index: &str, cfg: &StatusPage, icon: Option<&str>) -> String {
+/// `index` with the head of this status page: title, description, Open Graph, icon, manifest, analytics and
+/// `window.preloadData` (`preload` = the JSON of GET /api/status-page/{slug}).
+fn render(index: &str, cfg: &StatusPage, icon: Option<&str>, preload: &str) -> String {
     // ASCII lowercasing keeps byte offsets.
     let Some(head_end) = index.to_ascii_lowercase().find("</head>") else {
         return index.to_string();
@@ -286,6 +292,10 @@ fn render(index: &str, cfg: &StatusPage, icon: Option<&str>) -> String {
     head += &format!(
         "<meta property=\"og:title\" content=\"{title}\">\n<meta property=\"og:description\" content=\"{description}\">\n<meta property=\"og:type\" content=\"website\">\n"
     );
+    head += &format!(
+        "<script id=\"preload-data\" data-json=\"{{}}\">window.preloadData = {};</script>\n",
+        script_safe(preload)
+    );
     head + rest
 }
 
@@ -309,7 +319,12 @@ mod tests {
 
     #[test]
     fn head_is_rewritten_and_escaped() {
-        let out = render(INDEX, &cfg("none", "", None), None);
+        let out = render(
+            INDEX,
+            &cfg("none", "", None),
+            None,
+            r#"{"t":"</script><!--&"}"#,
+        );
         assert!(out.contains("<title>A &lt;b&gt; &amp; &quot;C&quot;</title>"));
         assert!(out.contains("<meta name=\"description\" content=\"Hello big world 1 &lt; 2\">"));
         assert!(!out.contains("content=\"old\""));
@@ -321,7 +336,9 @@ mod tests {
         assert!(
             out.contains("<meta property=\"og:description\" content=\"Hello big world 1 &lt; 2\">")
         );
-        assert!(out.contains("<meta property=\"og:type\" content=\"website\">\n</head>"));
+        assert!(out.contains(
+            "<meta property=\"og:type\" content=\"website\">\n<script id=\"preload-data\" data-json=\"{}\">window.preloadData = {\"t\":\"\\u003c/script\\u003e\\u003c!--\\u0026\"};</script>\n</head>"
+        ));
         assert!(
             out.contains("<link rel=\"manifest\" href=\"/api/status-page/main/manifest.json\">")
         );
@@ -337,7 +354,7 @@ mod tests {
 
     #[test]
     fn page_icon_replaces_the_default_icons() {
-        let out = render(INDEX, &cfg("none", "", None), Some("/upload/a\".png"));
+        let out = render(INDEX, &cfg("none", "", None), Some("/upload/a\".png"), "{}");
         assert!(out.contains("<link rel=\"icon\" href=\"/upload/a&quot;.png\">"));
         assert!(!out.contains("favicon.ico"));
         assert!(!out.contains("apple-touch-icon"));

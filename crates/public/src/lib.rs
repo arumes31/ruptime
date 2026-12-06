@@ -39,6 +39,10 @@ pub fn router() -> Router<AppState> {
         ),
         ("/api/status-page/{slug}/badge", get(status_page::badge)),
         (
+            "/api/status-page/{slug}/incident-history",
+            get(status_page::incident_history),
+        ),
+        (
             "/api/status-page/{slug}/manifest.json",
             get(status_page::manifest),
         ),

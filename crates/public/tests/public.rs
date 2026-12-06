@@ -414,6 +414,10 @@ async fn status_page_html_and_entry_page() {
         // The SPA still boots.
         "<link rel=\"stylesheet\" href=\"/style-test.css\">".to_string(),
         "import init from '/ruptime-web-test.js';".to_string(),
+        // upstream renderHTML: the page JSON preloaded, escaped for the script context.
+        "<script id=\"preload-data\" data-json=\"{}\">window.preloadData = {".to_string(),
+        r#""title":"Shop \u003cStatus\u003e""#.to_string(),
+        "\"title\":\"Outage\"".to_string(),
     ] {
         assert!(r.body.contains(&part), "missing {part} in {}", r.body);
     }
@@ -485,6 +489,8 @@ async fn unpublished_or_missing_status_page_is_404() {
     for uri in [
         format!("/api/status-page/{slug}"),
         format!("/api/status-page/{}", unique("missing")),
+        format!("/api/status-page/{slug}/incident-history"),
+        format!("/api/status-page/{}/incident-history", unique("missing")),
     ] {
         let r = get(&s, &uri).await;
         assert_eq!(r.status, StatusCode::NOT_FOUND, "{uri}");
@@ -506,6 +512,85 @@ async fn unpublished_or_missing_status_page_is_404() {
             serde_json::json!({ "heartbeatList": {}, "uptimeList": {} })
         );
     }
+}
+
+/// upstream `getIncidentHistory`: all incidents, newest first, 10 per page, cursor = last `created_date`.
+#[tokio::test]
+async fn incident_history_pages() {
+    let s = state().await;
+    let m = monitor(&s.db, "http", true, None).await;
+    let slug = page(&s.db, true, m, m).await;
+    // 11 older incidents next to the page's pinned "Outage"; resolved ones are history too.
+    sqlx::query(
+        "INSERT INTO incidents (status_page_id, title, resolved, pin, created_date)
+         SELECT p.id, 'old ' || n, n % 2 = 0, FALSE, now() - n * interval '1 minute'
+         FROM status_pages p, generate_series(1, 11) n WHERE p.slug = $1",
+    )
+    .bind(&slug)
+    .execute(&s.db)
+    .await
+    .unwrap_or_else(|e| panic!("incidents: {e:?}"));
+
+    let r = get(&s, &format!("/api/status-page/{slug}/incident-history")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.headers["cache-control"], "no-store");
+    let j = r.json();
+    let titles = |j: &Value| -> Vec<String> {
+        j["incidents"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|i| i["title"].as_str().unwrap_or("").to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut expected = vec!["Outage".to_string()];
+    expected.extend((1..=9).map(|n| format!("old {n}")));
+    assert_eq!(titles(&j), expected);
+    assert_eq!(
+        (j["ok"].clone(), j["total"].clone(), j["hasMore"].clone()),
+        (true.into(), 12.into(), true.into())
+    );
+    assert_eq!(j["nextCursor"], j["incidents"][9]["created_date"]);
+    assert_eq!(j["incidents"][2]["resolved"], true);
+
+    let cursor = j["nextCursor"].as_str().unwrap_or_default().to_string();
+    let r = get(
+        &s,
+        &format!("/api/status-page/{slug}/incident-history?cursor={cursor}"),
+    )
+    .await;
+    let j = r.json();
+    assert_eq!(titles(&j), ["old 10", "old 11"]);
+    assert_eq!(
+        (
+            j["total"].clone(),
+            j["hasMore"].clone(),
+            j["nextCursor"].clone()
+        ),
+        (12.into(), false.into(), Value::Null)
+    );
+
+    // upstream's database format works as a cursor too; garbage does not.
+    let created: chrono::DateTime<chrono::Utc> = cursor.parse().unwrap_or_default();
+    let db_format = created.format("%Y-%m-%d%%20%H:%M:%S%.6f");
+    let r = get(
+        &s,
+        &format!("/api/status-page/{slug}/incident-history?cursor={db_format}"),
+    )
+    .await;
+    assert_eq!(titles(&r.json()), ["old 10", "old 11"]);
+    let r = get(
+        &s,
+        &format!("/api/status-page/{slug}/incident-history?cursor=nope"),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        r.json(),
+        serde_json::json!({ "status": "fail", "msg": "Invalid cursor" })
+    );
 }
 
 #[tokio::test]

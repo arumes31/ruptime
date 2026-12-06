@@ -310,15 +310,14 @@ pub async fn summary(db: &PgPool, monitor_id: i64) -> anyhow::Result<UptimeSumma
     })
 }
 
-/// 0.0..=1.0 over the last `hours`.
+/// Upstream `getData(hours, "hour")` (badge `h` durations): 0.0..=1.0 over the last `hours`
+/// hourly buckets; errors beyond 720 ("The maximum number of hours is 720").
 pub async fn uptime(db: &PgPool, monitor_id: i64, hours: i64) -> anyhow::Result<f64> {
-    let (p, num) = tier(hours);
-    Ok(data(db, monitor_id, p, num).await?.uptime)
+    Ok(data(db, monitor_id, Period::Hour, hours).await?.uptime)
 }
 
 pub async fn avg_ping(db: &PgPool, monitor_id: i64, hours: i64) -> anyhow::Result<Option<f64>> {
-    let (p, num) = tier(hours);
-    Ok(data(db, monitor_id, p, num).await?.avg_ping)
+    Ok(data(db, monitor_id, Period::Hour, hours).await?.avg_ping)
 }
 
 /// Upstream `getData(minutes, "minute")`: minutely buckets; errors beyond 1440 ("The maximum

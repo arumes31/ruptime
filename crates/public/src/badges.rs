@@ -153,7 +153,7 @@ async fn window_uptime(db: &PgPool, id: i64, w: Window) -> anyhow::Result<f64> {
     use ruptime_engine::uptime::{uptime, uptime_days, uptime_minutes};
     match w {
         Window::Minutes(n) => uptime_minutes(db, id, n.max(1)).await,
-        Window::Hours(n) => uptime(db, id, n).await,
+        Window::Hours(n) => uptime(db, id, n.max(1)).await,
         Window::Days(n) => uptime_days(db, id, n.max(1)).await,
     }
 }
@@ -162,7 +162,7 @@ async fn window_ping(db: &PgPool, id: i64, w: Window) -> anyhow::Result<Option<f
     use ruptime_engine::uptime::{avg_ping, avg_ping_days, avg_ping_minutes};
     match w {
         Window::Minutes(n) => avg_ping_minutes(db, id, n.max(1)).await,
-        Window::Hours(n) => avg_ping(db, id, n).await,
+        Window::Hours(n) => avg_ping(db, id, n.max(1)).await,
         Window::Days(n) => avg_ping_days(db, id, n.max(1)).await,
     }
 }
@@ -313,7 +313,7 @@ pub async fn avg_response(
     let public = is_monitor_public(&state.db, id).await?;
     let hours = if public { hours.map_err(Fail)? } else { 24 };
     let avg = if public {
-        ruptime_engine::uptime::avg_ping(&state.db, id, hours)
+        ruptime_engine::uptime::avg_ping(&state.db, id, hours.max(1))
             .await?
             .filter(|a| *a != 0.0)
     } else {

@@ -920,6 +920,35 @@ async fn empty_window_falls_back_to_coarser_tables() -> anyhow::Result<()> {
         err(uptime::uptime_days(db, m.id, 366).await),
         "The maximum number of days is 365"
     );
+    assert_eq!(
+        err(uptime::uptime(db, m.id, 721).await),
+        "The maximum number of hours is 720"
+    );
+    Ok(())
+}
+
+/// Badge `h` durations read hourly buckets (upstream `getData(n, "hour")`), not minutely ones.
+#[tokio::test]
+async fn hour_windows_read_hourly_buckets() -> anyhow::Result<()> {
+    use ruptime_engine::uptime;
+    let (state, _) = setup().await?;
+    let db = &state.db;
+    let m = monitor(db, "fake", 0, 0, false).await?;
+    let now = chrono::Utc::now();
+    uptime::record(db, m.id, Status::Up, Some(10.0), now).await?;
+    // A DOWN hour 5 hours ago that only the hourly table still has.
+    let old = now.timestamp() - 5 * 3600;
+    sqlx::query(
+        "INSERT INTO stat_hourly (monitor_id, timestamp, up, down, ping) VALUES ($1, $2, 0, 1, 0)",
+    )
+    .bind(m.id)
+    .bind(old - old.rem_euclid(3600))
+    .execute(db)
+    .await?;
+    assert_eq!(uptime::uptime_minutes(db, m.id, 1440).await?, 1.0);
+    assert_eq!(uptime::uptime(db, m.id, 24).await?, 0.5);
+    assert_eq!(uptime::uptime(db, m.id, 2).await?, 1.0);
+    assert_eq!(uptime::avg_ping(db, m.id, 24).await?, Some(10.0));
     Ok(())
 }
 

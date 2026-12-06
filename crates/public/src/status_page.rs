@@ -15,7 +15,7 @@ use ruptime_core::{
 use ruptime_state::AppState;
 use serde_json::{Value, json};
 use sqlx::postgres::PgRow;
-use sqlx::{PgPool, Row};
+use sqlx::{AssertSqlSafe, PgPool, Row};
 
 use crate::badges::{DEFAULT_STYLE, DOWN_COLOR, UP_COLOR, Values, svg_response};
 use crate::{Fail, Params, heartbeat_from_row, latest_heartbeat, param, setting_is_true, tls_info};
@@ -230,30 +230,99 @@ async fn public_groups(
     Ok(out)
 }
 
+const INCIDENT_COLUMNS: &str =
+    "id, status_page_id, title, content, style, pin, resolved, created_date, last_updated_date";
+
+fn incident_from_row(r: &PgRow) -> sqlx::Result<Incident> {
+    Ok(Incident {
+        id: r.try_get("id")?,
+        status_page_id: r.try_get("status_page_id")?,
+        title: r.try_get("title")?,
+        content: r.try_get("content")?,
+        style: r.try_get("style")?,
+        pin: r.try_get("pin")?,
+        resolved: r.try_get("resolved")?,
+        created_date: r.try_get("created_date")?,
+        last_updated_date: r.try_get("last_updated_date")?,
+    })
+}
+
 /// Pinned, unresolved incidents, newest first.
 async fn incidents(db: &PgPool, page_id: i64) -> sqlx::Result<Vec<Incident>> {
-    let rows = sqlx::query(
-        "SELECT id, status_page_id, title, content, style, pin, resolved, created_date, last_updated_date
-         FROM incidents WHERE status_page_id = $1 AND pin AND NOT resolved ORDER BY created_date DESC",
-    )
+    sqlx::query(AssertSqlSafe(format!(
+        "SELECT {INCIDENT_COLUMNS} FROM incidents WHERE status_page_id = $1 AND pin AND NOT resolved ORDER BY created_date DESC"
+    )))
     .bind(page_id)
     .fetch_all(db)
-    .await?;
-    rows.iter()
-        .map(|r| {
-            Ok(Incident {
-                id: r.try_get("id")?,
-                status_page_id: r.try_get("status_page_id")?,
-                title: r.try_get("title")?,
-                content: r.try_get("content")?,
-                style: r.try_get("style")?,
-                pin: r.try_get("pin")?,
-                resolved: r.try_get("resolved")?,
-                created_date: r.try_get("created_date")?,
-                last_updated_date: r.try_get("last_updated_date")?,
-            })
+    .await?
+    .iter()
+    .map(incident_from_row)
+    .collect()
+}
+
+/// upstream `INCIDENT_PAGE_SIZE` (src/util.ts).
+const INCIDENT_PAGE_SIZE: i64 = 10;
+
+/// A cursor as our JSON writes `createdDate` (RFC 3339) or as upstream's database does (`YYYY-MM-DD HH:mm:ss`, UTC).
+fn parse_cursor(s: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(s)
+        .map(|t| t.with_timezone(&Utc))
+        .or_else(|_| {
+            chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.f").map(|t| t.and_utc())
         })
-        .collect()
+        .ok()
+}
+
+/// GET /api/status-page/{slug}/incident-history?cursor= (upstream `getIncidentHistory`): every incident of
+/// the page, newest first, `INCIDENT_PAGE_SIZE` per page; `cursor` is the `created_date` of the last one seen.
+pub async fn incident_history(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+    Query(q): Params,
+) -> Result<Json<Value>, Fail> {
+    let db = &state.db;
+    let row = find_page(db, &slug)
+        .await?
+        .ok_or_else(|| Fail(NOT_FOUND.into()))?;
+    let page_id: i64 = row.try_get("id")?;
+    let cursor = match param(&q, "cursor").filter(|c| !c.is_empty()) {
+        Some(c) => Some(parse_cursor(c).ok_or_else(|| Fail("Invalid cursor".into()))?),
+        None => None,
+    };
+    let list: Vec<Incident> = sqlx::query(AssertSqlSafe(format!(
+        "SELECT {INCIDENT_COLUMNS} FROM incidents WHERE status_page_id = $1 AND ($2::timestamptz IS NULL OR created_date < $2)
+         ORDER BY created_date DESC, id DESC LIMIT $3"
+    )))
+    .bind(page_id)
+    .bind(cursor)
+    .bind(INCIDENT_PAGE_SIZE)
+    .fetch_all(db)
+    .await?
+    .iter()
+    .map(incident_from_row)
+    .collect::<sqlx::Result<_>>()?;
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM incidents WHERE status_page_id = $1")
+        .bind(page_id)
+        .fetch_one(db)
+        .await?;
+    let mut next_cursor = None;
+    if let Some(last) = list.last().and_then(|i| i.created_date) {
+        let more: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM incidents WHERE status_page_id = $1 AND created_date < $2)",
+        )
+        .bind(page_id)
+        .bind(last)
+        .fetch_one(db)
+        .await?;
+        next_cursor = more.then_some(last);
+    }
+    Ok(Json(json!({
+        "ok": true,
+        "incidents": list,
+        "total": total,
+        "nextCursor": next_cursor,
+        "hasMore": next_cursor.is_some(),
+    })))
 }
 
 /// Maintenance windows of the page that are under maintenance right now (upstream `getMaintenanceList`).
@@ -297,7 +366,7 @@ async fn active_maintenance(db: &PgPool, page_id: i64) -> anyhow::Result<Vec<Mai
     Ok(out)
 }
 
-async fn page_data(db: &PgPool, row: &PgRow) -> anyhow::Result<PublicStatusPage> {
+pub(crate) async fn page_data(db: &PgPool, row: &PgRow) -> anyhow::Result<PublicStatusPage> {
     let id: i64 = row.try_get("id")?;
     let mut config = page_config(row)?;
     config.groups = public_groups(db, id, &config).await?;

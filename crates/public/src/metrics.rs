@@ -56,19 +56,30 @@ pub async fn metrics(
 
 /// Failed Basic-auth attempts per client IP: at most 60 a minute (upstream `apiRateLimiter`), so bad
 /// attempts cannot keep the argon2 check busy. Over the limit the request gets 401 without a check.
-struct FailedAuth(Mutex<HashMap<Option<IpAddr>, (Instant, u32)>>);
+/// The `Instant` is the last pruning of expired windows.
+struct FailedAuth(Mutex<(Attempts, Instant)>);
+
+/// Per IP: window start and attempts counted in it.
+type Attempts = HashMap<Option<IpAddr>, (Instant, u32)>;
 
 const MAX_FAILURES: u32 = 60;
 const WINDOW: Duration = Duration::from_secs(60);
 
-static FAILED_AUTH: LazyLock<FailedAuth> = LazyLock::new(|| FailedAuth(Mutex::new(HashMap::new())));
+static FAILED_AUTH: LazyLock<FailedAuth> = LazyLock::new(FailedAuth::new);
 
 impl FailedAuth {
+    fn new() -> Self {
+        FailedAuth(Mutex::new((HashMap::new(), Instant::now())))
+    }
+
     /// Records an attempt and returns its window start; `None` when the IP is at the limit (nothing recorded).
     fn try_attempt(&self, ip: Option<IpAddr>, now: Instant) -> Option<Instant> {
-        let mut map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if map.len() > 10_000 {
+        let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (map, pruned) = &mut *guard;
+        // Expired windows go once per window: an entry is scanned at most twice, so O(1) amortised.
+        if now.duration_since(*pruned) >= WINDOW {
             map.retain(|_, (start, _)| now.duration_since(*start) < WINDOW);
+            *pruned = now;
         }
         let entry = map.entry(ip).or_insert((now, 0));
         if now.duration_since(entry.0) >= WINDOW {
@@ -83,8 +94,8 @@ impl FailedAuth {
 
     /// A successful login does not count against the limit; only the window that counted it is refunded.
     fn succeeded(&self, ip: Option<IpAddr>, window: Instant) {
-        let mut map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(entry) = map.get_mut(&ip).filter(|e| e.0 == window) {
+        let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = guard.0.get_mut(&ip).filter(|e| e.0 == window) {
             entry.1 = entry.1.saturating_sub(1);
         }
     }
@@ -285,8 +296,9 @@ async fn render(db: &PgPool) -> anyhow::Result<String> {
         }
 
         let summary = ruptime_engine::uptime::summary(db, id).await?;
-        let avg_30d = ruptime_engine::uptime::avg_ping(db, id, 720).await?;
-        let avg_1y = ruptime_engine::uptime::avg_ping(db, id, 8760).await?;
+        // upstream get30Day / get1Year: daily buckets.
+        let avg_30d = ruptime_engine::uptime::avg_ping_days(db, id, 30).await?;
+        let avg_1y = ruptime_engine::uptime::avg_ping_days(db, id, 365).await?;
         for (window, ping) in [
             ("1d", summary.avg_ping_24h),
             ("30d", avg_30d),
@@ -344,7 +356,7 @@ mod tests {
 
     #[test]
     fn failed_auth_limit() {
-        let limiter = FailedAuth(Mutex::new(HashMap::new()));
+        let limiter = FailedAuth::new();
         let ip = Some(IpAddr::from([10, 0, 0, 1]));
         let t0 = Instant::now();
         for _ in 0..MAX_FAILURES {
@@ -359,8 +371,12 @@ mod tests {
                 .try_attempt(Some(IpAddr::from([10, 0, 0, 2])), t0)
                 .is_some()
         );
+        let len = || limiter.0.lock().map(|g| g.0.len()).unwrap_or_default();
+        assert_eq!(len(), 2);
         let t1 = t0 + WINDOW;
         assert_eq!(limiter.try_attempt(ip, t1), Some(t1));
+        // A window later the expired entry of 10.0.0.2 is pruned.
+        assert_eq!(len(), 1);
         // A late success from the old window must not refund the new one.
         limiter.succeeded(ip, t0);
         for _ in 1..MAX_FAILURES {
