@@ -46,6 +46,11 @@ pub fn router() -> Router<AppState> {
             "/api/status-page/{slug}/manifest.json",
             get(status_page::manifest),
         ),
+    ]
+    .into_iter()
+    .fold(Router::new(), |r, (path, m)| add(r, path, m));
+    // upstream calls `allowAllOrigin` before anything else in every monitor badge route, errors included.
+    let badges = [
         ("/api/badge/{id}/status", get(badges::status)),
         ("/api/badge/{id}/uptime", get(badges::uptime)),
         ("/api/badge/{id}/uptime/{duration}", get(badges::uptime)),
@@ -61,7 +66,10 @@ pub fn router() -> Router<AppState> {
     ]
     .into_iter()
     .fold(Router::new(), |r, (path, m)| add(r, path, m))
-    .layer(axum::middleware::map_response(no_store));
+    .layer(axum::middleware::map_response(allow_all_origin));
+    let cached = cached
+        .merge(badges)
+        .layer(axum::middleware::map_response(no_store));
     [
         ("/api/entry", get(status_page::entry)),
         ("/api/entry-page", get(status_page::entry_page)),
@@ -73,6 +81,21 @@ pub fn router() -> Router<AppState> {
     .into_iter()
     .fold(cached, |r, (path, m)| add(r, path, m))
     .route("/", get(html::root))
+    // only the trailing-slash form: upstream answered it like an unknown push token (compat replay)
+    .route("/api/push/", any(push::push_without_token))
+}
+
+async fn allow_all_origin(mut res: Response) -> Response {
+    let h = res.headers_mut();
+    h.insert(
+        axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        axum::http::HeaderValue::from_static("*"),
+    );
+    h.insert(
+        axum::http::header::ACCESS_CONTROL_ALLOW_METHODS,
+        axum::http::HeaderValue::from_static("GET, PUT, POST, DELETE, OPTIONS"),
+    );
+    res
 }
 
 async fn no_store(mut res: Response) -> Response {

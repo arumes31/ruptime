@@ -677,12 +677,22 @@ async fn monitor_badges() {
     ] {
         let r = get(&s, &format!("/api/badge/{public}/{uri}")).await;
         assert_eq!(r.status, StatusCode::FORBIDDEN, "{uri}");
+        // upstream sets allowAllOrigin before validating, so errors carry it too
+        assert_eq!(r.headers["access-control-allow-origin"], "*", "{uri}");
         assert_eq!(
             r.json(),
             serde_json::json!({ "status": "fail", "msg": msg }),
             "{uri}"
         );
     }
+    let r = get(&s, "/api/push/").await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        r.json(),
+        serde_json::json!({ "ok": false, "msg": "Monitor not found or not active." })
+    );
+    let r = get(&s, "/status/no-such-page/rss").await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
     let r = get(&s, &format!("/api/badge/{public}/status/")).await;
     assert_eq!(r.status, StatusCode::OK);
 }

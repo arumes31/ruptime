@@ -32,6 +32,15 @@ pub async fn push(
     }
 }
 
+/// `/api/push/` with an empty token: upstream matches it and finds no monitor.
+pub async fn push_without_token() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({ "ok": false, "msg": "Monitor not found or not active." })),
+    )
+        .into_response()
+}
+
 /// An error whose message upstream shows to the pusher; anything else is internal.
 #[derive(Debug)]
 struct Expected(String);

@@ -48,6 +48,14 @@ pub async fn spa_index(State(state): State<AppState>) -> Response {
     }
 }
 
+/// The plain index with 404, as upstream's SPA fallback answers routes it does not serve.
+pub(crate) async fn not_found_index(state: &AppState) -> Response {
+    match index_html(state).await {
+        Ok(index) => html(StatusCode::NOT_FOUND, "no-store", index.to_string()),
+        Err(e) => index_error(&e),
+    }
+}
+
 /// upstream `handleStatusPageResponse`: the page's HTML, or the plain index with 404.
 async fn page_response(state: &AppState, slug: &str) -> Response {
     let index = match index_html(state).await {

@@ -537,7 +537,8 @@ pub fn percentage_to_color(p: f64) -> String {
     if !p.is_finite() {
         return "#999".into();
     }
-    let h = (p * 80.0 + 10.0).rem_euclid(360.0) / 360.0;
+    // chroma-js hsl2rgb: no hue normalisation, each channel offset is wrapped once (out-of-range hues go dark).
+    let h = (p * 80.0 + 10.0) / 360.0;
     let (s, l) = (0.9, 0.4);
     let q = if l < 0.5 {
         l * (1.0 + s)
@@ -546,7 +547,13 @@ pub fn percentage_to_color(p: f64) -> String {
     };
     let p2 = 2.0 * l - q;
     let channel = |t: f64| {
-        let t = t.rem_euclid(1.0);
+        let t = if t < 0.0 {
+            t + 1.0
+        } else if t > 1.0 {
+            t - 1.0
+        } else {
+            t
+        };
         let v = if t < 1.0 / 6.0 {
             p2 + (q - p2) * 6.0 * t
         } else if t < 0.5 {
@@ -674,6 +681,8 @@ mod tests {
     fn percentage_colors_match_chroma() {
         assert_eq!(percentage_to_color(1.0), "#66c20a");
         assert_eq!(percentage_to_color(0.0), "#c2290a");
+        // upstream `?value=99` (chroma-js wraps the channel offset once)
+        assert_eq!(percentage_to_color(99.0), "#0a0a0a");
     }
 
     #[test]

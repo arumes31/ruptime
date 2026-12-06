@@ -43,7 +43,7 @@ impl Values {
 }
 
 /// Render as `image/svg+xml`; an invalid style becomes upstream's 403 error JSON.
-pub fn svg_response(v: &Values, cors: bool) -> Result<Response, Fail> {
+pub fn svg_response(v: &Values) -> Result<Response, Fail> {
     let svg = make_badge(&Badge {
         label: &v.label,
         message: &v.message,
@@ -52,27 +52,11 @@ pub fn svg_response(v: &Values, cors: bool) -> Result<Response, Fail> {
         style: &v.style,
     })
     .map_err(Fail)?;
-    let mut res = (
+    let res = (
         [(header::CONTENT_TYPE, "image/svg+xml; charset=utf-8")],
         svg,
     )
         .into_response();
-    if cors {
-        // upstream `allowAllOrigin`
-        let h = res.headers_mut();
-        h.insert(
-            header::ACCESS_CONTROL_ALLOW_ORIGIN,
-            header::HeaderValue::from_static("*"),
-        );
-        h.insert(
-            header::ACCESS_CONTROL_ALLOW_METHODS,
-            header::HeaderValue::from_static("GET, PUT, POST, DELETE, OPTIONS"),
-        );
-        h.insert(
-            header::ACCESS_CONTROL_ALLOW_HEADERS,
-            header::HeaderValue::from_static("Origin, X-Requested-With, Content-Type, Accept"),
-        );
-    }
     Ok(res)
 }
 
@@ -215,7 +199,7 @@ pub async fn status(
         v.color = Some(color.into());
         v.message = message.into();
     }
-    svg_response(&v, true)
+    svg_response(&v)
 }
 
 pub async fn uptime(
@@ -251,7 +235,7 @@ pub async fn uptime(
             Some(p("suffix").unwrap_or("%")),
         ]);
     }
-    svg_response(&v, true)
+    svg_response(&v)
 }
 
 /// `parseInt(value)` as badge text: truncated; NaN and 0 are falsy, so `filterAndJoin` drops them upstream.
@@ -289,7 +273,7 @@ pub async fn ping(
         v.label = filter_and_join(&[p("labelPrefix"), Some(p("label").unwrap_or(&default_label))]);
         v.message = filter_and_join(&[p("prefix"), Some(&ping), Some(p("suffix").unwrap_or("ms"))]);
     }
-    svg_response(&v, true)
+    svg_response(&v)
 }
 
 pub async fn avg_response(
@@ -335,7 +319,7 @@ pub async fn avg_response(
         ]);
         v.message = filter_and_join(&[p("prefix"), Some(&ping), Some(p("suffix").unwrap_or("ms"))]);
     }
-    svg_response(&v, true)
+    svg_response(&v)
 }
 
 pub async fn cert_exp(
@@ -390,7 +374,7 @@ pub async fn cert_exp(
             }
         }
     }
-    svg_response(&v, true)
+    svg_response(&v)
 }
 
 pub async fn response(
@@ -425,7 +409,7 @@ pub async fn response(
                 filter_and_join(&[p("prefix"), Some(&ping), Some(p("suffix").unwrap_or("ms"))]);
         }
     }
-    svg_response(&v, true)
+    svg_response(&v)
 }
 
 #[cfg(test)]

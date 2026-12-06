@@ -16,7 +16,7 @@ Upstream errors use `sendHttpError`: `{"status":"fail","msg":...}`, 404 when the
 | `GET $BASE/api/push/unknown-token` | 404 `{"ok":false,"msg":"Monitor not found or not active."}` |
 | `GET $BASE/api/push/$TOKEN?ping=-1` | 404 `{"ok":false,"msg":"Invalid ping value. Must be between 0 and 100000000000 ms."}` |
 
-Any method is accepted (upstream `router.all`), with or without a trailing slash. Beats go through
+Any method is accepted (upstream `router.all`). ruptime also accepts a trailing slash (upstream sends GET to the SPA and 404s other methods; harmless superset). Beats go through
 `ruptime_engine::process_push_with` (retries, notifications, stats, `{"ok":true,"msg":"ping was not saved"}` inside the
 same interval); as upstream, only `status=down` skips the retries, any other non-up status is a normal down result.
 Known differences: ruptime also requires `type = 'push'`; internal errors answer
@@ -56,7 +56,7 @@ counts as public when it sits in a public group of any status page, published or
 | `GET $BASE/api/status-page/heartbeat/missing` | 200 `{"heartbeatList":{},"uptimeList":{}}` |
 | `GET $BASE/status/$SLUG` (`/status`, `/status-page` = slug `default`) | `index.html` with the page's title, description, Open Graph meta, icon, manifest link and analytics script; unknown slug: plain `index.html`, 404 |
 | `GET $BASE/` | mapped domain: that status page's HTML; else 302 `/status/<slug>` (entryPage `statusPage-<slug>`) or `/dashboard` |
-| `GET $BASE/.well-known/change-password` | 302 `/settings/security` |
+| `GET $BASE/.well-known/change-password` | 302 `/settings/security` (deliberate: upstream redirects to its wiki page about the CLI reset; the well-known URL is meant to open the change-password page, ADR-014) |
 | `GET $BASE/api/entry-page` (Host: mapped domain) | `{"type":"statusPageMatchedDomain","statusPageSlug":"..."}` else `{"type":"entryPage","entryPage":"dashboard"}` |
 | `GET $BASE/api/entry` | ruptime-only (port/API.md): `{"status_page_slug": "..."|null}` |
 

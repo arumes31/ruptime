@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use ruptime_core::{
@@ -471,7 +471,7 @@ pub async fn badge(
         v.color = Some(color.into());
         v.message = message.into();
     }
-    svg_response(&v, false)
+    svg_response(&v)
 }
 
 /// GET /api/status-page/{slug}/manifest.json
@@ -584,7 +584,8 @@ pub async fn rss(
 ) -> Result<Response, Fail> {
     let slug = slug.to_lowercase();
     let Some(row) = find_page(&state.db, &slug).await? else {
-        return Ok((StatusCode::NOT_FOUND, "Not Found").into_response());
+        // upstream's RSS route falls through to the SPA for an unknown slug
+        return Ok(crate::html::not_found_index(&state).await);
     };
     let data = page_data(&state.db, &row).await?;
     let host = request_host(&state.db, &headers, true).await?;
