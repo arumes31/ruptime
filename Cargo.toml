@@ -31,7 +31,7 @@ bech32 = "0.12.0"
 chacha20 = "0.10.2"
 chrono = { version = "0.4.45", features = ["serde"] }
 chrono-tz = "0.10.4"
-croner = "3"
+croner = "5"
 futures = "0.3.34"
 hex = "0.4.3"
 hkdf = "0.13.0"
