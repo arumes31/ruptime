@@ -95,7 +95,7 @@ async fn imports_sqlite_database() {
         ("stat_hourly", 1),
         ("stat_daily", 1),
         ("monitor_tls_info", 1),
-        ("users", 3),
+        ("users", 5),
         ("api_keys", 3),
     ] {
         assert_eq!(report.counts.get(table), Some(&n), "{table}\n{text}");
@@ -104,7 +104,7 @@ async fn imports_sqlite_database() {
         report
             .warnings
             .iter()
-            .any(|w| w.contains("1 upstream API key(s) not imported")),
+            .any(|w| w.contains("2 upstream API key(s) not imported")),
         "{text}"
     );
     assert!(
@@ -112,6 +112,13 @@ async fn imports_sqlite_database() {
             .warnings
             .iter()
             .any(|w| w.contains("`nopass` has no password")),
+        "{text}"
+    );
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("User `sha`: password from upstream 1.x must be reset")),
         "{text}"
     );
     assert!(!text.contains("2FA disabled"), "{text}");
@@ -145,7 +152,17 @@ async fn imports_sqlite_database() {
                 true,
                 Some("JBSWY3DPEHPK3PXP".into())
             ),
-            (3, "ops".into(), false, None, false, None),
+            // Merged without a better-auth password or 2FA: legacy hash and 2FA kept.
+            (
+                4,
+                "merged".into(),
+                true,
+                None,
+                true,
+                Some("JBSWY3DPEHPK3PXP".into())
+            ),
+            (5, "sha".into(), true, None, false, None),
+            (6, "ops".into(), false, None, false, None),
         ]
     );
     assert!(
@@ -162,6 +179,16 @@ async fn imports_sqlite_database() {
         ruptime_auth::verify_password(&pool, "old", "legacy-pass")
             .await
             .expect("verify")
+    );
+    assert!(
+        ruptime_auth::verify_password(&pool, "merged", "legacy-pass")
+            .await
+            .expect("verify")
+    );
+    // uk10 belongs to an account that was not imported: it must not work for anyone.
+    assert_eq!(
+        ruptime_auth::verify_api_key(&pool, "uk10_key-secret").await,
+        None
     );
     assert_eq!(
         ruptime_auth::verify_api_key(&pool, "uk7_key-secret").await,
@@ -333,7 +360,7 @@ async fn imports_sqlite_database() {
         .fetch_all(&pool)
         .await
         .expect("2fa");
-    assert_eq!(twofa, vec![false, true, false]);
+    assert_eq!(twofa, vec![false, true, true, false, false]);
     // The secret can also be passed explicitly.
     let pool = fresh_pg().await;
     let opts = ruptime_import::ImportOptions {
@@ -406,7 +433,7 @@ async fn imports_mariadb_database() {
            `interval` INT, url TEXT, parent INT UNSIGNED NULL, invert_keyword TINYINT(1), method VARCHAR(10),
            accepted_statuscodes_json TEXT, kafka_producer_brokers TEXT, created_date DATETIME, timeout DOUBLE,
            config LONGTEXT);
-         CREATE TABLE `group` (id INT UNSIGNED PRIMARY KEY, name VARCHAR(255), status_page_id INT UNSIGNED,
+         CREATE TABLE `group` (id INT UNSIGNED NULL, name VARCHAR(255), status_page_id INT UNSIGNED,
            public TINYINT(1), weight INT);
          CREATE TABLE status_page (id INT UNSIGNED PRIMARY KEY, slug VARCHAR(255), title VARCHAR(255));
          CREATE TABLE heartbeat (id INT UNSIGNED PRIMARY KEY, monitor_id INT UNSIGNED, status SMALLINT,
@@ -414,7 +441,7 @@ async fn imports_mariadb_database() {
          INSERT INTO monitor VALUES (1, 'Maria', 'http', 1, 45, 'https://m.example', NULL, 1, 'GET',
            '[\"200-299\"]', '[]', '2025-01-01 00:00:00', 30.5, '{}');
          INSERT INTO status_page VALUES (1, 'sp', 'SP');
-         INSERT INTO `group` VALUES (1, 'G', 1, 1, 1);
+         INSERT INTO `group` VALUES (1, 'G', 1, 1, 1), (NULL, 'no id', 1, 1, 2);
          INSERT INTO heartbeat VALUES (1, 1, 1, 'ok', UTC_TIMESTAMP(3), 12.5, 45, 1);",
     )
     .execute(&mut admin)
@@ -440,6 +467,13 @@ async fn imports_mariadb_database() {
         "{report}"
     );
     assert_eq!(report.counts.get("heartbeats"), Some(&1), "{report}");
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("A row of upstream `group` has no id, skipped")),
+        "{report}"
+    );
     let config: Value = scalar(&pool, "SELECT config FROM monitors WHERE id = 1").await;
     assert_eq!(config["invertKeyword"], json!(true));
     assert_eq!(config["kafkaProducerBrokers"], json!([]));

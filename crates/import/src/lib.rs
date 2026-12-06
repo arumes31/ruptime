@@ -527,6 +527,16 @@ impl Ctx<'_> {
             .with_context(|| format!("Reading upstream table `{table}`"))
     }
 
+    /// The row's id; a row without one is skipped with a warning (ids are kept, so NULL cannot be inserted).
+    fn row_id(&mut self, table: &str, r: &Rec) -> Option<i64> {
+        let id = i(r, "id");
+        if id.is_none() {
+            self.report
+                .warn(format!("A row of upstream `{table}` has no id, skipped"));
+        }
+        id
+    }
+
     fn orphans(&mut self, table: &str, n: usize) {
         if n > 0 {
             self.report.warn(format!(
@@ -677,6 +687,12 @@ async fn users(c: &mut Ctx<'_>, tx: &mut Tx<'_>) -> anyhow::Result<()> {
             ));
             continue;
         };
+        if hash.starts_with("sha1") {
+            c.report.warn(format!(
+                "User `{}`: password from upstream 1.x must be reset with `ruptime reset-password`",
+                u.username
+            ));
+        }
         sqlx::query(
             "INSERT INTO users (id, username, password_hash, active, timezone, twofa_secret, twofa_enabled, twofa_last_token) \
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
@@ -734,9 +750,8 @@ async fn better_auth_users(c: &mut Ctx<'_>, list: &mut Vec<NewUser>) -> anyhow::
             continue;
         };
         let mut twofa_secret = None;
-        if b(&r, "twoFactorEnabled") == Some(true)
-            && let Some(enc) = secrets.get(&ba_id)
-        {
+        let ba_twofa = b(&r, "twoFactorEnabled") == Some(true);
+        if ba_twofa && let Some(enc) = secrets.get(&ba_id) {
             match &c.auth_secret {
                 None => no_secret += 1,
                 Some(key) => match better_auth_decrypt(key, enc) {
@@ -747,23 +762,36 @@ async fn better_auth_users(c: &mut Ctx<'_>, list: &mut Vec<NewUser>) -> anyhow::
                 },
             }
         }
-        let legacy = list.iter().position(|u| u.username == username);
-        let (id, timezone, mut aliases) = match legacy.map(|p| list.remove(p)) {
-            Some(old) => (old.id, old.timezone, old.aliases),
-            None => (None, None, vec![]),
-        };
-        aliases.push(format!("b:{ba_id}"));
-        list.push(NewUser {
-            id,
+        let mut user = NewUser {
+            id: None,
             username,
             hash: passwords.remove(&ba_id),
             active: b(&r, "banned") != Some(true),
-            timezone,
+            timezone: None,
             twofa_enabled: twofa_secret.is_some(),
             twofa_secret,
             twofa_last_token: None,
-            aliases,
-        });
+            aliases: vec![],
+        };
+        // Same username in the legacy table (not yet migrated by upstream at login): keep its id, timezone,
+        // its bcrypt hash when better-auth has no password, and its 2FA when better-auth 2FA is off.
+        if let Some(old) = list
+            .iter()
+            .position(|u| u.username == user.username)
+            .map(|p| list.remove(p))
+        {
+            user.id = old.id;
+            user.timezone = old.timezone;
+            user.aliases = old.aliases;
+            user.hash = user.hash.or(old.hash);
+            if !ba_twofa {
+                user.twofa_secret = old.twofa_secret;
+                user.twofa_enabled = old.twofa_enabled;
+                user.twofa_last_token = old.twofa_last_token;
+            }
+        }
+        user.aliases.push(format!("b:{ba_id}"));
+        list.push(user);
     }
     if no_secret > 0 {
         c.report.warn(format!(
@@ -792,14 +820,19 @@ async fn api_keys(
     if c.tables.contains("api_key") {
         let first = users.values().min().copied();
         for r in c.rows("api_key").await? {
-            let owner = s(&r, "user_id").and_then(|u| {
-                users
+            // Only an ownerless key (3.x emptied the column) goes to the first user; a key of an account that
+            // was not imported must not authenticate as someone else.
+            let owner = match s(&r, "user_id").filter(|u| !u.is_empty()) {
+                None => first,
+                Some(u) => users
                     .get(&format!("b:{u}"))
                     .or_else(|| users.get(&format!("l:{u}")))
-                    .copied()
-            });
-            let (Some(id), Some(user), Some(hash)) = (i(&r, "id"), owner.or(first), s(&r, "key"))
-            else {
+                    .copied(),
+            };
+            let Some(id) = c.row_id("api_key", &r) else {
+                continue;
+            };
+            let (Some(user), Some(hash)) = (owner, s(&r, "key")) else {
                 lost += 1;
                 continue;
             };
@@ -973,7 +1006,9 @@ async fn settings(c: &mut Ctx<'_>, tx: &mut Tx<'_>) -> anyhow::Result<String> {
 
 async fn infra(c: &mut Ctx<'_>, tx: &mut Tx<'_>) -> anyhow::Result<()> {
     for r in c.rows("proxy").await? {
-        let Some(id) = i(&r, "id") else { continue };
+        let Some(id) = c.row_id("proxy", &r) else {
+            continue;
+        };
         sqlx::query(
             "INSERT INTO proxies (id, protocol, host, port, auth, username, password, is_default, active, created_at) \
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,COALESCE($10, now()))",
@@ -995,7 +1030,9 @@ async fn infra(c: &mut Ctx<'_>, tx: &mut Tx<'_>) -> anyhow::Result<()> {
     c.report.add("proxies", c.ids.proxies.len() as u64);
 
     for r in c.rows("docker_host").await? {
-        let Some(id) = i(&r, "id") else { continue };
+        let Some(id) = c.row_id("docker_host", &r) else {
+            continue;
+        };
         sqlx::query(
             "INSERT INTO docker_hosts (id, name, docker_type, docker_daemon) VALUES ($1,$2,$3,$4)",
         )
@@ -1011,7 +1048,9 @@ async fn infra(c: &mut Ctx<'_>, tx: &mut Tx<'_>) -> anyhow::Result<()> {
         .add("docker_hosts", c.ids.docker_hosts.len() as u64);
 
     for r in c.rows("remote_browser").await? {
-        let Some(id) = i(&r, "id") else { continue };
+        let Some(id) = c.row_id("remote_browser", &r) else {
+            continue;
+        };
         sqlx::query("INSERT INTO remote_browsers (id, name, url) VALUES ($1,$2,$3)")
             .bind(id)
             .bind(s(&r, "name").unwrap_or_default())
@@ -1032,7 +1071,9 @@ async fn infra(c: &mut Ctx<'_>, tx: &mut Tx<'_>) -> anyhow::Result<()> {
 
 async fn tags_notifications(c: &mut Ctx<'_>, tx: &mut Tx<'_>) -> anyhow::Result<()> {
     for r in c.rows("tag").await? {
-        let Some(id) = i(&r, "id") else { continue };
+        let Some(id) = c.row_id("tag", &r) else {
+            continue;
+        };
         sqlx::query(
             "INSERT INTO tags (id, name, color, created_at) VALUES ($1,$2,$3,COALESCE($4, now()))",
         )
@@ -1047,7 +1088,9 @@ async fn tags_notifications(c: &mut Ctx<'_>, tx: &mut Tx<'_>) -> anyhow::Result<
     c.report.add("tags", c.ids.tags.len() as u64);
 
     for r in c.rows("notification").await? {
-        let Some(id) = i(&r, "id") else { continue };
+        let Some(id) = c.row_id("notification", &r) else {
+            continue;
+        };
         let mut config = match j(&r, "config") {
             Some(Value::Object(m)) => m,
             _ => Map::new(),
@@ -1124,7 +1167,9 @@ async fn monitors(c: &mut Ctx<'_>, tx: &mut Tx<'_>) -> anyhow::Result<()> {
     let rows = c.rows("monitor").await?;
     let mut parents = vec![];
     for r in &rows {
-        let Some(id) = i(r, "id") else { continue };
+        let Some(id) = c.row_id("monitor", r) else {
+            continue;
+        };
         let accepted = match j(r, "accepted_statuscodes_json") {
             Some(Value::Array(a)) => Value::Array(a),
             _ => json!(["200-299"]),
@@ -1194,6 +1239,9 @@ async fn monitors(c: &mut Ctx<'_>, tx: &mut Tx<'_>) -> anyhow::Result<()> {
 async fn monitor_links(c: &mut Ctx<'_>, tx: &mut Tx<'_>) -> anyhow::Result<()> {
     let (mut n, mut lost) = (0, 0);
     for r in c.rows("monitor_tag").await? {
+        let Some(id) = c.row_id("monitor_tag", &r) else {
+            continue;
+        };
         let (Some(m), Some(tag)) = (
             known(&c.ids.monitors, i(&r, "monitor_id")),
             known(&c.ids.tags, i(&r, "tag_id")),
@@ -1204,7 +1252,7 @@ async fn monitor_links(c: &mut Ctx<'_>, tx: &mut Tx<'_>) -> anyhow::Result<()> {
         sqlx::query(
             "INSERT INTO monitor_tags (id, monitor_id, tag_id, value) VALUES ($1,$2,$3,$4)",
         )
-        .bind(i(&r, "id"))
+        .bind(id)
         .bind(m)
         .bind(tag)
         .bind(s(&r, "value").unwrap_or_default())
@@ -1262,7 +1310,9 @@ fn status_page_icon(c: &mut Ctx<'_>, slug: &str, icon: Option<String>) -> Option
 
 async fn status_pages(c: &mut Ctx<'_>, tx: &mut Tx<'_>) -> anyhow::Result<()> {
     for r in c.rows("status_page").await? {
-        let Some(id) = i(&r, "id") else { continue };
+        let Some(id) = c.row_id("status_page", &r) else {
+            continue;
+        };
         let slug = s(&r, "slug").unwrap_or_default();
         let icon = status_page_icon(c, &slug, s(&r, "icon"));
         // Upstream before generalized analytics: google_analytics_tag_id only.
@@ -1307,6 +1357,9 @@ async fn status_pages(c: &mut Ctx<'_>, tx: &mut Tx<'_>) -> anyhow::Result<()> {
 
     let (mut n, mut lost) = (0, 0);
     for r in c.rows("status_page_cname").await? {
+        let Some(id) = c.row_id("status_page_cname", &r) else {
+            continue;
+        };
         let (Some(page), Some(domain)) = (
             known(&c.ids.status_pages, i(&r, "status_page_id")),
             s(&r, "domain"),
@@ -1317,7 +1370,7 @@ async fn status_pages(c: &mut Ctx<'_>, tx: &mut Tx<'_>) -> anyhow::Result<()> {
         n += sqlx::query(
             "INSERT INTO status_page_domains (id, status_page_id, domain) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",
         )
-        .bind(i(&r, "id"))
+        .bind(id)
         .bind(page)
         .bind(domain)
         .execute(&mut **tx)
@@ -1329,10 +1382,10 @@ async fn status_pages(c: &mut Ctx<'_>, tx: &mut Tx<'_>) -> anyhow::Result<()> {
 
     let mut lost = 0;
     for r in c.rows("group").await? {
-        let (Some(id), Some(page)) = (
-            i(&r, "id"),
-            known(&c.ids.status_pages, i(&r, "status_page_id")),
-        ) else {
+        let Some(id) = c.row_id("group", &r) else {
+            continue;
+        };
+        let Some(page) = known(&c.ids.status_pages, i(&r, "status_page_id")) else {
             lost += 1;
             continue;
         };
@@ -1354,6 +1407,9 @@ async fn status_pages(c: &mut Ctx<'_>, tx: &mut Tx<'_>) -> anyhow::Result<()> {
 
     let (mut n, mut lost) = (0, 0);
     for r in c.rows("monitor_group").await? {
+        let Some(id) = c.row_id("monitor_group", &r) else {
+            continue;
+        };
         let (Some(g), Some(m)) = (
             known(&c.ids.groups, i(&r, "group_id")),
             known(&c.ids.monitors, i(&r, "monitor_id")),
@@ -1365,7 +1421,7 @@ async fn status_pages(c: &mut Ctx<'_>, tx: &mut Tx<'_>) -> anyhow::Result<()> {
             "INSERT INTO status_page_group_monitors (id, group_id, monitor_id, weight, send_url, custom_url) \
              VALUES ($1,$2,$3,$4,$5,$6)",
         )
-        .bind(i(&r, "id"))
+        .bind(id)
         .bind(g)
         .bind(m)
         .bind(i32_(&r, "weight").unwrap_or(0))
@@ -1380,6 +1436,9 @@ async fn status_pages(c: &mut Ctx<'_>, tx: &mut Tx<'_>) -> anyhow::Result<()> {
 
     let (mut n, mut lost) = (0, 0);
     for r in c.rows("incident").await? {
+        let Some(id) = c.row_id("incident", &r) else {
+            continue;
+        };
         let Some(page) = known(&c.ids.status_pages, i(&r, "status_page_id")) else {
             lost += 1;
             continue;
@@ -1390,7 +1449,7 @@ async fn status_pages(c: &mut Ctx<'_>, tx: &mut Tx<'_>) -> anyhow::Result<()> {
             "INSERT INTO incidents (id, status_page_id, title, content, style, pin, resolved, created_date, last_updated_date) \
              VALUES ($1,$2,$3,$4,$5,$6,$7,COALESCE($8, now()),$9)",
         )
-        .bind(i(&r, "id"))
+        .bind(id)
         .bind(page)
         .bind(s(&r, "title").unwrap_or_default())
         .bind(s(&r, "content").unwrap_or_default())
@@ -1425,7 +1484,9 @@ fn hhmm(r: &Rec, k: &str) -> Option<String> {
 
 async fn maintenance(c: &mut Ctx<'_>, tx: &mut Tx<'_>, server_tz: &str) -> anyhow::Result<()> {
     for r in c.rows("maintenance").await? {
-        let Some(id) = i(&r, "id") else { continue };
+        let Some(id) = c.row_id("maintenance", &r) else {
+            continue;
+        };
         let timezone = s(&r, "timezone").filter(|v| !v.is_empty());
         let tz = match timezone.as_deref() {
             None | Some("SAME_AS_SERVER") => server_tz,
@@ -1551,6 +1612,10 @@ async fn heartbeats(c: &mut Ctx<'_>, tx: &mut Tx<'_>) -> anyhow::Result<()> {
         )
         .await
         .context("Reading upstream table `heartbeat`")?;
+    let (rows, no_id): (Vec<Rec>, Vec<Rec>) = rows.into_iter().partition(|r| i(r, "id").is_some());
+    for r in &no_id {
+        c.row_id("heartbeat", r);
+    }
     let total = rows.len();
     let rows: Vec<Rec> = rows
         .into_iter()
