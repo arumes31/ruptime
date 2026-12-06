@@ -19,7 +19,8 @@ Usage:
   ruptime                                              start the server
   ruptime reset-password [--username U] --new-password P
   ruptime remove-2fa [--username U]
-  ruptime import-upstream <path-to-kuma.db | mysql://user:pass@host/db>
+  ruptime import-upstream <path-to-kuma.db | mysql://user:pass@host/db> [--auth-secret S]
+      (S decrypts 2FA secrets; default env UPTIME_KUMA_AUTH_SECRET, then authSecret in db-config.json)
   ruptime --help | --version
 
 Environment: DATABASE_URL (required), RUPTIME_HOST / HOST, RUPTIME_PORT / PORT, RUPTIME_SSL_KEY and
@@ -40,6 +41,7 @@ enum Cmd {
     },
     ImportUpstream {
         source: String,
+        auth_secret: Option<String>,
     },
 }
 
@@ -51,7 +53,16 @@ fn parse_args(args: &[String]) -> anyhow::Result<Cmd> {
         return match rest {
             [source] if !source.starts_with("--") => Ok(Cmd::ImportUpstream {
                 source: source.clone(),
+                auth_secret: None,
             }),
+            [source, flag, secret] | [flag, secret, source]
+                if flag == "--auth-secret" && !source.starts_with("--") =>
+            {
+                Ok(Cmd::ImportUpstream {
+                    source: source.clone(),
+                    auth_secret: Some(secret.clone()),
+                })
+            }
             _ => anyhow::bail!(
                 "import-upstream needs one source
 
@@ -181,8 +192,15 @@ async fn run(cmd: Cmd) -> anyhow::Result<()> {
             println!("2FA removed for user {name:?}.");
             return Ok(());
         }
-        Cmd::ImportUpstream { source } => {
-            let report = ruptime_import::import_upstream(&db, &source).await?;
+        Cmd::ImportUpstream {
+            source,
+            auth_secret,
+        } => {
+            // Upstream's own precedence: env UPTIME_KUMA_AUTH_SECRET before db-config.json (read by the importer).
+            let opts = ruptime_import::ImportOptions {
+                auth_secret: auth_secret.or_else(|| std::env::var("UPTIME_KUMA_AUTH_SECRET").ok()),
+            };
+            let report = ruptime_import::import_upstream(&db, &source, &opts).await?;
             println!("{report}");
             return Ok(());
         }
@@ -501,7 +519,11 @@ mod tests {
         assert!(parse_args(&args(&["frobnicate"])).is_err());
         assert!(matches!(
             parse_args(&args(&["import-upstream", "kuma.db"])),
-            Ok(Cmd::ImportUpstream { source }) if source == "kuma.db"
+            Ok(Cmd::ImportUpstream { source, auth_secret: None }) if source == "kuma.db"
+        ));
+        assert!(matches!(
+            parse_args(&args(&["import-upstream", "kuma.db", "--auth-secret", "s"])),
+            Ok(Cmd::ImportUpstream { source, auth_secret: Some(s) }) if source == "kuma.db" && s == "s"
         ));
         assert!(parse_args(&args(&["import-upstream"])).is_err());
         assert!(parse_args(&args(&["import-upstream", "a", "b"])).is_err());

@@ -9,6 +9,9 @@ const SCHEMA: &str = include_str!("fixtures/upstream_schema.sql");
 const ROWS: &str = include_str!("fixtures/upstream_rows.sql");
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nlogo";
 
+/// id, username, active, timezone, twofa_enabled, twofa_secret
+type UserRow = (i64, String, bool, Option<String>, bool, Option<String>);
+
 async fn fresh_pg() -> PgPool {
     let url = std::env::var("TEST_DATABASE_URL")
         .unwrap_or_else(|_| "postgres://postgres:ruptime@localhost:55432/agent_import".into());
@@ -28,6 +31,12 @@ async fn fresh_pg() -> PgPool {
 async fn sqlite_fixture(dir: &std::path::Path) -> String {
     std::fs::create_dir_all(dir.join("upload")).expect("dir");
     std::fs::write(dir.join("upload").join("logo1.png"), PNG).expect("logo");
+    // Upstream's data/db-config.json: the importer reads authSecret from it.
+    std::fs::write(
+        dir.join("db-config.json"),
+        r#"{"type":"sqlite","authSecret":"test-auth-secret"}"#,
+    )
+    .expect("db-config");
     let path = dir.join("kuma.db");
     let _ = std::fs::remove_file(&path);
     let mut conn = sqlx::SqliteConnection::connect_with(
@@ -59,7 +68,7 @@ async fn imports_sqlite_database() {
     let dir = std::env::temp_dir().join(format!("ruptime-import-{}", std::process::id()));
     let src = sqlite_fixture(&dir).await;
 
-    let report = ruptime_import::import_upstream(&pool, &src)
+    let report = ruptime_import::import_upstream(&pool, &src, &Default::default())
         .await
         .expect("import");
     let text = report.to_string();
@@ -86,15 +95,105 @@ async fn imports_sqlite_database() {
         ("stat_hourly", 1),
         ("stat_daily", 1),
         ("monitor_tls_info", 1),
+        ("users", 3),
+        ("api_keys", 3),
     ] {
         assert_eq!(report.counts.get(table), Some(&n), "{table}\n{text}");
     }
     assert!(
-        report.warnings.iter().any(|w| w.contains("admin account")),
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("1 upstream API key(s) not imported")),
         "{text}"
     );
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("`nopass` has no password")),
+        "{text}"
+    );
+    assert!(!text.contains("2FA disabled"), "{text}");
     assert!(report.warnings.iter().any(|w| w.contains("disableAuth")));
     assert!(report.warnings.iter().any(|w| w.contains("monitor_tag")));
+
+    // Accounts: better-auth wins over the legacy row with the same username; hashes verify with ruptime-auth.
+    let users: Vec<UserRow> = sqlx::query_as(
+        "SELECT id, username, active, timezone, twofa_enabled, twofa_secret FROM users ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("users");
+    let abc = "MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43UOV3HO6DZPIYDCMRTGQ2Q"; // base32("abc..z012345")
+    assert_eq!(
+        users,
+        vec![
+            (
+                1,
+                "admin".into(),
+                true,
+                Some("Europe/Berlin".into()),
+                true,
+                Some(abc.into())
+            ),
+            (
+                2,
+                "old".into(),
+                true,
+                None,
+                true,
+                Some("JBSWY3DPEHPK3PXP".into())
+            ),
+            (3, "ops".into(), false, None, false, None),
+        ]
+    );
+    assert!(
+        ruptime_auth::verify_password(&pool, "admin", "better-pass")
+            .await
+            .expect("verify")
+    );
+    assert!(
+        !ruptime_auth::verify_password(&pool, "admin", "legacy-pass")
+            .await
+            .expect("verify")
+    );
+    assert!(
+        ruptime_auth::verify_password(&pool, "old", "legacy-pass")
+            .await
+            .expect("verify")
+    );
+    assert_eq!(
+        ruptime_auth::verify_api_key(&pool, "uk7_key-secret").await,
+        Some(1)
+    );
+    assert_eq!(
+        ruptime_auth::verify_api_key(&pool, "uk8_key-secret").await,
+        Some(1)
+    );
+    assert_eq!(ruptime_auth::verify_api_key(&pool, "uk8_wrong").await, None);
+    assert_eq!(
+        ruptime_auth::verify_api_key(&pool, "kuma_test_api_key").await,
+        Some(1)
+    );
+    assert_eq!(
+        ruptime_auth::verify_api_key(&pool, "kuma_wrong_key").await,
+        None
+    );
+    let (id, hash, expires): (i64, String, Option<chrono::DateTime<chrono::Utc>>) =
+        sqlx::query_as("SELECT id, key_hash, expires FROM api_keys WHERE name = 'ba-key'")
+            .fetch_one(&pool)
+            .await
+            .expect("ba key");
+    assert_eq!(id, 9, "after the legacy ids 7 and 8");
+    assert_eq!(
+        hash,
+        ruptime_auth::better_auth_key_hash("kuma_test_api_key")
+    );
+    assert_eq!(
+        expires.map(|t| t.to_rfc3339()).as_deref(),
+        Some("2100-01-01T00:00:00+00:00")
+    );
 
     // HTTP monitor: columns + type-specific config.
     let row = sqlx::query("SELECT name, type, interval, max_retries, timeout, url, proxy_id, accepted_statuscodes, ignore_tls, config, parent_id FROM monitors WHERE id = 1")
@@ -213,10 +312,38 @@ async fn imports_sqlite_database() {
     assert_eq!(next, 6);
 
     // A second import is refused, nothing changes.
-    let err = ruptime_import::import_upstream(&pool, &src)
+    let err = ruptime_import::import_upstream(&pool, &src, &Default::default())
         .await
         .expect_err("second import");
     assert!(err.to_string().contains("already has monitors"), "{err}");
+
+    // Without the auth secret, the better-auth account comes over with 2FA off (legacy 2FA is plain).
+    std::fs::remove_file(dir.join("db-config.json")).expect("rm db-config");
+    let pool = fresh_pg().await;
+    let report = ruptime_import::import_upstream(&pool, &src, &Default::default())
+        .await
+        .expect("import without secret");
+    assert!(
+        report
+            .to_string()
+            .contains("1 user(s) imported with 2FA disabled"),
+        "{report}"
+    );
+    let twofa: Vec<bool> = sqlx::query_scalar("SELECT twofa_enabled FROM users ORDER BY id")
+        .fetch_all(&pool)
+        .await
+        .expect("2fa");
+    assert_eq!(twofa, vec![false, true, false]);
+    // The secret can also be passed explicitly.
+    let pool = fresh_pg().await;
+    let opts = ruptime_import::ImportOptions {
+        auth_secret: Some("test-auth-secret".into()),
+    };
+    ruptime_import::import_upstream(&pool, &src, &opts)
+        .await
+        .expect("import with secret");
+    let on: bool = scalar(&pool, "SELECT twofa_enabled FROM users WHERE id = 1").await;
+    assert!(on);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -224,7 +351,7 @@ async fn imports_sqlite_database() {
 #[tokio::test]
 async fn rejects_missing_file_and_foreign_database() {
     let pool = fresh_pg_isolated().await;
-    let err = ruptime_import::import_upstream(&pool, "does/not/exist.db")
+    let err = ruptime_import::import_upstream(&pool, "does/not/exist.db", &Default::default())
         .await
         .expect_err("missing");
     assert!(err.to_string().contains("not found"), "{err}");
@@ -245,7 +372,7 @@ async fn rejects_missing_file_and_foreign_database() {
         .await
         .expect("ddl");
     conn.close().await.expect("close");
-    let err = ruptime_import::import_upstream(&pool, &path.to_string_lossy())
+    let err = ruptime_import::import_upstream(&pool, &path.to_string_lossy(), &Default::default())
         .await
         .expect_err("foreign");
     assert!(
@@ -302,6 +429,7 @@ async fn imports_mariadb_database() {
             "{}/ruptime_import_test",
             base.replace("mysql://", "mariadb://")
         ),
+        &Default::default(),
     )
     .await
     .expect("import");

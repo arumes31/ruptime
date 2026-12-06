@@ -2,8 +2,30 @@
 -- Foreign keys off: one deliberate orphan (monitor_tag 2), as old upstream SQLite files can contain.
 PRAGMA foreign_keys = OFF;
 
-INSERT INTO better_auth_user (id, name, email, emailVerified, createdAt, updatedAt, username)
-VALUES ('u1', 'admin', 'admin@example.com', 1, 1700000000000, 1700000000000, 'admin');
+-- Accounts: hashes and the 2FA ciphertext were produced by bcryptjs and better-auth 1.7.12 itself.
+-- Legacy `admin` (id 1) was migrated to better-auth `u1`, which wins; legacy `old` exists only in `user`;
+-- better-auth `ops` is banned; `nopass` has no credential account. Auth secret: test-auth-secret.
+INSERT INTO "user" (id, username, password, active, timezone, twofa_secret, twofa_status, twofa_last_token) VALUES
+  (1, 'admin', '$2a$10$bKPFvHvA1P3/3qtHW24Fh.baz.c3QwLoDAGiHmWipdnVYhm5M06.q', 1, 'Europe/Berlin', 'JBSWY3DPEHPK3PXP', 1, '123456'),
+  (2, 'old', '$2a$10$bKPFvHvA1P3/3qtHW24Fh.baz.c3QwLoDAGiHmWipdnVYhm5M06.q', 1, NULL, 'JBSWY3DPEHPK3PXP', 1, '654321');
+INSERT INTO better_auth_user (id, name, email, emailVerified, createdAt, updatedAt, username, twoFactorEnabled, banned) VALUES
+  ('u1', 'admin', 'admin@example.com', 1, 1700000000000, 1700000000000, 'admin', 1, 0),
+  ('u2', 'ops', 'ops@example.com', 1, 1700000000000, 1700000000000, 'ops', 0, 1),
+  ('u3', 'nopass', 'np@example.com', 1, 1700000000000, 1700000000000, 'nopass', 0, 0);
+INSERT INTO better_auth_account (id, userId, accountId, providerId, password, createdAt, updatedAt) VALUES
+  ('a1', 'u1', 'u1', 'credential', '464b8648a00d3ea18090691cb24457d4:3cca67b22d2e0bf9ece607f6a1f3d900da28771ffbcd1d940f5edf3772311504a6dafd138e63b0f7b2528b7990f912f5395f22d55b89c32f8a49948cffa446e2', 1700000000000, 1700000000000),
+  ('a2', 'u2', 'u2', 'credential', '464b8648a00d3ea18090691cb24457d4:3cca67b22d2e0bf9ece607f6a1f3d900da28771ffbcd1d940f5edf3772311504a6dafd138e63b0f7b2528b7990f912f5395f22d55b89c32f8a49948cffa446e2', 1700000000000, 1700000000000),
+  ('a3', 'u3', 'gh-1', 'github', NULL, 1700000000000, 1700000000000);
+INSERT INTO better_auth_twofactor (id, secret, backupCodes, verified, userId) VALUES
+  ('t1', '6a218473b70f2fc6ea5ae08e30a3c030c107e6e7c4dacccd5ce308041fef06ace1439615af0ed944c31572a676d02e46483ecbe5c1e5c83cc84fa4f635b2595e07edee3df938cb87', '', 1, 'u1');
+-- Legacy keys uk7_key-secret (owner u1) and uk8_key-secret (owner lost by the 3.x user_id migration).
+INSERT INTO api_key (id, key, name, active, user_id) VALUES
+  (7, '$2a$10$18oDY9BTCrgRxZMNdpeAe.52P6il8ieg55gZvgojOyVY0JZ7HCsj2', 'ci', 1, 'u1'),
+  (8, '$2a$10$18oDY9BTCrgRxZMNdpeAe.52P6il8ieg55gZvgojOyVY0JZ7HCsj2', 'old', 1, NULL);
+-- better-auth keys store base64url(sha256(key)): k1 is the key `kuma_test_api_key`; k2 belongs to `nopass` (not imported).
+INSERT INTO better_auth_apikey (id, name, key, referenceId, enabled, expiresAt, createdAt, updatedAt) VALUES
+  ('k1', 'ba-key', 'FMwcY9PbenbLYtKMebumLMvqMau-4y5VzyDy53R5T90', 'u1', 1, 4102444800000, 1700000000000, 1700000000000),
+  ('k2', 'orphan', 'xxxx', 'u3', 1, NULL, 1700000000000, 1700000000000);
 
 INSERT INTO setting (key, value, type) VALUES
   ('entryPage', '"statusPage-main"', 'general'),
