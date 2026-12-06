@@ -57,7 +57,7 @@ impl Notifier for Nostr {
             .and_then(|k| Ok(SigningKey::from_slice(&k)?))
             .map_err(|e| anyhow!("Failed to decode private key for sender: {e}"))?;
         let recipients = cfg_str(config, "recipients");
-        let mut events = Vec::new();
+        let mut wraps = Vec::new();
         let now = chrono::Utc::now().timestamp();
         // Unlike upstream, the entry is named by its line number: a pasted nsec must not end up in the error.
         for (n, r) in lines(&recipients).enumerate() {
@@ -67,23 +67,111 @@ impl Notifier for Nostr {
                 .map_err(|e| anyhow!("Error decoding recipient #{n}: Error: {e}"))?;
             let wrap = gift_wrap(&ctx.msg, &sender, &key, now)
                 .map_err(|e| anyhow!("Failed to create gift-wrapped event for recipient: {e}"))?;
-            events.push(wrap);
+            wraps.push((hex::encode(key), wrap));
         }
-        ensure!(!events.is_empty(), "No recipients configured.");
+        ensure!(!wraps.is_empty(), "No recipients configured.");
 
         let relays = cfg_str(config, "relays");
         let relays: Vec<&str> = lines(&relays).collect();
+        // Unlike upstream, NIP-17 routing: each DM goes to the recipient's kind-10050 inbox relays (looked
+        // up on the configured relays), and to the configured relays only when no such list is found.
+        let authors: Vec<&str> = wraps.iter().map(|(pk, _)| pk.as_str()).collect();
+        let inboxes = fetch_inboxes(&relays, &authors).await;
+        let mut targets: Vec<(String, Vec<Value>)> = Vec::new();
+        for (pk, wrap) in wraps {
+            let urls = match inboxes.get(&pk) {
+                Some(inbox) => inbox.iter().map(String::as_str).collect(),
+                None => relays.clone(),
+            };
+            for url in urls {
+                let key = url.trim_end_matches('/');
+                match targets
+                    .iter_mut()
+                    .find(|(u, _)| u.trim_end_matches('/') == key)
+                {
+                    Some((_, events)) => events.push(wrap.clone()),
+                    None => targets.push((url.to_owned(), vec![wrap.clone()])),
+                }
+            }
+        }
         let mut ok = 0;
         // Unlike upstream, a relay that cannot be reached counts as failed instead of aborting the whole send.
-        for url in &relays {
-            match publish_all(url, &events, &sender).await {
+        for (url, events) in &targets {
+            match publish_all(url, events, &sender).await {
                 Ok(()) => ok += 1,
                 Err(e) => tracing::warn!("Failed to publish event to {url}: {e:#}"),
             }
         }
         ensure!(ok > 0, "Failed to connect to any relays.");
-        Ok(format!("{ok}/{} relays connected.", relays.len()))
+        Ok(format!("{ok}/{} relays connected.", targets.len()))
     }
+}
+
+/// NIP-17 DM inbox relays: the newest valid kind-10050 event of each author found on `relays`, as its
+/// `relay` tags (authors without a list, or with an empty one, are left out).
+async fn fetch_inboxes(
+    relays: &[&str],
+    authors: &[&str],
+) -> std::collections::HashMap<String, Vec<String>> {
+    let mut newest: std::collections::HashMap<String, (i64, Vec<String>)> = Default::default();
+    for url in relays {
+        let events = match query(url, json!({"kinds": [10050], "authors": authors})).await {
+            Ok(evs) => evs,
+            Err(e) => {
+                tracing::warn!("Failed to fetch DM relay lists from {url}: {e:#}");
+                continue;
+            }
+        };
+        for ev in events {
+            let Some(pk) = ev["pubkey"].as_str().filter(|pk| authors.contains(pk)) else {
+                continue;
+            };
+            if ev["kind"] != 10050 || !verify(&ev) {
+                continue;
+            }
+            let at = ev["created_at"].as_i64().unwrap_or(0);
+            if newest.get(pk).is_some_and(|(t, _)| *t >= at) {
+                continue;
+            }
+            let inbox = ev["tags"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|t| t[0] == "relay")
+                .filter_map(|t| t[1].as_str())
+                .filter(|u| u.starts_with("wss://") || u.starts_with("ws://"))
+                .map(str::to_owned)
+                .collect();
+            newest.insert(pk.to_owned(), (at, inbox));
+        }
+    }
+    newest
+        .into_iter()
+        .filter(|(_, (_, inbox))| !inbox.is_empty())
+        .map(|(pk, (_, inbox))| (pk, inbox))
+        .collect()
+}
+
+/// A relay-served event's id and BIP-340 signature are valid (a relay must not redirect DMs).
+fn verify(ev: &Value) -> bool {
+    let (Some(pk), Some(kind), Some(at), Some(content)) = (
+        ev["pubkey"].as_str(),
+        ev["kind"].as_u64().and_then(|k| u16::try_from(k).ok()),
+        ev["created_at"].as_i64(),
+        ev["content"].as_str(),
+    ) else {
+        return false;
+    };
+    let id = event_id(pk, at, kind, &ev["tags"], content);
+    let check = || -> anyhow::Result<()> {
+        ensure!(ev["id"].as_str() == Some(hex::encode(id).as_str()), "id");
+        let key = VerifyingKey::from_slice(&hex::decode(pk)?)?;
+        let sig = k256::schnorr::Signature::try_from(
+            hex::decode(ev["sig"].as_str().unwrap_or_default())?.as_slice(),
+        )?;
+        Ok(key.verify_raw(&id, &sig)?)
+    };
+    check().is_ok()
 }
 
 /// Non-blank trimmed lines (textareas may send `\r\n` and a trailing newline).
@@ -352,6 +440,37 @@ async fn publish_all(url: &str, events: &[Value], sender: &SigningKey) -> anyhow
     // Best effort; a stuck socket is simply dropped.
     let _ = timeout(TIMEOUT, ws.close(None)).await;
     res
+}
+
+/// NIP-01 `REQ` for one filter: the stored events the relay sends before `EOSE` (or `CLOSED`).
+async fn query(url: &str, filter: Value) -> anyhow::Result<Vec<Value>> {
+    let (mut ws, _) = timeout(TIMEOUT, tokio_tungstenite::connect_async(url))
+        .await
+        .map_err(|_| anyhow!("connection timed out"))??;
+    let res = timeout(TIMEOUT, async {
+        ws.send(Message::text(json!(["REQ", "inbox", filter]).to_string()))
+            .await?;
+        let mut events = Vec::new();
+        while let Some(msg) = ws.next().await {
+            let Message::Text(text) = msg? else { continue };
+            let Ok(Value::Array(mut a)) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            if a.get(1).and_then(Value::as_str) != Some("inbox") {
+                continue;
+            }
+            match a.first().and_then(Value::as_str) {
+                Some("EVENT") if a.len() > 2 => events.push(a.swap_remove(2)),
+                Some("EOSE" | "CLOSED") => break,
+                _ => {}
+            }
+        }
+        anyhow::Ok(events)
+    })
+    .await
+    .map_err(|_| anyhow!("query timed out"));
+    let _ = timeout(TIMEOUT, ws.close(None)).await;
+    res?
 }
 
 #[cfg(test)]
@@ -667,13 +786,14 @@ mod tests {
     }
 
     /// Mock relay on ws://127.0.0.1. With `auth`, it sends an AUTH challenge and rejects events until authenticated.
-    async fn relay(auth: bool) -> (String, Arc<Mutex<Vec<Value>>>) {
+    /// It answers any `REQ` with the stored `lists` (kind-10050 events), then `EOSE`.
+    async fn relay(auth: bool, lists: Vec<Value>) -> (String, Arc<Mutex<Vec<Value>>>) {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let s = seen.clone();
         let app = axum::Router::new().route(
             "/",
             axum::routing::get(move |ws: WebSocketUpgrade| async move {
-                ws.on_upgrade(move |sock| serve(sock, s, auth))
+                ws.on_upgrade(move |sock| serve(sock, s, auth, lists))
             }),
         );
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -682,7 +802,12 @@ mod tests {
         (url, seen)
     }
 
-    async fn serve(mut sock: WebSocket, seen: Arc<Mutex<Vec<Value>>>, auth: bool) {
+    async fn serve(
+        mut sock: WebSocket,
+        seen: Arc<Mutex<Vec<Value>>>,
+        auth: bool,
+        lists: Vec<Value>,
+    ) {
         let send = |v: Value| AxMsg::Text(v.to_string().into());
         let mut authed = !auth;
         if auth {
@@ -690,6 +815,15 @@ mod tests {
         }
         while let Some(Ok(AxMsg::Text(t))) = sock.recv().await {
             let v: Value = serde_json::from_str(&t).unwrap();
+            if v[0] == "REQ" {
+                assert_eq!(v[2]["kinds"], json!([10050]));
+                let authors = v[2]["authors"].as_array().unwrap();
+                for ev in lists.iter().filter(|e| authors.contains(&e["pubkey"])) {
+                    sock.send(send(json!(["EVENT", v[1], ev]))).await.unwrap();
+                }
+                sock.send(send(json!(["EOSE", v[1]]))).await.unwrap();
+                continue;
+            }
             let id = v[1]["id"].clone();
             let reply = match v[0].as_str() {
                 Some("AUTH") => {
@@ -710,16 +844,25 @@ mod tests {
 
     #[tokio::test]
     async fn publishes_to_relays() {
-        let (plain, plain_seen) = relay(false).await;
-        let (authed, authed_seen) = relay(true).await;
-        let dead = {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            format!("ws://{}/", l.local_addr().unwrap())
-        };
         let recipients = [
             sk("0000000000000000000000000000000000000000000000000000000000000002"),
             sk("0000000000000000000000000000000000000000000000000000000000000003"),
         ];
+        let (inbox, inbox_seen) = relay(false, vec![]).await;
+        let (stale, stale_seen) = relay(false, vec![]).await;
+        let list = |k: &SigningKey, at: i64, url: &str| {
+            finalize(k, 10050, at, json!([["relay", url]]), "").unwrap()
+        };
+        // recipient 0 has an inbox list (an older one points elsewhere); recipient 1 only a forged one
+        let mut forged = list(&recipients[0], 300, &stale);
+        forged["pubkey"] = hex::encode(pk(&recipients[1])).into();
+        let (plain, plain_seen) =
+            relay(false, vec![list(&recipients[0], 200, &inbox), forged]).await;
+        let (authed, authed_seen) = relay(true, vec![list(&recipients[0], 100, &stale)]).await;
+        let dead = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("ws://{}/", l.local_addr().unwrap())
+        };
         let c = cfg(json!({
             "relays": format!("{plain}\r\n{authed}\n{dead}\n"),
             "sender": "nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5",
@@ -727,15 +870,19 @@ mod tests {
         }));
         assert_eq!(
             Nostr.send(&c, &test_ctx()).await.unwrap(),
-            "2/3 relays connected."
+            "3/4 relays connected."
         );
-        for seen in [plain_seen, authed_seen] {
+        // recipient 0's DM goes to its inbox only; recipient 1's to the configured relays
+        for (seen, r) in [
+            (inbox_seen, &recipients[0]),
+            (plain_seen, &recipients[1]),
+            (authed_seen, &recipients[1]),
+        ] {
             let seen = seen.lock().unwrap();
-            assert_eq!(seen.len(), 2);
-            for (ev, r) in seen.iter().zip(&recipients) {
-                assert_eq!(open(&open(ev, r), r)["content"], "Test message");
-            }
+            assert_eq!(seen.len(), 1);
+            assert_eq!(open(&open(&seen[0], r), r)["content"], "Test message");
         }
+        assert!(stale_seen.lock().unwrap().is_empty());
 
         let c = cfg(json!({"relays": dead, "sender": c["sender"], "recipients": c["recipients"]}));
         let e = Nostr.send(&c, &test_ctx()).await.unwrap_err();

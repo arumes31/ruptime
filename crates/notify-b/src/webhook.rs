@@ -53,13 +53,13 @@ impl Notifier for Webhook {
             )
             .required()
             .show_when("httpMethod", &["post", ""]),
-            // shortcut: still shown for GET with a stale "custom" content type (one condition key only)
             Field::textarea("webhookCustomBody", "Custom Body")
                 .required()
                 .placeholder(
                     "{\n    \"Title\": \"ruptime Alert{% if monitorJSON %} - {{ monitorJSON['name'] }}{% endif %}\",\n    \"Body\": \"{{ msg }}\"\n}",
                 )
-                .show_when("webhookContentType", &["custom"]),
+                .show_when("httpMethod", &["post", ""])
+                .and_when("webhookContentType", &["custom"]),
             Field::json("webhookAdditionalHeaders", "Additional Headers")
                 .help("Sets additional headers sent with the webhook. Each header should be defined as a JSON key/value.")
                 .placeholder("{\n    \"Authorization\": \"Authorization Token\"\n}"),

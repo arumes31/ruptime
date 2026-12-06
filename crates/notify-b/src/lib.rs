@@ -133,7 +133,7 @@ mod field_tests {
         for p in super::all() {
             let fields = p.fields();
             for f in &fields {
-                if let Some(c) = &f.show_when {
+                for c in f.show_when.iter().chain(&f.and_when) {
                     assert!(
                         fields.iter().any(|o| o.key == c.key && o.key != f.key),
                         "{}: {} depends on unknown field {}",
@@ -162,15 +162,82 @@ mod field_tests {
             cond("webhook", "webhookContentType"),
             Some(("httpMethod".into(), vec!["post".to_string(), String::new()]))
         );
+        // the custom body only for POST with the custom content type (upstream nests the two v-ifs)
+        let body = field("webhook", "webhookCustomBody");
         assert_eq!(
             cond("webhook", "webhookCustomBody"),
-            Some(("webhookContentType".into(), vec!["custom".to_string()]))
+            Some(("httpMethod".into(), vec!["post".to_string(), String::new()]))
+        );
+        assert_eq!(
+            body.and_when
+                .iter()
+                .map(|c| (c.key.as_str(), c.values.clone()))
+                .collect::<Vec<_>>(),
+            vec![("webhookContentType", vec!["custom".to_string()])]
         );
         assert_eq!(
             cond("telegram", "telegramTemplate"),
             Some(("telegramUseTemplate".into(), vec!["true".to_string()]))
         );
         assert!(cond("SMSEagle", "smseagleRecipientTo").is_some());
+        // SMSEagle's two-key v-ifs: (config, shown keys among priority/msgType/duration), each at most once
+        let eagle = super::all().into_iter().find(|p| p.id() == "SMSEagle");
+        let eagle = eagle.map(|p| p.fields()).unwrap_or_default();
+        let shown = |cfg: &[(&str, &str)]| -> Vec<String> {
+            let val = |k: &str| cfg.iter().find(|(c, _)| *c == k).map_or("", |(_, v)| *v);
+            let holds = |c: &ruptime_plugin::ruptime_core::FieldCond| {
+                c.values.iter().any(|v| v == val(&c.key))
+            };
+            eagle
+                .iter()
+                .filter(|f| {
+                    ["smseaglePriority", "smseagleMsgType", "smseagleDuration"]
+                        .contains(&f.key.as_str())
+                })
+                .filter(|f| f.show_when.iter().chain(&f.and_when).all(holds))
+                .map(|f| f.key.clone())
+                .collect()
+        };
+        let v1 = ("smseagleApiType", "smseagle-apiv1");
+        assert_eq!(
+            shown(&[
+                v1,
+                ("smseagleRecipientType", "smseagle-to"),
+                ("smseagleMsgType", "smseagle-sms")
+            ]),
+            ["smseaglePriority", "smseagleMsgType"]
+        );
+        assert_eq!(
+            shown(&[
+                v1,
+                ("smseagleRecipientType", "smseagle-to"),
+                ("smseagleMsgType", "smseagle-ring")
+            ]),
+            ["smseagleMsgType", "smseagleDuration"]
+        );
+        assert_eq!(
+            shown(&[
+                v1,
+                ("smseagleRecipientType", "smseagle-group"),
+                ("smseagleMsgType", "smseagle-ring")
+            ]),
+            ["smseaglePriority"]
+        );
+        assert_eq!(
+            shown(&[
+                v1,
+                ("smseagleRecipientType", "smseagle-group"),
+                ("smseagleMsgType", "smseagle-sms")
+            ]),
+            ["smseaglePriority"]
+        );
+        assert_eq!(
+            shown(&[
+                ("smseagleApiType", "smseagle-apiv2"),
+                ("smseagleMsgType", "smseagle-tts")
+            ]),
+            ["smseaglePriority", "smseagleMsgType", "smseagleDuration"]
+        );
         assert_eq!(field("Splunk", "splunkRestURL").kind, FieldKind::Password);
     }
 }

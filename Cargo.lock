@@ -3529,6 +3529,7 @@ version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b06e69070b7e12262b0cd90832f0a7396f142a2b330181255562decf9f0c6215"
 dependencies = [
+ "cc",
  "pkg-config",
  "vcpkg",
 ]
@@ -5578,6 +5579,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ruptime-import"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "chrono",
+ "chrono-tz",
+ "serde_json",
+ "sqlx",
+ "tokio",
+]
+
+[[package]]
 name = "ruptime-monitors-net"
 version = "0.1.0"
 dependencies = [
@@ -5622,10 +5636,12 @@ dependencies = [
  "anyhow",
  "async-trait",
  "async-tungstenite 0.32.1",
+ "base64 0.23.1",
  "chromiumoxide",
  "chrono",
  "futures",
  "gamedig",
+ "hmac 0.13.0",
  "jsonata-core",
  "md-5",
  "mongodb",
@@ -5641,6 +5657,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "sqlx",
  "tiberius",
  "tokio",
@@ -5713,6 +5730,8 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "liquid",
+ "liquid-core",
+ "liquid-lib",
  "reqwest",
  "ruptime-core",
  "serde",
@@ -5750,11 +5769,13 @@ dependencies = [
  "anyhow",
  "axum",
  "axum-server",
+ "rcgen",
  "reqwest",
  "ruptime-api",
  "ruptime-auth",
  "ruptime-core",
  "ruptime-engine",
+ "ruptime-import",
  "ruptime-monitors-net",
  "ruptime-monitors-svc",
  "ruptime-notify-a",

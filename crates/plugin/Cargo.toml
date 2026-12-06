@@ -15,3 +15,5 @@ serde_json = { workspace = true }
 liquid = { workspace = true }
 tokio = { workspace = true }
 chrono-tz = "0.10.4"
+liquid-core = "0.26.11"
+liquid-lib = "0.26.11"

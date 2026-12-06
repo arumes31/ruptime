@@ -217,7 +217,7 @@ impl Notifier for Smseagle {
         "SMSEagle"
     }
     fn fields(&self) -> Vec<Field> {
-        vec![
+        let mut fields = vec![
             Field::text("smseagleUrl", "Your SMSEagle device URL")
                 .required()
                 .placeholder("http://127.0.0.1"),
@@ -261,27 +261,53 @@ impl Notifier for Smseagle {
             Field::text("smseagleRecipientContact", "Phonebook contact ID(s)")
                 .help("Multiple must be separated with comma")
                 .show_when("smseagleApiType", V2),
-            Field::number(
-                "smseaglePriority",
-                "Message priority (0-9, highest priority = 9)",
-            )
-            .placeholder("0"),
-            Field::bool("smseagleEncoding", "Send as Unicode (default=GSM-7)"),
-            // upstream's APIv1 form also hides priority/encoding for calls and the message type for
-            // phonebook recipients; those depend on two fields, which one condition key cannot say
-            Field::select("smseagleMsgType", "Message type", MSG_TYPES)
-                .default_value("smseagle-sms"),
-            Field::number("smseagleDuration", "Duration (in seconds)")
-                .placeholder("10")
-                .show_when(
-                    "smseagleMsgType",
-                    &["smseagle-ring", "smseagle-tts", "smseagle-tts-advanced"],
-                ),
-            Field::number("smseagleTtsModel", "Text-to-speech model ID")
-                .required()
-                .placeholder("1")
-                .show_when("smseagleMsgType", &["smseagle-tts-advanced"]),
-        ]
+        ];
+        let priority = Field::number(
+            "smseaglePriority",
+            "Message priority (0-9, highest priority = 9)",
+        )
+        .placeholder("0");
+        let encoding = Field::bool("smseagleEncoding", "Send as Unicode (default=GSM-7)");
+        // APIv1 shows them when `msgType === 'smseagle-sms' || recipientType !== 'smseagle-to'`:
+        // two disjoint variants, plus the unconditional APIv2 one
+        const NOT_SMS: &[&str] = &["smseagle-ring", "smseagle-tts", "smseagle-tts-advanced", ""];
+        const NOT_TO: &[&str] = &["smseagle-group", "smseagle-contact", ""];
+        for f in [priority.clone().required(), encoding.clone()] {
+            fields.push(
+                f.clone()
+                    .show_when("smseagleApiType", V1)
+                    .and_when("smseagleMsgType", &["smseagle-sms"]),
+            );
+            fields.push(
+                f.show_when("smseagleApiType", V1)
+                    .and_when("smseagleMsgType", NOT_SMS)
+                    .and_when("smseagleRecipientType", NOT_TO),
+            );
+        }
+        fields.push(priority.show_when("smseagleApiType", V2));
+        fields.push(encoding.show_when("smseagleApiType", V2));
+        // APIv1 shows the message type (and what depends on it) for phone numbers only
+        let msg_type = Field::select("smseagleMsgType", "Message type", MSG_TYPES)
+            .default_value("smseagle-sms");
+        let duration = Field::number("smseagleDuration", "Duration (in seconds)").placeholder("10");
+        let tts_model = Field::number("smseagleTtsModel", "Text-to-speech model ID")
+            .required()
+            .placeholder("1");
+        const CALLS: &[&str] = &["smseagle-ring", "smseagle-tts", "smseagle-tts-advanced"];
+        const TTS_ADV: &[&str] = &["smseagle-tts-advanced"];
+        for (api, extra) in [(V1, Some(&["smseagle-to"][..])), (V2, None)] {
+            let cond = |f: Field| {
+                let f = f.show_when("smseagleApiType", api);
+                match extra {
+                    Some(to) => f.and_when("smseagleRecipientType", to),
+                    None => f,
+                }
+            };
+            fields.push(cond(msg_type.clone()));
+            fields.push(cond(duration.clone()).and_when("smseagleMsgType", CALLS));
+            fields.push(cond(tts_model.clone()).and_when("smseagleMsgType", TTS_ADV));
+        }
+        fields
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
         match cfg_str(config, "smseagleApiType").as_str() {

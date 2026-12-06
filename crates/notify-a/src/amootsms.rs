@@ -228,7 +228,7 @@ impl Notifier for Amootsms {
         "Amoot SMS"
     }
     fn fields(&self) -> Vec<Field> {
-        vec![
+        let mut fields = vec![
             Field::password("amootApiToken", "API Token").required(),
             Field::text("amootMobiles", "Recipient Numbers")
                 .required()
@@ -242,12 +242,18 @@ impl Notifier for Amootsms {
                 .help("Enter the Pattern Code ID from your Amoot SMS panel. https://portal.amootsms.com/dev/PatternCode"),
             Field::bool("amootUseOwnLine", "Use Own Line for Pattern")
                 .show_when("amootUsePattern", &["true"]),
-            // upstream hides it for a pattern without own line; one condition key cannot say that
-            Field::text("amootLineNumber", "Line Number")
-                .required()
-                .default_value("public")
-                .help("Used for normal messages, and for pattern messages when \"Use Own Line for Pattern\" is on."),
-        ]
+        ];
+        // upstream: shown when `!amootUsePattern || amootUseOwnLine`, i.e. two disjoint variants
+        let line = Field::text("amootLineNumber", "Line Number")
+            .required()
+            .default_value("public")
+            .help("Used for normal messages, and for pattern messages when \"Use Own Line for Pattern\" is on.");
+        fields.push(line.clone().show_when("amootUsePattern", &["false", ""]));
+        fields.push(
+            line.show_when("amootUsePattern", &["true"])
+                .and_when("amootUseOwnLine", &["true"]),
+        );
+        fields
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
         send_to(BASE, config, ctx).await
@@ -258,6 +264,33 @@ impl Notifier for Amootsms {
 mod tests {
     use super::*;
     use crate::test_util::*;
+
+    #[test]
+    fn line_number_shown_like_upstream() {
+        // upstream: `!amootUsePattern || amootUseOwnLine`; the two variants never show together
+        let shown = |pattern: Option<bool>, own: Option<bool>| {
+            let val = |k: &str| {
+                let v = if k == "amootUsePattern" { pattern } else { own };
+                v.map(|b| b.to_string()).unwrap_or_default()
+            };
+            Amootsms
+                .fields()
+                .iter()
+                .filter(|f| f.key == "amootLineNumber")
+                .filter(|f| {
+                    f.show_when
+                        .iter()
+                        .chain(&f.and_when)
+                        .all(|c| c.values.contains(&val(&c.key)))
+                })
+                .count()
+        };
+        assert_eq!(shown(None, None), 1);
+        assert_eq!(shown(Some(false), Some(true)), 1);
+        assert_eq!(shown(Some(true), Some(false)), 0);
+        assert_eq!(shown(Some(true), None), 0);
+        assert_eq!(shown(Some(true), Some(true)), 1);
+    }
 
     #[tokio::test]
     async fn send_simple() {
