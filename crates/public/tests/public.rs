@@ -520,10 +520,12 @@ async fn incident_history_pages() {
     let s = state().await;
     let m = monitor(&s.db, "http", true, None).await;
     let slug = page(&s.db, true, m, m).await;
-    // 11 older incidents next to the page's pinned "Outage"; resolved ones are history too.
+    // 11 older incidents next to the page's pinned "Outage"; resolved ones are history too. "old 9" and
+    // "old 10" share a timestamp across the page boundary (id breaks the tie, newest id first).
     sqlx::query(
         "INSERT INTO incidents (status_page_id, title, resolved, pin, created_date)
-         SELECT p.id, 'old ' || n, n % 2 = 0, FALSE, now() - n * interval '1 minute'
+         SELECT p.id, 'old ' || n, n % 2 = 0, FALSE,
+                date_trunc('second', now()) - (CASE WHEN n = 10 THEN 9 ELSE n END) * interval '1 minute'
          FROM status_pages p, generate_series(1, 11) n WHERE p.slug = $1",
     )
     .bind(&slug)
@@ -546,23 +548,36 @@ async fn incident_history_pages() {
             .unwrap_or_default()
     };
     let mut expected = vec!["Outage".to_string()];
-    expected.extend((1..=9).map(|n| format!("old {n}")));
+    expected.extend((1..=8).map(|n| format!("old {n}")));
+    expected.push("old 10".into());
     assert_eq!(titles(&j), expected);
     assert_eq!(
         (j["ok"].clone(), j["total"].clone(), j["hasMore"].clone()),
         (true.into(), 12.into(), true.into())
     );
-    assert_eq!(j["nextCursor"], j["incidents"][9]["created_date"]);
+    let last = &j["incidents"][9];
+    let (date, id) = j["nextCursor"]
+        .as_str()
+        .and_then(|c| c.rsplit_once('|'))
+        .unwrap_or_default();
+    assert_eq!(id, last["id"].to_string());
+    assert_eq!(
+        date.parse::<chrono::DateTime<chrono::Utc>>().ok(),
+        last["created_date"].as_str().and_then(|d| d.parse().ok())
+    );
     assert_eq!(j["incidents"][2]["resolved"], true);
 
     let cursor = j["nextCursor"].as_str().unwrap_or_default().to_string();
     let r = get(
         &s,
-        &format!("/api/status-page/{slug}/incident-history?cursor={cursor}"),
+        &format!(
+            "/api/status-page/{slug}/incident-history?cursor={}",
+            cursor.replace('|', "%7C")
+        ),
     )
     .await;
     let j = r.json();
-    assert_eq!(titles(&j), ["old 10", "old 11"]);
+    assert_eq!(titles(&j), ["old 9", "old 11"]);
     assert_eq!(
         (
             j["total"].clone(),
@@ -572,15 +587,15 @@ async fn incident_history_pages() {
         (12.into(), false.into(), Value::Null)
     );
 
-    // upstream's database format works as a cursor too; garbage does not.
-    let created: chrono::DateTime<chrono::Utc> = cursor.parse().unwrap_or_default();
+    // upstream's plain database date works as a cursor too (strictly older, like upstream); garbage does not.
+    let created: chrono::DateTime<chrono::Utc> = date.parse().unwrap_or_default();
     let db_format = created.format("%Y-%m-%d%%20%H:%M:%S%.6f");
     let r = get(
         &s,
         &format!("/api/status-page/{slug}/incident-history?cursor={db_format}"),
     )
     .await;
-    assert_eq!(titles(&r.json()), ["old 10", "old 11"]);
+    assert_eq!(titles(&r.json()), ["old 11"]);
     let r = get(
         &s,
         &format!("/api/status-page/{slug}/incident-history?cursor=nope"),

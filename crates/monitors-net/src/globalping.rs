@@ -326,15 +326,20 @@ pub async fn process_http(
         probe,
         &format!("{code} - {}", common::js_display(&result["statusCodeName"])),
     );
-    if let Some(keyword) = cfg_str(cfg, "keyword") {
+    // "Check for" decides when it is stored (upstream's form clears the other values when it changes); configs
+    // without it (API-created) keep upstream's server behaviour: run whatever is set.
+    let check = cfg.get("responsecheck").and_then(Value::as_str);
+    let wants = |kind: &str| check.is_none_or(|c| c == kind);
+    if let Some(keyword) = cfg_str(cfg, "keyword").filter(|_| wants("keyword")) {
         let msg =
             crate::keyword::evaluate(&status_msg, &raw, keyword, cfg_bool(cfg, "invertKeyword"))
                 .map_err(anyhow::Error::msg)?;
         return Ok(CheckResult::up(msg, Some(ping)));
     }
-    if cfg
-        .get("expectedValue")
-        .is_some_and(|v| !v.is_null() && v != "")
+    if wants("json-query")
+        && cfg
+            .get("expectedValue")
+            .is_some_and(|v| !v.is_null() && v != "")
     {
         let msg = json_query::check_query(Value::String(raw), cfg)
             .await
@@ -740,6 +745,24 @@ mod tests {
             .await
             .unwrap();
         assert!(r.msg.ends_with("200 - OK, keyword is found"), "{}", r.msg);
+    }
+
+    #[tokio::test]
+    async fn http_check_for_none_skips_a_hidden_keyword() {
+        let mut m = monitor(json!({"keyword": "absent", "responsecheck": ""}));
+        m.accepted_statuscodes = vec!["200-299".into()];
+        let measurement = json!({"results": [{"probe": probe(), "result": {"status": "finished", "statusCode": 200,
+            "statusCodeName": "OK", "rawOutput": "body", "timings": {"total": 5}}}]});
+        let r = process_http(&m, "HTTPS", &measurement, Utc::now())
+            .await
+            .unwrap();
+        assert!(!r.msg.contains("keyword"), "{}", r.msg);
+        m.config.insert("responsecheck".into(), json!("keyword"));
+        assert!(
+            process_http(&m, "HTTPS", &measurement, Utc::now())
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

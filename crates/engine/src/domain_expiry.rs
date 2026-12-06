@@ -399,13 +399,21 @@ pub(crate) fn spawn(state: &AppState, monitor: &Monitor) {
     if !enabled(monitor) || !RUNNING.lock().is_ok_and(|mut r| r.insert(monitor.id)) {
         return;
     }
+    // Frees the slot even when the task panics, so one bad RDAP answer cannot stop the checks for good.
+    struct Slot(i64);
+    impl Drop for Slot {
+        fn drop(&mut self) {
+            if let Ok(mut running) = RUNNING.lock() {
+                running.remove(&self.0);
+            }
+        }
+    }
+    let slot = Slot(monitor.id);
     let (state, monitor) = (state.clone(), monitor.clone());
     tokio::spawn(async move {
+        let _slot = slot;
         if let Err(e) = handle(&state, &monitor, IANA_RDAP_DNS).await {
             tracing::warn!("monitor {}: domain expiry: {e:#}", monitor.id);
-        }
-        if let Ok(mut running) = RUNNING.lock() {
-            running.remove(&monitor.id);
         }
     });
 }

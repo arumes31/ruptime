@@ -264,7 +264,16 @@ async fn incidents(db: &PgPool, page_id: i64) -> sqlx::Result<Vec<Incident>> {
 const INCIDENT_PAGE_SIZE: i64 = 10;
 
 /// A cursor as our JSON writes `createdDate` (RFC 3339) or as upstream's database does (`YYYY-MM-DD HH:mm:ss`, UTC).
-fn parse_cursor(s: &str) -> Option<DateTime<Utc>> {
+/// `<created_date>|<id>` (keyset, so incidents sharing a timestamp are not skipped at a page boundary), or a
+/// plain date as upstream sends (RFC 3339 or SQLite `YYYY-MM-DD HH:mm:ss[.f]`).
+fn parse_cursor(s: &str) -> Option<(DateTime<Utc>, Option<i64>)> {
+    match s.rsplit_once('|') {
+        Some((date, id)) => Some((parse_date(date)?, Some(id.parse().ok()?))),
+        None => Some((parse_date(s)?, None)),
+    }
+}
+
+fn parse_date(s: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(s)
         .map(|t| t.with_timezone(&Utc))
         .or_else(|_| {
@@ -285,17 +294,22 @@ pub async fn incident_history(
         .await?
         .ok_or_else(|| Fail(NOT_FOUND.into()))?;
     let page_id: i64 = row.try_get("id")?;
-    let cursor = match param(&q, "cursor").filter(|c| !c.is_empty()) {
-        Some(c) => Some(parse_cursor(c).ok_or_else(|| Fail("Invalid cursor".into()))?),
-        None => None,
+    let (cursor, cursor_id) = match param(&q, "cursor").filter(|c| !c.is_empty()) {
+        Some(c) => {
+            let (date, id) = parse_cursor(c).ok_or_else(|| Fail("Invalid cursor".into()))?;
+            (Some(date), id)
+        }
+        None => (None, None),
     };
     let list: Vec<Incident> = sqlx::query(AssertSqlSafe(format!(
-        "SELECT {INCIDENT_COLUMNS} FROM incidents WHERE status_page_id = $1 AND ($2::timestamptz IS NULL OR created_date < $2)
+        "SELECT {INCIDENT_COLUMNS} FROM incidents WHERE status_page_id = $1 AND ($2::timestamptz IS NULL
+           OR created_date < $2 OR ($4::bigint IS NOT NULL AND created_date = $2 AND id < $4))
          ORDER BY created_date DESC, id DESC LIMIT $3"
     )))
     .bind(page_id)
     .bind(cursor)
     .bind(INCIDENT_PAGE_SIZE)
+    .bind(cursor_id)
     .fetch_all(db)
     .await?
     .iter()
@@ -306,15 +320,22 @@ pub async fn incident_history(
         .fetch_one(db)
         .await?;
     let mut next_cursor = None;
-    if let Some(last) = list.last().and_then(|i| i.created_date) {
+    if let Some((last, last_id)) = list.last().and_then(|i| Some((i.created_date?, i.id))) {
         let more: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM incidents WHERE status_page_id = $1 AND created_date < $2)",
+            "SELECT EXISTS (SELECT 1 FROM incidents WHERE status_page_id = $1
+               AND (created_date < $2 OR (created_date = $2 AND id < $3)))",
         )
         .bind(page_id)
         .bind(last)
+        .bind(last_id)
         .fetch_one(db)
         .await?;
-        next_cursor = more.then_some(last);
+        next_cursor = more.then(|| {
+            format!(
+                "{}|{last_id}",
+                last.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+            )
+        });
     }
     Ok(Json(json!({
         "ok": true,
