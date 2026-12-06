@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 420" width="1200" height="420" role="img" aria-labelledby="t d">
+<title id="t">ruptime</title>
+<desc id="d">ruptime: self-hosted uptime monitoring written in Rust. A monitor list with heartbeat bars for HTTP, PostgreSQL, SMTP and DNS monitors.</desc>
+<defs>
+<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b1220"/><stop offset="1" stop-color="#0f1b33"/></linearGradient>
+<linearGradient id="logo" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#14b8a6"/><stop offset="1" stop-color="#2563eb"/></linearGradient>
+<linearGradient id="pulse" x1="0" x2="1"><stop offset="0" stop-color="#14b8a6" stop-opacity="0"/><stop offset=".35" stop-color="#14b8a6"/><stop offset="1" stop-color="#2563eb"/></linearGradient>
+</defs>
+<rect width="1200" height="420" rx="24" fill="url(#bg)"/>
+<path d="M0 352 H190 l14 -34 22 68 19 -50 11 16 H600" fill="none" stroke="url(#pulse)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" opacity=".55"/>
+<g transform="translate(56 64)">
+<rect width="72" height="72" rx="18" fill="url(#logo)"/>
+<path d="M11 39h12l5 -12 8 25 7 -18 4 6H61" fill="none" stroke="#fff" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="61" cy="40" r="4" fill="#fff"/>
+</g>
+<text x="148" y="122" font-family="-apple-system, BlinkMacSystemFont, &apos;Segoe UI&apos;, Helvetica, Arial, sans-serif" font-size="64" font-weight="800" fill="#f8fafc" letter-spacing="-1.5">ruptime</text>
+<text x="58" y="194" font-family="-apple-system, BlinkMacSystemFont, &apos;Segoe UI&apos;, Helvetica, Arial, sans-serif" font-size="28" font-weight="600" fill="#e2e8f0">Self-hosted uptime monitoring,</text>
+<text x="58" y="230" font-family="-apple-system, BlinkMacSystemFont, &apos;Segoe UI&apos;, Helvetica, Arial, sans-serif" font-size="28" font-weight="600" fill="#e2e8f0">written in Rust.</text>
+<text x="58" y="276" font-family="-apple-system, BlinkMacSystemFont, &apos;Segoe UI&apos;, Helvetica, Arial, sans-serif" font-size="20" fill="#94a3b8">34 monitor types · 113 notification providers</text>
+<text x="58" y="304" font-family="-apple-system, BlinkMacSystemFont, &apos;Segoe UI&apos;, Helvetica, Arial, sans-serif" font-size="20" fill="#94a3b8">status pages · PostgreSQL · one binary + WASM UI</text>
+<rect x="612" y="40" width="560" height="352" rx="18" fill="#0f172a" stroke="#1e293b" stroke-width="2"/>
+<circle cx="640" cy="70" r="6" fill="#ef4444" opacity=".8"/><circle cx="660" cy="70" r="6" fill="#f59e0b" opacity=".8"/><circle cx="680" cy="70" r="6" fill="#22c55e" opacity=".8"/>
+<text x="1158" y="76" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" fill="#64748b">dashboard</text>
+<line x1="612" y1="94" x2="1172" y2="94" stroke="#1e293b" stroke-width="2"/>
+<text x="640" y="139" font-family="-apple-system, BlinkMacSystemFont, &apos;Segoe UI&apos;, Helvetica, Arial, sans-serif" font-size="20" font-weight="600" fill="#e2e8f0">api.example.com</text>
+<rect x="640" y="148" width="88" height="22" rx="11" fill="#1e293b"/>
+<text x="649" y="164" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" fill="#94a3b8">HTTP(s)</text>
+<rect x="820" y="124" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="833" y="124" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="846" y="124" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="859" y="124" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="872" y="124" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="885" y="124" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="898" y="124" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="911" y="124" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="924" y="124" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="937" y="124" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="950" y="124" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="963" y="124" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="976" y="124" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="989" y="124" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="1002" y="124" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="1015" y="124" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="1028" y="124" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="1041" y="124" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="1054" y="124" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="1067" y="124" width="8" height="30" rx="4" fill="#22c55e"/>
+<text x="1158" y="146" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" font-weight="600" fill="#22c55e">100%</text><text x="640" y="201" font-family="-apple-system, BlinkMacSystemFont, &apos;Segoe UI&apos;, Helvetica, Arial, sans-serif" font-size="20" font-weight="600" fill="#e2e8f0">db-primary</text>
+<rect x="640" y="210" width="118" height="22" rx="11" fill="#1e293b"/>
+<text x="649" y="226" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" fill="#94a3b8">PostgreSQL</text>
+<rect x="820" y="186" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="833" y="186" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="846" y="186" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="859" y="186" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="872" y="186" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="885" y="186" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="898" y="186" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="911" y="186" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="924" y="186" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="937" y="186" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="950" y="186" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="963" y="186" width="8" height="30" rx="4" fill="#ef4444"/>
+<rect x="976" y="186" width="8" height="30" rx="4" fill="#f59e0b"/>
+<rect x="989" y="186" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="1002" y="186" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="1015" y="186" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="1028" y="186" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="1041" y="186" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="1054" y="186" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="1067" y="186" width="8" height="30" rx="4" fill="#22c55e"/>
+<text x="1158" y="208" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" font-weight="600" fill="#cbd5e1">99.2%</text><text x="640" y="263" font-family="-apple-system, BlinkMacSystemFont, &apos;Segoe UI&apos;, Helvetica, Arial, sans-serif" font-size="20" font-weight="600" fill="#e2e8f0">mail relay</text>
+<rect x="640" y="272" width="58" height="22" rx="11" fill="#1e293b"/>
+<text x="649" y="288" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" fill="#94a3b8">SMTP</text>
+<rect x="820" y="248" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="833" y="248" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="846" y="248" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="859" y="248" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="872" y="248" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="885" y="248" width="8" height="30" rx="4" fill="#3b82f6"/>
+<rect x="898" y="248" width="8" height="30" rx="4" fill="#3b82f6"/>
+<rect x="911" y="248" width="8" height="30" rx="4" fill="#3b82f6"/>
+<rect x="924" y="248" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="937" y="248" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="950" y="248" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="963" y="248" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="976" y="248" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="989" y="248" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="1002" y="248" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="1015" y="248" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="1028" y="248" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="1041" y="248" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="1054" y="248" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="1067" y="248" width="8" height="30" rx="4" fill="#22c55e"/>
+<text x="1158" y="270" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" font-weight="600" fill="#22c55e">100%</text><text x="640" y="325" font-family="-apple-system, BlinkMacSystemFont, &apos;Segoe UI&apos;, Helvetica, Arial, sans-serif" font-size="20" font-weight="600" fill="#e2e8f0">edge DNS</text>
+<rect x="640" y="334" width="48" height="22" rx="11" fill="#1e293b"/>
+<text x="649" y="350" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" fill="#94a3b8">DNS</text>
+<rect x="820" y="310" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="833" y="310" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="846" y="310" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="859" y="310" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="872" y="310" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="885" y="310" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="898" y="310" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="911" y="310" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="924" y="310" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="937" y="310" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="950" y="310" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="963" y="310" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="976" y="310" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="989" y="310" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="1002" y="310" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="1015" y="310" width="8" height="30" rx="4" fill="#22c55e"/>
+<rect x="1028" y="310" width="8" height="30" rx="4" fill="#ef4444"/>
+<rect x="1041" y="310" width="8" height="30" rx="4" fill="#ef4444"/>
+<rect x="1054" y="310" width="8" height="30" rx="4" fill="#f59e0b"/>
+<rect x="1067" y="310" width="8" height="30" rx="4" fill="#22c55e"/>
+<text x="1158" y="332" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" font-weight="600" fill="#cbd5e1">97.9%</text>
+</svg>

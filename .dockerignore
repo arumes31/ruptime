@@ -1,0 +1,11 @@
+.git
+.github
+target*
+upstream
+graphify-out
+crates/web/dist
+data
+port
+*.md
+!README.md
+.env
