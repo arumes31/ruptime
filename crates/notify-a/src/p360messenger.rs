@@ -139,9 +139,10 @@ impl Notifier for P360messenger {
                 .placeholder("447488888888, 447499999999")
                 .help("Enter one or more phone numbers in international format without a leading plus (e.g. 447488888888). Separate multiple numbers with commas."),
             Field::bool("Whatsapp360messengerEnableGroups", "Enable sending to WhatsApp group(s)"),
-            // shortcut: upstream loads the group list from the 360messenger API into a multi-select; here IDs are typed, comma separated
+            // The web UI replaces this field with a live group picker (upstream's multi-select) that stores
+            // `[{id, label}]`; the sender also accepts typed IDs, comma separated, e.g. from the API.
             Field::text("Whatsapp360messengerGroupIds", "WhatsApp groups")
-                .help("Group ID(s), comma separated. The IDs of your WhatsApp groups are listed by the 360messenger API: GET https://api.360messenger.com/v2/groupChat/getGroupList with the header \"Authorization: Bearer <API key>\".")
+                .help("Group ID(s), comma separated.")
                 .show_when("Whatsapp360messengerEnableGroups", &["true"]),
             Field::bool("Whatsapp360messengerUseTemplate", "Custom message template")
                 .help("Enable a custom message template instead of the default message."),

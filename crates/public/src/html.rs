@@ -10,17 +10,24 @@ use sqlx::Row;
 use crate::Fail;
 use crate::status_page::{find_page, page_data, slug_for_request};
 
-/// `<web_dir>/index.html`, read once (a failed read is retried on the next request).
-async fn index_html(state: &AppState) -> std::io::Result<&'static str> {
-    static INDEX: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
-    INDEX
-        .get_or_try_init(|| {
-            tokio::fs::read_to_string(
-                std::path::Path::new(&state.config.web_dir).join("index.html"),
-            )
-        })
-        .await
-        .map(String::as_str)
+/// `<web_dir>/index.html`, cached and read again when its modification time changes (a rebuilt UI
+/// bundle has new integrity hashes, so a stale copy would break the page until a restart).
+async fn index_html(state: &AppState) -> std::io::Result<std::sync::Arc<str>> {
+    type Cached = Option<(std::time::SystemTime, std::sync::Arc<str>)>;
+    static INDEX: std::sync::Mutex<Cached> = std::sync::Mutex::new(None);
+    let path = std::path::Path::new(&state.config.web_dir).join("index.html");
+    let modified = tokio::fs::metadata(&path).await?.modified()?;
+    if let Ok(guard) = INDEX.lock()
+        && let Some((at, body)) = guard.as_ref()
+        && *at == modified
+    {
+        return Ok(body.clone());
+    }
+    let body: std::sync::Arc<str> = tokio::fs::read_to_string(&path).await?.into();
+    if let Ok(mut guard) = INDEX.lock() {
+        *guard = Some((modified, body.clone()));
+    }
+    Ok(body)
 }
 
 fn html(status: StatusCode, cache: &'static str, body: String) -> Response {
@@ -62,7 +69,7 @@ async fn page_response(state: &AppState, slug: &str) -> Response {
         Ok(i) => i,
         Err(e) => return index_error(&e),
     };
-    let rendered = render_page(state, index, slug).await;
+    let rendered = render_page(state, &index, slug).await;
     match rendered {
         Ok(Some(body)) => html(StatusCode::OK, "no-store", body),
         Ok(None) => html(StatusCode::NOT_FOUND, "no-store", index.to_string()),
