@@ -663,7 +663,8 @@ mod tests {
     fn template_matches_liquidjs() {
         let m = json!({"name": "N", "z": 1, "a": 2, "nul": null, "f": 1.5, "s": "é",
             "tags": [{"name": "a", "value": ""}, {"name": "b"}], "codes": ["200-299"],
-            "o": {"k": 1, "j": {"x": 2}}});
+            "o": {"k": 1, "j": {"x": 2}}, "mix": [1, "a", null, true, 2.5],
+            "nested": [[1, 2], [3]], "b": false, "empty": []});
         let cases = [
             (
                 "[{{ monitorJSON.tags.foo }}][{{ monitorJSON.tags.foo.bar }}][{{ monitorJSON.tags.size }}][{{ monitorJSON.tags.first.name }}][{{ monitorJSON.tags.last.name }}][{{ monitorJSON.tags[-1].name }}][{{ monitorJSON.tags[9].name }}]",
@@ -675,7 +676,7 @@ mod tests {
             ),
             (
                 "{{ monitorJSON | json }}",
-                "{\"name\":\"N\",\"z\":1,\"a\":2,\"nul\":null,\"f\":1.5,\"s\":\"é\",\"tags\":[{\"name\":\"a\",\"value\":\"\"},{\"name\":\"b\"}],\"codes\":[\"200-299\"],\"o\":{\"k\":1,\"j\":{\"x\":2}}}",
+                "{\"name\":\"N\",\"z\":1,\"a\":2,\"nul\":null,\"f\":1.5,\"s\":\"é\",\"tags\":[{\"name\":\"a\",\"value\":\"\"},{\"name\":\"b\"}],\"codes\":[\"200-299\"],\"o\":{\"k\":1,\"j\":{\"x\":2}},\"mix\":[1,\"a\",null,true,2.5],\"nested\":[[1,2],[3]],\"b\":false,\"empty\":[]}",
             ),
             (
                 "{{ monitorJSON.o | json: 2 }}",
@@ -727,6 +728,50 @@ mod tests {
                 "{% if monitorJSON.missing == nil %}nil{% endif %}{% if monitorJSON.missing %}t{% else %}f{% endif %}{{ monitorJSON.missing | default: \"d\" }}",
                 "nilfd",
             ),
+            (
+                "[{{ monitorJSON.s.size }}][{{ name.size }}][{{ monitorJSON.s | size }}][{{ monitorJSON.f.size }}][{{ monitorJSON.tags.size }}][{{ monitorJSON.o.size }}]",
+                "[1][1][1][][2][2]",
+            ),
+            (
+                "[{{ monitorJSON.tags }}][{{ monitorJSON.o }}][{{ monitorJSON.codes }}][{{ monitorJSON.mix }}][{{ monitorJSON.nested }}][{{ monitorJSON.nul }}][{{ monitorJSON.b }}][{{ monitorJSON.f }}]",
+                "[[object Object][object Object]][[object Object]][200-299][1atrue2.5][123][][false][1.5]",
+            ),
+            (
+                "{% for p in monitorJSON.o %}[{{ p }}]{% endfor %}",
+                "[k1][j[object Object]]",
+            ),
+            (
+                "{% tablerow t in monitorJSON.tags %}{{ t.name }}{{ t.missing }}{{ tablerowloop.index }}{{ tablerowloop.col }}{% endtablerow %}",
+                "<tr class=\"row1\"><td class=\"col1\">a11</td><td class=\"col2\">b22</td></tr>",
+            ),
+            (
+                "{% tablerow c in monitorJSON.mix cols:2 %}{{ c }}{% endtablerow %}",
+                "<tr class=\"row1\"><td class=\"col1\">1</td><td class=\"col2\">a</td></tr><tr class=\"row2\"><td class=\"col1\"></td><td class=\"col2\">true</td></tr><tr class=\"row3\"><td class=\"col1\">2.5</td></tr>",
+            ),
+            (
+                "{% tablerow p in monitorJSON.o %}{{ p[0] }}{{ p[1].x }}{% endtablerow %}",
+                "<tr class=\"row1\"><td class=\"col1\">k</td><td class=\"col2\">j2</td></tr>",
+            ),
+            (
+                "{% tablerow i in (1..5) offset:1 limit:3 cols:2 %}{{ i }}{{ tablerowloop.col_first }}{{ tablerowloop.col_last }}{{ tablerowloop.row }}{% endtablerow %}",
+                "<tr class=\"row1\"><td class=\"col1\">2truefalse1</td><td class=\"col2\">3falsetrue1</td></tr><tr class=\"row2\"><td class=\"col1\">4truefalse2</td></tr>",
+            ),
+            (
+                "{% tablerow c in monitorJSON.empty %}x{% endtablerow %}|{% tablerow c in name %}{{ c }}{% endtablerow %}",
+                "|<tr class=\"row1\"><td class=\"col1\">N</td></tr>",
+            ),
+            (
+                "{{ monitorJSON.mix | join: \"-\" }}|{{ monitorJSON.s | upcase }}",
+                "1-a--true-2.5|É",
+            ),
+            (
+                "[{{ monitorJSON.s | size }}][{{ monitorJSON.o | size }}][{{ monitorJSON.f | size }}][{{ monitorJSON.tags | size }}][{{ nope | size }}][{{ monitorJSON.nul | size }}]{% for p in monitorJSON.o %}[{{ p | size }}{{ p.size }}]{% endfor %}",
+                "[1][0][0][2][0][0][22][22]",
+            ),
+            (
+                "{% for c in monitorJSON.codes %}[{{ c.size }}]{% endfor %}[{{ monitorJSON.b.size }}][{{ monitorJSON.mix | append: \"!\" }}]",
+                "[7][][1atrue2.5!]",
+            ),
             ("{% if monitorJSON.name contains 'N' %}c{% endif %}", "c"),
         ];
         for (tpl, want) in cases {
@@ -757,6 +802,8 @@ mod tests {
             ("{{ monitorJSON.a | json: '--' }}", "[\n--1,\n--\"x\"\n]"),
             ("{{ monitorJSON.a | json: 0 }}", r#"[1,"x"]"#),
             ("{{ name | jsonify }}", r#""N""#),
+            // JSON's 1.0 is JavaScript's 1
+            ("{{ monitorJSON.n }}", "1"),
         ];
         for (tpl, want) in cases {
             assert_eq!(render(tpl, m.clone()), Ok(want.to_string()), "{tpl}");

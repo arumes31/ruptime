@@ -4,9 +4,10 @@
 //!
 //! liquid copies every looked-up value into its own hash-map based values and fails on a missing
 //! key, so the whole template runs inside a root block on a runtime that borrows the template's
-//! ordered values instead ([`LaxRuntime`]), and `for` loops (adapted from liquid-lib 0.26.11
-//! `stdlib/blocks/for_block.rs`, Copyright (c) 2014 cobalt-org, MIT License) do the same for their
-//! items.
+//! ordered values instead ([`LaxRuntime`]), and `for` / `tablerow` loops (adapted from liquid-lib
+//! 0.26.11 `stdlib/blocks/for_block.rs`, Copyright (c) 2014 cobalt-org, MIT License) do the same for
+//! their items. Values print as LiquidJS prints them (arrays joined, objects `[object Object]`), and
+//! `size` counts UTF-16 code units like JavaScript's `length`.
 #![expect(
     deprecated,
     reason = "liquid's ObjectView/ValueView traits are defined over its deprecated kstring aliases"
@@ -20,7 +21,7 @@ use liquid::model::{
     ArrayView, DisplayCow, KString, KStringCow, KStringRef, ScalarCow, State, Value as LValue,
     ValueCow, ValueView,
 };
-use liquid_core::error::ResultLiquidExt;
+use liquid_core::error::{ResultLiquidExt, ResultLiquidReplaceExt};
 use liquid_core::parser::{BlockElement, FilterArguments, ParameterReflection, TryMatchToken};
 use liquid_core::runtime::{Interrupt, InterruptRegister, PartialStore, Registers, StackFrame};
 use liquid_core::{
@@ -46,6 +47,8 @@ fn parse(template: &str) -> anyhow::Result<liquid::Template> {
         let mut b = liquid::ParserBuilder::with_stdlib()
             .block(LaxRoot)
             .block(LaxFor)
+            .block(LaxTableRow)
+            .filter(SizeFilter)
             .filter(JsonFilter("json"))
             .filter(JsonFilter("jsonify"));
         for name in unknown {
@@ -103,6 +106,20 @@ impl Runtime for LaxRuntime<'_> {
         self.0.try_get(path)
     }
     fn get(&self, path: &[ScalarCow<'_>]) -> liquid_core::Result<ValueCow<'_>> {
+        // `.size` of a scalar: JavaScript `length` of a string, `undefined` otherwise (liquid would
+        // count UTF-8 bytes of any scalar)
+        if let [prefix @ .., last] = path
+            && !prefix.is_empty()
+            && last.to_kstr().as_str() == "size"
+            && let Some(v) = self.0.try_get(prefix)
+            && let Some(s) = v.as_scalar()
+        {
+            return Ok(if v.type_name() == "string" {
+                ValueCow::Owned(LValue::scalar(js_len(&s.into_cow_str())))
+            } else {
+                ValueCow::Borrowed(&UNDEF)
+            });
+        }
         Ok(self.0.try_get(path).unwrap_or(ValueCow::Borrowed(&UNDEF)))
     }
     fn set_global(&self, name: KString, val: LValue) -> Option<LValue> {
@@ -406,7 +423,7 @@ impl ValueView for Pair<'_> {
         self
     }
     fn render(&self) -> DisplayCow<'_> {
-        DisplayCow::Owned(Box::new(self.to_value().render().to_string()))
+        DisplayCow::Owned(Box::new(js_string(self)))
     }
     fn source(&self) -> DisplayCow<'_> {
         DisplayCow::Owned(Box::new(self.to_value().source().to_string()))
@@ -418,7 +435,7 @@ impl ValueView for Pair<'_> {
         state == State::Truthy
     }
     fn to_kstr(&self) -> KStringCow<'_> {
-        KStringCow::from_string(self.render().to_string())
+        KStringCow::from_string(js_string(self))
     }
     fn to_value(&self) -> LValue {
         LValue::Array(vec![self.key.clone(), self.value.to_value()])
@@ -456,11 +473,187 @@ impl ArrayView for Pair<'_> {
     }
 }
 
+/// LiquidJS `{% tablerow %}`: rows of `cols` cells (default: all in one row), lenient items like
+/// [`LaxFor`], `offset` / `limit` as a slice, and a `tablerowloop` object.
+#[derive(Clone, Debug)]
+struct LaxTableRow;
+
+impl BlockReflection for LaxTableRow {
+    fn start_tag(&self) -> &str {
+        "tablerow"
+    }
+    fn end_tag(&self) -> &str {
+        "endtablerow"
+    }
+    fn description(&self) -> &str {
+        ""
+    }
+}
+
+#[derive(Debug)]
+struct TableRow {
+    var_name: KString,
+    range: RangeExpression,
+    cols: Option<Expression>,
+    limit: Option<Expression>,
+    offset: Option<Expression>,
+    item_template: Template,
+}
+
+impl ParseBlock for LaxTableRow {
+    fn parse(
+        &self,
+        mut arguments: TagTokenIter<'_>,
+        mut tokens: TagBlock<'_, '_>,
+        options: &Language,
+    ) -> liquid_core::Result<Box<dyn Renderable>> {
+        let var_name = arguments
+            .expect_next("Identifier expected.")?
+            .expect_identifier()
+            .into_result()?;
+        arguments
+            .expect_next("\"in\" expected.")?
+            .expect_str("in")
+            .into_result_custom_msg("\"in\" expected.")?;
+        let range = arguments.expect_next("Array or range expected.")?;
+        let range = match range.expect_value() {
+            TryMatchToken::Matches(array) => RangeExpression::Array(array),
+            TryMatchToken::Fails(range) => match range.expect_range() {
+                TryMatchToken::Matches((start, stop)) => RangeExpression::Counted(start, stop),
+                TryMatchToken::Fails(range) => return range.raise_error().into_err(),
+            },
+        };
+        let (mut cols, mut limit, mut offset) = (None, None, None);
+        while let Some(token) = arguments.next() {
+            match token.as_str() {
+                "cols" => cols = Some(parse_attr(&mut arguments)?),
+                "limit" => limit = Some(parse_attr(&mut arguments)?),
+                "offset" => offset = Some(parse_attr(&mut arguments)?),
+                _ => {
+                    return token
+                        .raise_custom_error("\"cols\", \"limit\" or \"offset\" expected.")
+                        .into_err();
+                }
+            }
+        }
+        arguments.expect_nothing()?;
+        let item_template = Template::new(tokens.parse_all(options)?);
+        tokens.assert_empty();
+        Ok(Box::new(TableRow {
+            var_name: KString::from_ref(var_name),
+            range,
+            cols,
+            limit,
+            offset,
+            item_template,
+        }))
+    }
+    fn reflection(&self) -> &dyn BlockReflection {
+        self
+    }
+}
+
+impl Renderable for TableRow {
+    fn render_to(&self, writer: &mut dyn Write, runtime: &dyn Runtime) -> liquid_core::Result<()> {
+        let trace = || format!("{{% tablerow {} in {} %}}", self.var_name, self.range);
+        let range = self.range.evaluate(runtime).trace_with(|| trace().into())?;
+        let mut items = match &range {
+            Range::Array(v) => enumerate(v.as_view()),
+            Range::Counted(start, stop) => (*start..=*stop)
+                .map(|i| Item::Owned(LValue::scalar(i)))
+                .collect(),
+        };
+        if let Some(e) = &self.offset {
+            let n = attr(e, runtime)?.min(items.len());
+            items.drain(..n);
+        }
+        if let Some(e) = &self.limit {
+            items.truncate(attr(e, runtime)?);
+        }
+        let length = items.len();
+        let cols = match &self.cols {
+            Some(e) => attr(e, runtime)?,
+            None => 0,
+        };
+        let cols = if cols == 0 { length } else { cols };
+        for (i, item) in items.iter().enumerate() {
+            let (row, col0) = (i / cols + 1, i % cols);
+            let loop_vars = Tablerowloop {
+                length: length as i64,
+                cols: cols as i64,
+                index0: i as i64,
+                index: i as i64 + 1,
+                rindex0: (length - i - 1) as i64,
+                rindex: (length - i) as i64,
+                first: i == 0,
+                last: i == length - 1,
+                row: row as i64,
+                col0: col0 as i64,
+                col: col0 as i64 + 1,
+                col_first: col0 == 0,
+                col_last: col0 + 1 == cols,
+            };
+            if col0 == 0 {
+                if row != 1 {
+                    write!(writer, "</tr>").replace("Failed to render")?;
+                }
+                write!(writer, "<tr class=\"row{row}\">").replace("Failed to render")?;
+            }
+            write!(writer, "<td class=\"col{}\">", col0 + 1).replace("Failed to render")?;
+            let mut root = HashMap::<KStringRef<'_>, &dyn ValueView>::new();
+            root.insert("tablerowloop".into(), &loop_vars);
+            root.insert(self.var_name.as_ref(), item.view());
+            let scope = StackFrame::new(runtime, &root);
+            self.item_template
+                .render_to(writer, &LaxRuntime(&scope))
+                .trace_with(|| trace().into())?;
+            write!(writer, "</td>").replace("Failed to render")?;
+        }
+        if length > 0 {
+            write!(writer, "</tr>").replace("Failed to render")?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, liquid::ValueView, liquid::ObjectView)]
+struct Tablerowloop {
+    length: i64,
+    cols: i64,
+    index0: i64,
+    index: i64,
+    rindex0: i64,
+    rindex: i64,
+    first: bool,
+    last: bool,
+    row: i64,
+    col0: i64,
+    col: i64,
+    col_first: bool,
+    col_last: bool,
+}
+
+/// LiquidJS `stringify`: arrays joined without separator, objects `[object Object]`, nil empty.
+fn js_string(v: &dyn ValueView) -> String {
+    if let Some(a) = v.as_array() {
+        a.values().map(js_string).collect()
+    } else if v.as_object().is_some() {
+        "[object Object]".into()
+    } else if v.is_nil() {
+        String::new()
+    } else {
+        v.render().to_string()
+    }
+}
+
+/// JavaScript `string.length`: UTF-16 code units.
+fn js_len(s: &str) -> i64 {
+    s.encode_utf16().count() as i64
+}
+
 // ---------- template values ----------
 
 /// The template's values, in their JSON key order, with `undefined` apart from `null`.
-/// shortcut: `.size` of a string counts UTF-8 bytes (liquid), not UTF-16 units (JavaScript), so it
-/// only differs for non-ASCII text.
 #[derive(Debug)]
 enum Lax {
     /// A missing variable, key or index (only ever [`UNDEF`]).
@@ -487,6 +680,13 @@ impl Lax {
                     .map(|(k, v)| Ok((KString::from(k), Lax::from_json(v)?)))
                     .collect::<anyhow::Result<_>>()?,
             ),
+            // JSON has one number type: 1.0 is the integer 1, as in JavaScript
+            Value::Number(n) => match n.as_f64() {
+                Some(f) if !n.is_i64() && f.fract() == 0.0 && f.abs() < 9_007_199_254_740_992.0 => {
+                    Lax::Val(LValue::scalar(f as i64))
+                }
+                _ => Lax::Val(liquid::model::to_value(&n)?),
+            },
             other => Lax::Val(liquid::model::to_value(&other)?),
         })
     }
@@ -511,7 +711,7 @@ impl ValueView for Lax {
     fn render(&self) -> DisplayCow<'_> {
         match self {
             Lax::Val(v) => v.render(),
-            _ => DisplayCow::Owned(Box::new(self.to_value().render().to_string())),
+            _ => DisplayCow::Owned(Box::new(js_string(self))),
         }
     }
     fn source(&self) -> DisplayCow<'_> {
@@ -543,7 +743,7 @@ impl ValueView for Lax {
     fn to_kstr(&self) -> KStringCow<'_> {
         match self {
             Lax::Val(v) => v.to_kstr(),
-            _ => KStringCow::from_string(self.render().to_string()),
+            _ => KStringCow::from_string(js_string(self)),
         }
     }
     fn to_value(&self) -> LValue {
@@ -786,5 +986,54 @@ impl Filter for Passthrough {
         _runtime: &dyn Runtime,
     ) -> liquid_core::Result<LValue> {
         Ok(input.to_value())
+    }
+}
+
+/// LiquidJS `size`: `(v && v.length) || 0`, i.e. a string's UTF-16 length, an array's length, else 0.
+#[derive(Clone, Debug)]
+struct SizeFilter;
+
+impl std::fmt::Display for SizeFilter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("size")
+    }
+}
+
+impl FilterReflection for SizeFilter {
+    fn name(&self) -> &str {
+        "size"
+    }
+    fn description(&self) -> &str {
+        "(v && v.length) || 0"
+    }
+    fn positional_parameters(&self) -> &'static [ParameterReflection] {
+        &[]
+    }
+    fn keyword_parameters(&self) -> &'static [ParameterReflection] {
+        &[]
+    }
+}
+
+impl ParseFilter for SizeFilter {
+    fn parse(&self, _args: FilterArguments<'_>) -> liquid_core::Result<Box<dyn Filter>> {
+        Ok(Box::new(self.clone()))
+    }
+    fn reflection(&self) -> &dyn FilterReflection {
+        self
+    }
+}
+
+impl Filter for SizeFilter {
+    fn evaluate(
+        &self,
+        input: &dyn ValueView,
+        _runtime: &dyn Runtime,
+    ) -> liquid_core::Result<LValue> {
+        let n = match (input.as_array(), input.as_scalar()) {
+            (Some(a), _) => a.size(),
+            (None, Some(s)) if input.type_name() == "string" => js_len(&s.into_cow_str()),
+            _ => 0,
+        };
+        Ok(LValue::scalar(n))
     }
 }
