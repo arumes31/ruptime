@@ -8,6 +8,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use ruptime_core::{JsonMap, Notification};
 use serde_json::{Value, json};
+use wasm_bindgen::JsCast;
 
 use super::admin::common::{unique_default_name, webpush_subscribe};
 use super::confirm::confirm;
@@ -289,6 +290,19 @@ fn toggle_group(v: Option<&Value>, id: &str, label: &str, on: bool) -> Value {
     Value::Array(items)
 }
 
+fn token_of(c: &JsonMap) -> String {
+    c.get("Whatsapp360messengerAuthToken")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Upstream's reaction to switching group sending off: no groups, no legacy ID.
+fn clear_selection(c: &mut JsonMap) {
+    c.insert(GROUP_IDS.into(), json!([]));
+    c.insert("Whatsapp360messengerGroupId".into(), json!(""));
+}
+
 /// Fields `FieldForm` shows: those drawn by `ProviderExtras` instead are left out.
 pub fn form_fields(
     provider: &str,
@@ -360,9 +374,9 @@ pub fn ProviderExtras(
     #[prop(into)] provider: Signal<String>,
     config: RwSignal<JsonMap>,
 ) -> impl IntoView {
-    move || {
-        (provider.get() == "Whatsapp360messenger").then(|| view! { <Messenger360Groups config/> })
-    }
+    // A memo so other edits of the notification (e.g. its name) do not remount the picker.
+    let is_360 = Memo::new(move |_| provider.get() == "Whatsapp360messenger");
+    move || is_360.get().then(|| view! { <Messenger360Groups config/> })
 }
 
 /// Loads the account's WhatsApp groups in the browser when group sending is switched on, as upstream does,
@@ -379,45 +393,51 @@ fn Messenger360Groups(config: RwSignal<JsonMap>) -> impl IntoView {
                 .unwrap_or(false)
         })
     });
-    Effect::new(move |prev: Option<bool>| {
-        let on = enabled.get();
-        if on && prev != Some(true) {
-            let token = config.with_untracked(|c| {
-                c.get("Whatsapp360messengerAuthToken")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string()
-            });
-            error.set(None);
-            let fail = move |e: String| {
-                error.set(Some(e));
-                config.update(|c| {
-                    c.insert(ENABLE_GROUPS.into(), Value::Bool(false));
-                });
-            };
-            if token.is_empty() {
-                fail(t("360messengerErrorNoApiKey"));
-            } else {
-                loading.set(true);
-                spawn_local(async move {
-                    let res = fetch_groups(&token).await;
-                    loading.set(false);
-                    match res {
-                        Ok(g) => groups.set(g),
-                        Err(e) => fail(e),
-                    }
-                });
-            }
-        } else if !on && prev == Some(true) && error.with_untracked(Option::is_none) {
-            // Switched off by the user (not after an error): forget the selection, as upstream.
-            config.update(|c| {
-                c.insert(GROUP_IDS.into(), json!([]));
-                c.insert("Whatsapp360messengerGroupId".into(), json!(""));
-            });
-            groups.set(Vec::new());
+    // A failed fetch only shows the error: the saved switch and selection stay as they are.
+    let load = move || {
+        let token = config.with_untracked(token_of);
+        error.set(None);
+        if token.is_empty() {
+            error.set(Some(t("360messengerErrorNoApiKey")));
+            return;
         }
-        on
+        loading.set(true);
+        spawn_local(async move {
+            let res = fetch_groups(&token).await;
+            loading.set(false);
+            match res {
+                Ok(g) => groups.set(g),
+                Err(e) => error.set(Some(e)),
+            }
+        });
+    };
+    // The dialog mounts this on open: load the list for a saved config that sends to groups and has a key.
+    if config.with_untracked(|c| {
+        c.get(ENABLE_GROUPS).and_then(Value::as_bool) == Some(true) && !token_of(c).is_empty()
+    }) {
+        load();
+    }
+    // Only the user's own click on the switch (rendered by FieldForm) loads or clears; replacing the config
+    // must not touch the selection.
+    let handle = window_event_listener(leptos::ev::change, move |ev| {
+        let Some(input) = ev
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+        else {
+            return;
+        };
+        if !input.id().starts_with(&format!("ff-{ENABLE_GROUPS}-")) {
+            return;
+        }
+        if input.checked() {
+            load();
+        } else {
+            config.update(clear_selection);
+            groups.set(Vec::new());
+            error.set(None);
+        }
     });
+    on_cleanup(move || handle.remove());
     let selected = move || config.with(|c| selected_ids(c.get(GROUP_IDS)));
     view! {
         <div class="mb-3">
@@ -477,6 +497,20 @@ mod tests {
             toggle_group(Some(&json!("x")), "y", "y - Y", true),
             json!([{"id": "x", "label": "x"}, {"id": "y", "label": "y - Y"}])
         );
+    }
+
+    #[test]
+    fn switching_off_clears_only_the_selection() {
+        let mut c = JsonMap::new();
+        c.insert(ENABLE_GROUPS.into(), json!(false));
+        c.insert(GROUP_IDS.into(), json!([{"id": "1", "label": "1 - A"}]));
+        c.insert("Whatsapp360messengerGroupId".into(), json!("9"));
+        c.insert("Whatsapp360messengerAuthToken".into(), json!("k"));
+        clear_selection(&mut c);
+        assert_eq!(c.get(GROUP_IDS), Some(&json!([])));
+        assert_eq!(c.get("Whatsapp360messengerGroupId"), Some(&json!("")));
+        assert_eq!(token_of(&c), "k");
+        assert_eq!(c.get(ENABLE_GROUPS), Some(&json!(false)));
     }
 
     #[test]
