@@ -215,6 +215,14 @@ pub fn MonitorDetail() -> impl IntoView {
     }
 }
 
+/// `GET /api/monitors/{id}/domain-info`.
+#[derive(Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DomainInfo {
+    expires_on: chrono::DateTime<chrono::Utc>,
+    days_remaining: i64,
+}
+
 /// One certificate of the chain (upstream CertificateInfoRow.vue).
 fn cert_row(c: CertInfo) -> impl IntoView {
     let date =
@@ -261,6 +269,14 @@ fn Details(id: i64) -> impl IntoView {
                 m.insert(id, u);
             });
         }
+    });
+
+    // Domain expiry box (upstream Details.vue `domainInfo`), from the cache only.
+    let domain_info = LocalResource::new(move || async move {
+        api::get::<Option<DomainInfo>>(&format!("/api/monitors/{id}/domain-info"))
+            .await
+            .ok()
+            .flatten()
     });
 
     let page = RwSignal::new(1usize);
@@ -532,6 +548,13 @@ fn Details(id: i64) -> impl IntoView {
                                 </span>
                             </div>
                         }
+                    })}
+                    {move || domain_info.get().flatten().map(|d| view! {
+                        <div class="stat">
+                            <h4>{t("labelDomainExpiry")}</h4>
+                            <p class="text-muted">{format!("({})", fmt_datetime(&d.expires_on).get(..10).unwrap_or_default())}</p>
+                            <span class="num">{tn("days", d.days_remaining)}</span>
+                        </div>
                     })}
                 </div>
 

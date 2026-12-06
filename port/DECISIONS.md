@@ -137,6 +137,17 @@ Decision:
 - Cloudflared state is polled by the UI (GET every 3 s on the settings tab) instead of pushed over the socket.
 - Update check reads this repository's GitHub releases (upstream's version endpoint describes upstream releases).
 - Nostr DMs go only to the recipient's signed kind-10050 inbox relays (NIP-17 MUST), configured relays as fallback.
-- Liquid: LiquidJS defaults (lax variables and filters, `json` filter) via a wrapped `for` block; remaining edge cases
-  (non-numeric key on an array, strict object-pair loop items, sorted keys in `json`) are listed in MAP.md.
+- Liquid: LiquidJS 10.30 behaviour (lax variables and filters, `json`, `size`, value printing, vendored lax `for` and
+  `tablerow`), checked on a 28-template table recorded from LiquidJS. One limit stays: objects copied by
+  `assign`/`capture` come out of `json` in hash order, because liquid's `set_global` only takes its own HashMap value.
+- Domain expiry: the Details page reads the cached expiry over `GET /api/monitors/:id/domain-info` (upstream pushes a
+  `domainInfo` socket event). Threshold notifications are deduplicated per monitor (`notification_sent_history`)
+  where upstream keeps one `lastExpiryNotificationSent` per domain, so a second monitor on the same domain still warns
+  its own notification list. The RDAP bootstrap file is fetched per lookup with the bundled copy as fallback, not
+  stored in settings.
+- Import: one better-auth secret is tried (`--auth-secret`, `UPTIME_KUMA_AUTH_SECRET` or the source's db-config), as
+  upstream configures exactly one (`getAuthSecret`); `$ba$<v>$` envelopes are unwrapped but rotated secret lists do
+  not occur in upstream installs.
+- `nscd` is stored like upstream but not read: upstream only uses it to start nscd inside its own Docker image.
+- Cloudflared: no `LiveEvent` for tunnel state; the settings tab polls (see above), which is enough for one admin page.
 Consequences: MAP.md lists only what cannot be verified without third-party accounts or hardware.

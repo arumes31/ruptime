@@ -1378,6 +1378,36 @@ async fn check_domain_reports_unsupported_targets() {
 }
 
 #[tokio::test]
+async fn domain_info_reads_the_cached_expiry() {
+    let _g = LOCK.lock().await;
+    let ctx = setup().await;
+    let domain = format!("{}.com", unique("dom"));
+    let (_, m) = ctx
+        .call(
+            "POST",
+            "/api/monitors",
+            Some(json!({"name": unique("dom"), "type": "http", "url": format!("https://www.{domain}/x")})),
+        )
+        .await;
+    let id = m["id"].as_i64().expect("id");
+    let path = format!("/api/monitors/{id}/domain-info");
+    let (st, v) = ctx.call("GET", &path, None).await;
+    assert_eq!((st, v), (StatusCode::OK, Value::Null));
+    sqlx::query(
+        "INSERT INTO domain_expiry (domain, expiry, last_check) VALUES ($1, now() + interval '40 days 1 hour', now())",
+    )
+    .bind(&domain)
+    .execute(&ctx.state.db)
+    .await
+    .expect("domain_expiry");
+    let (_, v) = ctx.call("GET", &path, None).await;
+    assert_eq!(v["daysRemaining"], 40, "{v}");
+    assert!(v["expiresOn"].is_string(), "{v}");
+    let (st, _) = ctx.call("GET", "/api/monitors/0/domain-info", None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn revision3_status_pages_incidents_and_proxies() {
     let _g = LOCK.lock().await;
     let ctx = setup().await;
