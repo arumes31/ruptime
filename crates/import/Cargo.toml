@@ -1,0 +1,17 @@
+[package]
+name = "ruptime-import"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+chrono-tz = "0.10.4"
+serde_json = { workspace = true }
+# SQLite (bundled, statically linked) and MySQL/MariaDB drivers for reading an upstream database.
+sqlx = { workspace = true, features = ["sqlite", "mysql"] }
+
+[dev-dependencies]
+tokio = { workspace = true }
