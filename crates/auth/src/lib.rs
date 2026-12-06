@@ -30,7 +30,7 @@ mod settings;
 pub mod update_check;
 
 pub use api_keys::{BETTER_AUTH_KEY_PREFIX, better_auth_key_hash, verify_api_key};
-pub use rate_limit::{MESSAGE as RATE_LIMIT_MESSAGE, api_pass};
+pub use rate_limit::{MESSAGE as RATE_LIMIT_MESSAGE, api_pass, docs_pass};
 
 /// Switches for integration tests (the leak-check mock and the setup window). Not part of the API.
 #[doc(hidden)]
@@ -264,7 +264,7 @@ static DUMMY_HASH: LazyLock<String> = LazyLock::new(|| {
 });
 
 /// Password/secret verify (constant-time compares inside). Argon2, plus the formats an imported upstream
-/// database holds: bcrypt (server/password-hash.js) and better-auth's scrypt `salt:key`.
+/// database holds: npm password-hash SHA-1 and bcrypt (server/password-hash.js), better-auth's scrypt `salt:key`.
 /// `hash = None` burns the same time as argon2 and returns false.
 pub(crate) async fn verify_secret(secret: String, hash: Option<String>) -> bool {
     tokio::task::spawn_blocking(move || {
@@ -277,6 +277,9 @@ pub(crate) async fn verify_secret(secret: String, hash: Option<String>) -> bool 
 }
 
 fn verify_hash(secret: &str, hash: &str) -> bool {
+    if hash.starts_with("sha1") {
+        return verify_password_hash_sha1(secret, hash);
+    }
     if ["$2a$", "$2b$", "$2y$"].iter().any(|p| hash.starts_with(p)) {
         return bcrypt::verify(secret, hash).unwrap_or(false);
     }
@@ -288,6 +291,48 @@ fn verify_hash(secret: &str, hash: &str) -> bool {
     Argon2::default()
         .verify_password(secret.as_bytes(), hash)
         .is_ok()
+}
+
+/// npm `password-hash` 1.2 (upstream v1 hashes, server/password-hash.js isSHA1): `sha1$salt$iterations$hex`
+/// or `sha1$salt$hex` (1 iteration); each round is hex(HMAC-SHA1(key = salt, message = previous round)).
+fn verify_password_hash_sha1(secret: &str, hash: &str) -> bool {
+    use hmac::{KeyInit, Mac};
+    let parts: Vec<&str> = hash.split('$').collect();
+    let (salt, iterations, expected) = match parts.as_slice() {
+        ["sha1", salt, digest] => (*salt, 1, *digest),
+        ["sha1", salt, iterations, digest] => match iterations.parse::<u32>() {
+            // The cap only guards against a corrupt row burning CPU.
+            Ok(n @ 1..=100_000) => (*salt, n, *digest),
+            _ => return false,
+        },
+        _ => return false,
+    };
+    if secret.is_empty() {
+        return false;
+    }
+    let mut current = secret.to_string();
+    for _ in 0..iterations {
+        let Ok(mut mac) = hmac::Hmac::<sha1::Sha1>::new_from_slice(salt.as_bytes()) else {
+            return false;
+        };
+        mac.update(current.as_bytes());
+        current = mac
+            .finalize()
+            .into_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+    }
+    ct_eq(&current, expected)
+}
+
+/// Constant-time string compare.
+fn ct_eq(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+            == 0
 }
 
 /// @better-auth/utils 0.5 password.node: scrypt(NFKC(password), salt as its hex text, N=16384, r=16, p=1, 64 bytes).
@@ -302,29 +347,33 @@ fn verify_better_auth_scrypt(secret: &str, salt: &str, key_hex: &str) -> bool {
         return false;
     }
     let hex: String = out.iter().map(|b| format!("{b:02x}")).collect();
-    // Constant-time compare of the hex strings.
-    hex.len() == key_hex.len()
-        && hex
-            .bytes()
-            .zip(key_hex.bytes())
-            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
-            == 0
+    ct_eq(&hex, key_hex)
 }
 
-/// After a successful login: an imported upstream hash (bcrypt / scrypt) is replaced by argon2.
-async fn upgrade_hash(db: &PgPool, user_id: i64, password: &str, hash: &str) -> Result<()> {
+/// After a successful login: an imported upstream hash (SHA-1 / bcrypt / scrypt) is replaced by argon2.
+/// Opportunistic: a failure is logged and the login goes on.
+async fn upgrade_hash(db: &PgPool, user_id: i64, password: &str, hash: &str) {
     if hash.starts_with("$argon2") {
-        return Ok(());
+        return;
     }
-    let new = hash_secret(password.to_string()).await?;
-    sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2 AND password_hash = $3")
-        .bind(new)
-        .bind(user_id)
-        .bind(hash)
-        .execute(db)
-        .await?;
-    tracing::info!("upgraded the password hash of user {user_id} to argon2");
-    Ok(())
+    let new = match hash_secret(password.to_string()).await {
+        Ok(h) => h,
+        Err(e) => {
+            tracing::warn!("password rehash failed for user {user_id}: {}", e.1);
+            return;
+        }
+    };
+    let res =
+        sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2 AND password_hash = $3")
+            .bind(new)
+            .bind(user_id)
+            .bind(hash)
+            .execute(db)
+            .await;
+    match res {
+        Ok(_) => tracing::info!("upgraded the password hash of user {user_id} to argon2"),
+        Err(e) => tracing::warn!("password rehash failed for user {user_id}: {e}"),
+    }
 }
 
 pub(crate) async fn check_password(db: &PgPool, user_id: i64, password: &str) -> Result<()> {
@@ -461,6 +510,13 @@ fn validate_password(p: &str) -> Result<()> {
 /// Client IP for rate limiting: the last X-Forwarded-For hop (added by the trusted proxy, GHSA-gr3j-4pc8-v9q7)
 /// only when `trustProxy` is on, else the socket address.
 struct ClientIp(String);
+
+/// The client IP used for rate limiting (see `ClientIp`); "unknown" when the trustProxy lookup fails.
+pub async fn client_ip(state: &AppState, parts: &mut Parts) -> String {
+    ClientIp::from_request_parts(parts, state)
+        .await
+        .map_or_else(|_| "unknown".into(), |c| c.0)
+}
 
 impl FromRequestParts<AppState> for ClientIp {
     type Rejection = Error;
@@ -727,8 +783,6 @@ async fn login(
         ));
     };
 
-    upgrade_hash(&state.db, user.id, &req.password, &user.password_hash).await?;
-
     if user.twofa_enabled {
         let Some(token) = req
             .token
@@ -752,6 +806,8 @@ async fn login(
             return Err(err(StatusCode::UNAUTHORIZED, "Invalid Token!"));
         }
     }
+    // Only once every factor passed.
+    upgrade_hash(&state.db, user.id, &req.password, &user.password_hash).await;
 
     let cookie = create_session(&state, user.id, req.remember, &headers, &ip).await?;
     let me = load_me(&state.db, user.id).await?;
@@ -936,6 +992,24 @@ mod tests {
         assert!(verify_hash("fi-pass-1234", &nfkc));
         assert!(!verify_hash("password123", "garbage"));
         assert!(!verify_hash("password123", "abc:"));
+        // npm password-hash (Node crypto vectors), with and without the iteration field.
+        assert!(verify_hash(
+            "password123",
+            "sha1$a1b2c3d4$1$1393490cbf0ee65b21b1cad4bb7a63933068841c"
+        ));
+        assert!(verify_hash(
+            "password123",
+            "sha1$a1b2c3d4$1393490cbf0ee65b21b1cad4bb7a63933068841c"
+        ));
+        assert!(verify_hash(
+            "password123",
+            "sha1$a1b2c3d4$3$905de33f2695c90085b147f17bca7923ab960ed6"
+        ));
+        assert!(!verify_hash(
+            "password124",
+            "sha1$a1b2c3d4$1$1393490cbf0ee65b21b1cad4bb7a63933068841c"
+        ));
+        assert!(!verify_hash("", "sha1$a1b2c3d4$1$x"));
     }
 
     // Runs in the unit-test binary, which cargo runs before the integration tests (same database).

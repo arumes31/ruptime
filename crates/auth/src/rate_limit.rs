@@ -15,6 +15,7 @@ type Buckets = Mutex<HashMap<String, (f64, Instant)>>;
 
 static LOGIN: LazyLock<Buckets> = LazyLock::new(Default::default);
 static API: LazyLock<Buckets> = LazyLock::new(Default::default);
+static DOCS: LazyLock<Buckets> = LazyLock::new(Default::default);
 
 /// Takes one token for `key`; false when the bucket is empty.
 pub fn login_pass(key: &str) -> bool {
@@ -30,6 +31,15 @@ pub fn api_pass() -> bool {
         return false;
     };
     take(&mut map, "api", Instant::now(), API_TOKENS)
+}
+
+/// API documentation (`/api/openapi.json`, `/api/docs`): per IP, 60 per minute. Not in upstream; it bounds
+/// the argon2 work of API key checks on these unauthenticated-capable routes.
+pub fn docs_pass(ip: &str) -> bool {
+    let Ok(mut map) = DOCS.lock() else {
+        return false;
+    };
+    take(&mut map, ip, Instant::now(), API_TOKENS)
 }
 
 fn take(map: &mut HashMap<String, (f64, Instant)>, key: &str, now: Instant, capacity: f64) -> bool {

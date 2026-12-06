@@ -66,6 +66,9 @@ async fn verify_ruptime_key(db: &PgPool, key: &str) -> Option<i64> {
     .await
     .inspect_err(|e| tracing::error!("api key lookup failed: {e}"))
     .ok()?;
+    // Imported better-auth rows are only matched by hash lookup; their `ba-sha256:` value would otherwise
+    // reach the scrypt branch of verify_secret (~32 MB per call, unauthenticated).
+    let row = row.filter(|r| !r.1.starts_with(BETTER_AUTH_KEY_PREFIX));
     let ok = verify_secret(secret.to_string(), row.as_ref().map(|r| r.1.clone())).await;
     if !ok {
         tracing::warn!(target: "api-auth", "Failed API auth attempt: invalid API Key");

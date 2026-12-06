@@ -175,6 +175,8 @@ New core fields (see `crates/core/src/lib.rs`): `Heartbeat.response`, `Proxy.act
   - `GET /api/monitors` with `Authorization` and no session cookie → `{ok, monitors:[{id, name, type, active, parent,
     childrenIDs, tags, path, pathName, interval, weight}]}`; session requests keep `Vec<Monitor>`.
   - `GET /api/openapi.json` (OpenAPI 3.1; session or API key; `apiEnabled`), `GET /api/docs` (self-contained HTML).
+    Deliberate difference: both have a per-IP limit of 60/min (429), checked after `apiEnabled`, since a key check
+    can cost an argon2 hash. auth also verifies upstream 1.x `password-hash` SHA-1 hashes.
   - `POST /mcp`: MCP Streamable HTTP, stateless JSON responses; revisions 2025-11-25 (and older initialize-era
     versions) and 2026-07-28 (`server/discover`, `_meta` protocol version, header validation). Tools `get_info`,
     `get_monitors`. Origin must match Host; other methods 405.

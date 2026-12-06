@@ -25,8 +25,33 @@ struct Tunnel {
     running: bool,
     message: String,
     error_message: String,
-    /// Stops the running child; `Some` while one exists.
+    /// Stops the current child; `Some` from start until stop is requested or the child exits.
     stop: Option<oneshot::Sender<()>>,
+    /// Bumped per spawned child, so a finishing old child cannot clear a newer one's state.
+    generation: u64,
+}
+
+impl Tunnel {
+    /// Claims the slot for a new child; `None` while one is still owned.
+    fn reserve(&mut self, stop: oneshot::Sender<()>) -> Option<u64> {
+        if self.stop.is_some() {
+            return None;
+        }
+        self.generation += 1;
+        self.running = true;
+        self.message = "Starting cloudflared".into();
+        self.stop = Some(stop);
+        Some(self.generation)
+    }
+
+    /// The child of `generation` has exited.
+    fn finish(&mut self, generation: u64) {
+        if self.generation == generation {
+            self.running = false;
+            self.stop = None;
+            self.message = "Stopped cloudflared".into();
+        }
+    }
 }
 
 static TUNNEL: Mutex<Tunnel> = Mutex::new(Tunnel {
@@ -34,6 +59,7 @@ static TUNNEL: Mutex<Tunnel> = Mutex::new(Tunnel {
     message: String::new(),
     error_message: String::new(),
     stop: None,
+    generation: 0,
 });
 
 fn with<T>(f: impl FnOnce(&mut Tunnel) -> T) -> Option<T> {
@@ -98,8 +124,19 @@ pub fn start(token: Option<&str>) {
         set_error("Cloudflared error: Token is not set");
         return;
     };
+    let (stop_tx, mut stop_rx) = oneshot::channel();
+    // Check, reserve and spawn under one lock so two concurrent starts cannot both spawn.
+    let Ok(mut t) = TUNNEL.lock() else {
+        return;
+    };
+    let Some(generation) = t.reserve(stop_tx) else {
+        t.error_message = "Already started".into();
+        return;
+    };
+    // The token goes through the environment (cloudflared reads TUNNEL_TOKEN), so it is not in `ps`.
     let child = tokio::process::Command::new(BINARY)
-        .args(["tunnel", "--no-autoupdate", "run", "--token", &token])
+        .args(["tunnel", "--no-autoupdate", "run"])
+        .env("TUNNEL_TOKEN", &token)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -107,21 +144,17 @@ pub fn start(token: Option<&str>) {
         .spawn();
     let mut child = match child {
         Ok(c) => c,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            set_error(format!("Cloudflared error: {BINARY} is not found"));
-            return;
-        }
         Err(e) => {
-            set_error(format!("Cloudflared error: {e}"));
+            t.finish(generation);
+            t.error_message = if e.kind() == std::io::ErrorKind::NotFound {
+                format!("Cloudflared error: {BINARY} is not found")
+            } else {
+                format!("Cloudflared error: {e}")
+            };
             return;
         }
     };
-    let (stop_tx, mut stop_rx) = oneshot::channel();
-    with(|t| {
-        t.running = true;
-        t.message = "Starting cloudflared".into();
-        t.stop = Some(stop_tx);
-    });
+    drop(t);
     let stderr = child.stderr.take();
     tokio::spawn(async move {
         // Upstream emits every stderr chunk as the error message (cloudflared logs to stderr).
@@ -130,7 +163,11 @@ pub fn start(token: Option<&str>) {
                 let mut lines = BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
                     tracing::info!(target: "cloudflared", "{line}");
-                    set_error(line);
+                    with(|t| {
+                        if t.generation == generation {
+                            t.error_message = line;
+                        }
+                    });
                 }
             }
             std::future::pending::<()>().await;
@@ -144,11 +181,7 @@ pub fn start(token: Option<&str>) {
         if stopped && let Err(e) = child.kill().await {
             tracing::warn!(target: "cloudflared", "cannot stop cloudflared: {e}");
         }
-        with(|t| {
-            t.running = false;
-            t.stop = None;
-            t.message = "Stopped cloudflared".into();
-        });
+        with(|t| t.finish(generation));
     });
 }
 
@@ -264,6 +297,28 @@ async fn remove_token_h<A: Auth>(_: A, State(s): State<AppState>) -> Result<Stat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_child_exiting_keeps_the_new_one() {
+        let mut t = Tunnel::default();
+        let (tx1, _rx1) = oneshot::channel();
+        let g1 = t.reserve(tx1).expect("first start");
+        let (tx2, _rx2) = oneshot::channel();
+        assert!(t.reserve(tx2).is_none(), "second start while running");
+        // Stop takes the sender; a quick Start then claims a new generation.
+        assert!(t.stop.take().is_some());
+        let (tx3, _rx3) = oneshot::channel();
+        let g2 = t.reserve(tx3).expect("start after stop");
+        assert_ne!(g1, g2);
+        t.finish(g1);
+        assert!(
+            t.running && t.stop.is_some(),
+            "old exit leaves the new child alone"
+        );
+        t.finish(g2);
+        assert!(!t.running && t.stop.is_none());
+        assert_eq!(t.message, "Stopped cloudflared");
+    }
 
     #[test]
     fn token_from_pasted_install_command() {

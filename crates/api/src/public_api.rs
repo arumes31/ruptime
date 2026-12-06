@@ -433,6 +433,12 @@ async fn openapi_h<A: Auth>(State(s): State<AppState>, mut parts: Parts) -> Resp
         Ok(false) => return fail(StatusCode::FORBIDDEN, "The API is disabled"),
         Err(r) => return *r,
     }
+    if !ruptime_auth::docs_pass(&ruptime_auth::client_ip(&s, &mut parts).await) {
+        return fail(
+            StatusCode::TOO_MANY_REQUESTS,
+            ruptime_auth::RATE_LIMIT_MESSAGE,
+        );
+    }
     if !has_api_access::<A>(&s, &mut parts).await {
         tracing::warn!(target: "api-auth", "Failed API auth attempt: documentation requires a session or an API key");
         return fail(StatusCode::UNAUTHORIZED, "Missing or invalid API key");
@@ -462,6 +468,12 @@ async fn docs_h<A: Auth>(State(s): State<AppState>, mut parts: Parts) -> Respons
             );
         }
         Err(r) => return *r,
+    }
+    if !ruptime_auth::docs_pass(&ruptime_auth::client_ip(&s, &mut parts).await) {
+        return text(
+            StatusCode::TOO_MANY_REQUESTS,
+            ruptime_auth::RATE_LIMIT_MESSAGE,
+        );
     }
     if !has_api_access::<A>(&s, &mut parts).await {
         return text(

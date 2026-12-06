@@ -114,13 +114,8 @@ async fn imports_sqlite_database() {
             .any(|w| w.contains("`nopass` has no password")),
         "{text}"
     );
-    assert!(
-        report
-            .warnings
-            .iter()
-            .any(|w| w.contains("User `sha`: password from upstream 1.x must be reset")),
-        "{text}"
-    );
+    // upstream 1.x SHA-1 hashes are verified by ruptime-auth (and upgraded on login), so no warning
+    assert!(!text.contains("must be reset"), "{text}");
     assert!(!text.contains("2FA disabled"), "{text}");
     assert!(report.warnings.iter().any(|w| w.contains("disableAuth")));
     assert!(report.warnings.iter().any(|w| w.contains("monitor_tag")));

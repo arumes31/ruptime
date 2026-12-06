@@ -687,12 +687,6 @@ async fn users(c: &mut Ctx<'_>, tx: &mut Tx<'_>) -> anyhow::Result<()> {
             ));
             continue;
         };
-        if hash.starts_with("sha1") {
-            c.report.warn(format!(
-                "User `{}`: password from upstream 1.x must be reset with `ruptime reset-password`",
-                u.username
-            ));
-        }
         sqlx::query(
             "INSERT INTO users (id, username, password_hash, active, timezone, twofa_secret, twofa_enabled, twofa_last_token) \
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",

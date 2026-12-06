@@ -995,6 +995,7 @@ async fn imported_upstream_hashes_log_in_and_are_upgraded() {
     let hashes = [
         "$2a$10$iPAbh/2dySwygBqNXCXNDOW0g6zPTnqC8Mr6wWvE2NiEWERnIMyIS",
         "0123456789abcdef0123456789abcdef:e8b256b6f9f4b1641136a66d4a26ba41a47b6c8c9bad6aa4145559ffda45ece1f0f16dec8482a3e5545feada0ba62f2b05eeb943b750c9396874e1762c78d27d",
+        "sha1$a1b2c3d4$1$1393490cbf0ee65b21b1cad4bb7a63933068841c",
     ];
     for (i, hash) in hashes.iter().enumerate() {
         let name = format!("imported{i}");
@@ -1027,4 +1028,25 @@ async fn imported_upstream_hashes_log_in_and_are_upgraded() {
         let (s, _, _) = login("password123").await;
         assert_eq!(s, StatusCode::OK, "argon2 hash works afterwards");
     }
+}
+
+#[tokio::test]
+async fn imported_better_auth_key_rows_never_match_the_uk_format() {
+    let _g = SERIAL.lock().await;
+    let (app, state) = app().await;
+    setup_admin(&app).await;
+    let key = "imported-better-auth-key";
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO api_keys (user_id, name, key_hash, active)          SELECT id, 'imported', $1, TRUE FROM users ORDER BY id LIMIT 1 RETURNING id",
+    )
+    .bind(ruptime_auth::better_auth_key_hash(key))
+    .fetch_one(&state.db)
+    .await
+    .expect("insert key");
+    assert!(ruptime_auth::verify_api_key(&state.db, key).await.is_some());
+    assert!(
+        ruptime_auth::verify_api_key(&state.db, &format!("uk{id}_anything"))
+            .await
+            .is_none()
+    );
 }
