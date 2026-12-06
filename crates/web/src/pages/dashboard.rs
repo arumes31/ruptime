@@ -31,6 +31,20 @@ pub fn DashboardShell(children: ChildrenFn) -> impl IntoView {
     }
 }
 
+/// `/list`: the monitor list on its own (upstream router.js; "List" in the bottom navigation of small screens,
+/// where the dashboard hides its list column).
+#[component]
+pub fn List() -> impl IntoView {
+    view! {
+        <Layout>
+            <div class="list-page">
+                <A href="/add" attr:class="btn btn-primary mb-3"><Icon name="plus"/>" "{move || t("Add New Monitor")}</A>
+                <MonitorList/>
+            </div>
+        </Layout>
+    }
+}
+
 #[derive(Debug, Default, PartialEq, Clone, Copy)]
 pub struct Stats {
     pub up: usize,

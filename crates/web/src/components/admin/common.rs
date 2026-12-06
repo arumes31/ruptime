@@ -105,7 +105,7 @@ pub const DATETIME_LOCAL: &str = "%Y-%m-%dT%H:%M";
 
 /// Reads a picked file as a `data:` URL.
 pub async fn read_file_data_url(file: web_sys::File) -> Result<String, String> {
-    let reader = web_sys::FileReader::new().map_err(|_| "FileReader unavailable".to_string())?;
+    let reader = web_sys::FileReader::new().map_err(|_| crate::i18n::t("Cannot read file"))?;
     let (tx, rx) = futures::channel::oneshot::channel::<()>();
     let tx = std::cell::RefCell::new(Some(tx));
     let onload = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || {
@@ -116,21 +116,21 @@ pub async fn read_file_data_url(file: web_sys::File) -> Result<String, String> {
     reader.set_onloadend(Some(onload.as_ref().unchecked_ref()));
     reader
         .read_as_data_url(&file)
-        .map_err(|_| "Cannot read file".to_string())?;
-    rx.await.map_err(|_| "Cannot read file".to_string())?;
+        .map_err(|_| crate::i18n::t("Cannot read file"))?;
+    rx.await.map_err(|_| crate::i18n::t("Cannot read file"))?;
     drop(onload);
     reader
         .result()
         .ok()
         .and_then(|v| v.as_string())
-        .ok_or_else(|| "Cannot read file".to_string())
+        .ok_or_else(|| crate::i18n::t("Cannot read file"))
 }
 
-fn js_call(obj: &JsValue, method: &str, args: &[JsValue]) -> Result<JsValue, String> {
+pub fn js_call(obj: &JsValue, method: &str, args: &[JsValue]) -> Result<JsValue, String> {
     let f: js_sys::Function = js_sys::Reflect::get(obj, &method.into())
         .ok()
         .and_then(|f| f.dyn_into().ok())
-        .ok_or_else(|| format!("{method} is not supported by this browser"))?;
+        .ok_or_else(|| crate::i18n::tf("{0} is not supported by this browser", &[method]))?;
     f.apply(obj, &args.iter().collect::<js_sys::Array>())
         .map_err(|e| format!("{e:?}"))
 }
@@ -175,20 +175,20 @@ pub async fn webpush_subscribe() -> Result<Value, String> {
         .get("key")
         .and_then(Value::as_str)
         .and_then(b64url_decode)
-        .ok_or("Invalid VAPID public key")?;
-    let nav: JsValue = web_sys::window().ok_or("No window")?.navigator().into();
-    let sw = js_sys::Reflect::get(&nav, &"serviceWorker".into())
-        .map_err(|_| "Service workers are not supported")?;
+        .ok_or_else(|| crate::i18n::t("Invalid VAPID public key"))?;
+    let unsupported = || crate::i18n::t("Service workers are not supported (HTTPS is required)");
+    let nav: JsValue = web_sys::window()
+        .ok_or_else(unsupported)?
+        .navigator()
+        .into();
+    let sw = js_sys::Reflect::get(&nav, &"serviceWorker".into()).map_err(|_| unsupported())?;
     if sw.is_undefined() {
-        return Err("Service workers are not supported (HTTPS is required)".into());
+        return Err(unsupported());
     }
     js_await(js_call(&sw, "register", &["/sw.js".into()])?).await?;
-    let reg = js_await(
-        js_sys::Reflect::get(&sw, &"ready".into()).map_err(|_| "Service worker not ready")?,
-    )
-    .await?;
-    let pm =
-        js_sys::Reflect::get(&reg, &"pushManager".into()).map_err(|_| "Push is not supported")?;
+    let reg =
+        js_await(js_sys::Reflect::get(&sw, &"ready".into()).map_err(|_| unsupported())?).await?;
+    let pm = js_sys::Reflect::get(&reg, &"pushManager".into()).map_err(|_| unsupported())?;
     let opts = js_sys::Object::new();
     let _ = js_sys::Reflect::set(&opts, &"userVisibleOnly".into(), &true.into());
     let _ = js_sys::Reflect::set(
@@ -197,7 +197,7 @@ pub async fn webpush_subscribe() -> Result<Value, String> {
         &js_sys::Uint8Array::from(key.as_slice()).into(),
     );
     let sub = js_await(js_call(&pm, "subscribe", &[opts.into()])?).await?;
-    let json = js_sys::JSON::stringify(&sub).map_err(|_| "Cannot read subscription")?;
+    let json = js_sys::JSON::stringify(&sub).map_err(|_| unsupported())?;
     serde_json::from_str(&String::from(json)).map_err(|e| e.to_string())
 }
 
@@ -248,13 +248,13 @@ impl SettingsCtx {
                 .unwrap_or(0)
         }) < 0
         {
-            toast_error("Keep data period days must be 0 or greater");
+            toast_error(crate::i18n::t("dataRetentionTimeError"));
             return;
         }
         let body = serde_json::json!({ "settings": self.settings.get_untracked(), "current_password": current_password });
         leptos::task::spawn_local(async move {
             let res = crate::api::put::<_, ()>("/api/settings", &body).await;
-            let res = toast_result(res, "Saved.");
+            let res = toast_result(res, &crate::i18n::t("Saved."));
             self.load();
             then(res.is_ok());
         });
@@ -336,7 +336,7 @@ pub fn MultiPicker(
                         let ids = if event_target_checked(&ev) { options.with(|o| o.iter().map(|(id, _)| *id).collect()) } else { vec![] };
                         selected.set(ids)
                     }/>
-                {move || if all_selected() { "Deselect All" } else { "Select All" }}
+                {move || crate::i18n::t(if all_selected() { "Deselect All" } else { "Select All" })}
             </label>
             <div class="multi-picker-list">
                 {move || {
@@ -355,14 +355,86 @@ pub fn MultiPicker(
     }
 }
 
-/// User-written text (descriptions, footers, incidents). shortcut: shown as plain text with line breaks, not as
-/// Markdown; add a sanitizing Markdown renderer if rich text is wanted.
+/// User-written Markdown (descriptions, footers, incidents), rendered as sanitised HTML (see `markdown_html`).
 #[component]
 pub fn PlainText(#[prop(into)] text: Signal<String>) -> impl IntoView {
-    view! { <div class="plain-text" style="white-space: pre-wrap">{move || text.get()}</div> }
+    view! { <div class="markdown" inner_html=move || text.with(|t| markdown_html(t))></div> }
 }
 
 // ---------- pure logic ----------
+
+fn esc_attr(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+fn url_has_scheme(url: &str, schemes: &[&str]) -> bool {
+    let u = url.trim_start().to_ascii_lowercase();
+    schemes.iter().any(|s| u.starts_with(s))
+}
+
+/// Markdown -> HTML that is safe for `inner_html`: raw HTML in the source is shown as text, links open in a new
+/// tab with `rel="noopener noreferrer"`, and only http/https/mailto links (http/https images) keep their target.
+/// A single line break stays a line break.
+pub fn markdown_html(src: &str) -> String {
+    use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
+    let mut dropped_link = false;
+    let events = Parser::new_ext(src, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH)
+        .filter_map(|ev| {
+            Some(match ev {
+                Event::Html(h) | Event::InlineHtml(h) => Event::Text(h),
+                Event::SoftBreak => Event::HardBreak,
+                Event::Start(Tag::Link {
+                    link_type,
+                    dest_url,
+                    title,
+                    ..
+                }) => {
+                    let url = match link_type {
+                        LinkType::Email => format!("mailto:{dest_url}"),
+                        _ => dest_url.to_string(),
+                    };
+                    if !url_has_scheme(&url, &["http://", "https://", "mailto:"]) {
+                        dropped_link = true;
+                        return None;
+                    }
+                    let title = if title.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" title=\"{}\"", esc_attr(&title))
+                    };
+                    Event::Html(
+                        format!(
+                            "<a href=\"{}\"{title} rel=\"noopener noreferrer\" target=\"_blank\">",
+                            esc_attr(&url)
+                        )
+                        .into(),
+                    )
+                }
+                Event::End(TagEnd::Link) if std::mem::take(&mut dropped_link) => return None,
+                Event::Start(Tag::Image {
+                    link_type,
+                    dest_url,
+                    title,
+                    id,
+                }) if !url_has_scheme(&dest_url, &["http://", "https://"]) => {
+                    Event::Start(Tag::Image {
+                        link_type,
+                        dest_url: "".into(),
+                        title,
+                        id,
+                    })
+                }
+                ev => ev,
+            })
+        });
+    let mut out = String::new();
+    pulldown_cmark::html::push_html(&mut out, events);
+    out
+}
 
 /// Settings defaults the upstream Settings page fills in for missing keys.
 pub fn apply_settings_defaults(s: &mut JsonMap) {
@@ -397,8 +469,9 @@ pub fn add_expiry_day(days: &mut Vec<i64>, input: &str) -> bool {
     }
 }
 
-/// "My <Provider> Alert (n)" with the first n not used by an existing notification.
-pub fn unique_default_name(provider_name: &str, existing: &[String]) -> String {
+/// `template` (i18n key `defaultNotificationName`: "My {notification} Alert ({number})") filled with the provider
+/// name and the first number not used by an existing notification.
+pub fn unique_default_name(template: &str, provider_name: &str, existing: &[String]) -> String {
     let base = match (provider_name.find('('), provider_name.rfind(')')) {
         (Some(a), Some(b)) if a < b => {
             format!("{}{}", &provider_name[..a], &provider_name[b + 1..])
@@ -407,7 +480,11 @@ pub fn unique_default_name(provider_name: &str, existing: &[String]) -> String {
     };
     let base = base.trim();
     (1..)
-        .map(|n| format!("My {base} Alert ({n})"))
+        .map(|n| {
+            template
+                .replace("{notification}", base)
+                .replace("{number}", &n.to_string())
+        })
         .find(|n| !existing.contains(n))
         .unwrap_or_default()
 }
@@ -495,13 +572,14 @@ mod tests {
 
     #[test]
     fn default_name() {
+        const TEMPLATE: &str = "My {notification} Alert ({number})";
         let existing = vec!["My Discord Alert (1)".to_string()];
         assert_eq!(
-            unique_default_name("Discord", &existing),
+            unique_default_name(TEMPLATE, "Discord", &existing),
             "My Discord Alert (2)"
         );
         assert_eq!(
-            unique_default_name("Line Messenger (LINE)", &[]),
+            unique_default_name(TEMPLATE, "Line Messenger (LINE)", &[]),
             "My Line Messenger Alert (1)"
         );
     }
@@ -547,6 +625,49 @@ mod tests {
         );
         assert_eq!(b64url_decode("aGk="), Some(b"hi".to_vec()));
         assert_eq!(b64url_decode("a*"), None);
+    }
+
+    #[test]
+    fn markdown_renders_and_sanitises() {
+        let h = markdown_html(
+            "# Title\n\n**bold** [site](https://example.com \"t\") <me@example.com>\nnext",
+        );
+        assert!(h.contains("<h1>Title</h1>"));
+        assert!(h.contains("<strong>bold</strong>"));
+        assert!(h.contains(
+            r#"<a href="https://example.com" title="t" rel="noopener noreferrer" target="_blank">site</a>"#
+        ));
+        assert!(h.contains(r#"<a href="mailto:me@example.com""#));
+        assert!(h.contains("<br />"));
+
+        // Raw HTML is never passed through.
+        let h = markdown_html(
+            "<script>alert(1)</script>\n\nhi <img src=x onerror=alert(1)> <b onclick=\"x()\">b</b>",
+        );
+        assert!(!h.contains("<script") && !h.contains("<img") && !h.contains("<b "));
+        assert!(h.contains("&lt;script&gt;") && h.contains("&lt;img src=x onerror"));
+
+        // Script-ish and unknown link targets lose the link, the text stays.
+        for src in [
+            "[x](javascript:alert(1))",
+            "[x](JaVaScRiPt:alert(1))",
+            "[x](data:text/html,<script>1</script>)",
+            "[x](vbscript:x)",
+            "<javascript:alert(1)>",
+            "[x]( javascript:alert(1))",
+            "[x][r]\n\n[r]: javascript:alert(1)",
+        ] {
+            let h = markdown_html(src);
+            assert!(!h.contains("<a "), "{src} -> {h}");
+            assert!(!h.contains("href"), "{src} -> {h}");
+        }
+        // Attribute breakout attempts stay inside the quoted attribute.
+        let h = markdown_html("[x](https://a.example/\"onmouseover=\"alert(1))");
+        assert!(!h.contains("\"onmouseover"), "{h}");
+        let h = markdown_html("[x](https://a.example 'a\" onclick=\"x')");
+        assert!(!h.contains("\" onclick"), "{h}");
+        let h = markdown_html("![alt](javascript:alert(1))");
+        assert!(!h.contains("javascript:"), "{h}");
     }
 
     #[test]

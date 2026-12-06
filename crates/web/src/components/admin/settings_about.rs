@@ -18,10 +18,10 @@ pub fn AboutSettings() -> impl IntoView {
     view! {
         <div class="d-flex justify-content-center align-items-center my-4">
             <div class="text-center">
-                <h1 class="fs-4 title">{move || t("ruptime")}</h1>
-                <div class="version">{move || format!("Version: {}", info.with(|i| i.version.clone()))}</div>
+                <h1 class="fs-4 title">"ruptime"</h1>
+                <div class="version">{move || format!("{}: {}", t("Version"), info.with(|i| i.version.clone()))}</div>
                 {move || info.with(|i| i.latest_version.clone().filter(|l| *l != i.version)).map(|l| view! {
-                    <div class="mt-1 update-link">{format!("Latest version: {l}")}</div>
+                    <div class="mt-1 update-link">{format!("{}: {l}", t("Latest Version"))}</div>
                 })}
                 <div class="my-3">
                     <a href="https://github.com/arumes31/ruptime" target="_blank" rel="noopener">"ruptime"</a>

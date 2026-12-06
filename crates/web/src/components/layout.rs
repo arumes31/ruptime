@@ -109,7 +109,7 @@ pub fn Layout(children: ChildrenFn) -> impl IntoView {
                 </A>
                 {move || new_version().map(|_| view! {
                     <a class="btn btn-primary btn-sm" href="https://github.com/arumes31/ruptime/releases" target="_blank" rel="noopener">
-                        <Icon name="arrow-up"/>" "{t("New Update")}
+                        <Icon name="arrow-up"/>" "{move || t("New Update")}
                     </a>
                 })}
                 <Show when=logged_in>
@@ -156,6 +156,16 @@ pub fn Layout(children: ChildrenFn) -> impl IntoView {
                     {children.with_value(|c| c())}
                 </Show>
             </main>
+            // Small screens only (CSS): upstream's bottom navigation.
+            <Show when=logged_in>
+                <nav class="bottom-nav">
+                    <A href="/dashboard" attr:class="nav-link"><Icon name="dashboard" size=20/>{move || t("Home")}</A>
+                    <A href="/list" attr:class="nav-link"><Icon name="list" size=20/>{move || t("List")}</A>
+                    <A href="/manage-status-page" attr:class="nav-link"><Icon name="stream" size=20/>{move || t("Status Pages")}</A>
+                    <A href="/maintenance" attr:class="nav-link"><Icon name="wrench" size=20/>{move || t("Maintenance")}</A>
+                    <A href="/settings/general" attr:class="nav-link"><Icon name="cog" size=20/>{move || t("Settings")}</A>
+                </nav>
+            </Show>
         </div>
     }
 }

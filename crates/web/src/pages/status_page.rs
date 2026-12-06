@@ -6,14 +6,17 @@ use crate::api;
 use crate::components::admin::common::{Overall, PlainText, overall_status};
 use crate::components::format::fmt_datetime;
 use crate::components::heartbeat_bar::HeartbeatBar;
+use crate::components::icons::Icon;
+use crate::components::status_badge::StatusBadge;
 use crate::components::tags::TagBadge;
 use crate::components::uptime::Uptime;
 use crate::i18n::{t, tf, tn};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use leptos_router::hooks::use_params_map;
+use leptos_router::hooks::{use_location, use_navigate, use_params_map};
 use ruptime_core::{
-    Incident, Maintenance, PublicStatusPage, StatusPageHeartbeats, StatusPageMonitor,
+    AuthStatus, Incident, Maintenance, PublicStatusPage, StatusPage as Config,
+    StatusPageHeartbeats, StatusPageMonitor,
 };
 
 fn set_document_theme(theme: &str) {
@@ -34,15 +37,215 @@ fn set_title(title: &str) {
     }
 }
 
+fn document() -> Option<web_sys::Document> {
+    web_sys::window().and_then(|w| w.document())
+}
+
+/// Points the favicon links at the page icon and adds the page's manifest; `restore_head` undoes it.
+fn apply_head(slug: &str, icon: Option<&str>) {
+    let Some(doc) = document() else { return };
+    if let Some(icon) = icon.filter(|i| !i.is_empty()) {
+        while let Ok(Some(el)) = doc.query_selector("link[rel='icon']:not([data-sp])") {
+            let _ = el.set_attribute("data-sp", &el.get_attribute("href").unwrap_or_default());
+            if let Some(ty) = el.get_attribute("type") {
+                // The page icon is not necessarily of the default icon's type.
+                let _ = el.set_attribute("data-sp-type", &ty);
+                let _ = el.remove_attribute("type");
+            }
+            let _ = el.set_attribute("href", icon);
+        }
+    }
+    let manifest = format!("/api/status-page/{slug}/manifest.json");
+    match doc.query_selector("link[rel='manifest']") {
+        Ok(Some(el)) => {
+            let _ = el.set_attribute("href", &manifest);
+        }
+        _ => {
+            if let (Ok(el), Ok(Some(head))) =
+                (doc.create_element("link"), doc.query_selector("head"))
+            {
+                let _ = el.set_attribute("rel", "manifest");
+                let _ = el.set_attribute("href", &manifest);
+                let _ = el.set_attribute("data-sp", "");
+                let _ = head.append_child(&el);
+            }
+        }
+    }
+}
+
+fn restore_head() {
+    let Some(doc) = document() else { return };
+    while let Ok(Some(el)) = doc.query_selector("link[data-sp]") {
+        if el.get_attribute("rel").as_deref() == Some("manifest") {
+            el.remove();
+            continue;
+        }
+        let _ = el.set_attribute("href", &el.get_attribute("data-sp").unwrap_or_default());
+        if let Some(ty) = el.get_attribute("data-sp-type") {
+            let _ = el.set_attribute("type", &ty);
+        }
+        let _ = el.remove_attribute("data-sp");
+        let _ = el.remove_attribute("data-sp-type");
+    }
+}
+
+/// One `<script>` element of an analytics snippet.
+#[derive(Debug, PartialEq, Default)]
+pub struct Script {
+    pub src: Option<String>,
+    pub attrs: Vec<(&'static str, String)>,
+    pub body: Option<String>,
+}
+
+/// The analytics snippet of a page as script elements (upstream server/analytics/*.js); empty when the
+/// configuration is incomplete. Values go into JS as JSON string literals.
+pub fn analytics_scripts(cfg: &Config) -> Vec<Script> {
+    let clean = |s: &Option<String>| {
+        s.as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    };
+    let Some(id) = clean(&cfg.analytics_id) else {
+        return vec![];
+    };
+    let url = clean(&cfg.analytics_script_url);
+    let js = |s: &str| serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into());
+    let hosted = |id_attr: &'static str| {
+        url.clone()
+            .map(|u| {
+                vec![Script {
+                    src: Some(u),
+                    attrs: vec![("defer", String::new()), (id_attr, id.clone())],
+                    body: None,
+                }]
+            })
+            .unwrap_or_default()
+    };
+    match cfg.analytics_type.as_deref() {
+        Some("google") => vec![
+            Script {
+                src: Some(format!("https://www.googletagmanager.com/gtag/js?id={id}")),
+                attrs: vec![("async", String::new())],
+                body: None,
+            },
+            Script {
+                body: Some(format!(
+                    "window.dataLayer = window.dataLayer || []; function gtag(){{dataLayer.push(arguments);}} gtag('js', new Date());gtag('config', {});",
+                    js(&id)
+                )),
+                ..Default::default()
+            },
+        ],
+        Some("umami") => hosted("data-website-id"),
+        Some("plausible") => hosted("data-domain"),
+        Some("rybbit") => hosted("data-site-id"),
+        Some("matomo") => url
+            .map(|u| {
+                vec![
+                    Script {
+                        body: Some(format!(
+                            "var _paq = window._paq = window._paq || []; _paq.push(['trackPageView']); _paq.push(['enableLinkTracking']); _paq.push(['setTrackerUrl', {}]); _paq.push(['setSiteId', {}]);",
+                            js(&format!("//{u}/matomo.php")),
+                            js(&id)
+                        )),
+                        ..Default::default()
+                    },
+                    Script {
+                        src: Some(format!("//{u}/matomo.js")),
+                        attrs: vec![("async", String::new())],
+                        body: None,
+                    },
+                ]
+            })
+            .unwrap_or_default(),
+        _ => vec![],
+    }
+}
+
+/// Adds the analytics snippet once; the server-rendered page already carries it (id `ruptime-analytics`).
+fn inject_analytics(cfg: &Config) {
+    let Some(doc) = document() else { return };
+    if doc.get_element_by_id("ruptime-analytics").is_some() {
+        return;
+    }
+    let Ok(Some(head)) = doc.query_selector("head") else {
+        return;
+    };
+    for (i, s) in analytics_scripts(cfg).into_iter().enumerate() {
+        let Ok(el) = doc.create_element("script") else {
+            continue;
+        };
+        if i == 0 {
+            el.set_id("ruptime-analytics");
+        }
+        if let Some(src) = &s.src {
+            let _ = el.set_attribute("src", src);
+        }
+        for (k, v) in &s.attrs {
+            let _ = el.set_attribute(k, v);
+        }
+        if let Some(body) = &s.body {
+            el.set_text_content(Some(body));
+        }
+        let _ = head.append_child(&el);
+    }
+}
+
+/// Group ids in the `collapse=` pairs of a query string (upstream PublicGroupList.getCollapsedList).
+pub fn collapsed_ids(search: &str) -> Vec<String> {
+    search
+        .trim_start_matches('?')
+        .split('&')
+        .filter_map(|p| p.strip_prefix("collapse="))
+        .map(String::from)
+        .collect()
+}
+
+/// The query string ("" or "?…") with `id` toggled in the collapse list; other pairs are kept.
+pub fn toggle_collapsed(search: &str, id: &str) -> String {
+    let own = format!("collapse={id}");
+    let mut pairs: Vec<&str> = search
+        .trim_start_matches('?')
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .collect();
+    let before = pairs.len();
+    pairs.retain(|p| *p != own);
+    if pairs.len() == before {
+        pairs.push(&own);
+    }
+    if pairs.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", pairs.join("&"))
+    }
+}
+
 #[component]
 pub fn StatusPage() -> impl IntoView {
     let params = use_params_map();
-    let slug = move || params.with(|p| p.get("slug")).unwrap_or_default();
+    // /status and /status-page show the page with slug "default".
+    let slug = move || {
+        params
+            .with(|p| p.get("slug"))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "default".into())
+    };
+    let location = use_location();
+    let (pathname, search) = (location.pathname, location.search);
+    let navigate = StoredValue::new_local(use_navigate());
     let page = RwSignal::new(None::<PublicStatusPage>);
     let beats = RwSignal::new(StatusPageHeartbeats::default());
     let error = RwSignal::new(None::<String>);
     let elapsed = RwSignal::new(0i64);
     let last_update = RwSignal::new(chrono::Utc::now());
+    let logged_in = RwSignal::new(false);
+    spawn_local(async move {
+        if let Ok(a) = api::get::<AuthStatus>("/api/auth/status").await {
+            logged_in.set(a.logged_in);
+        }
+    });
 
     let load = move || {
         let slug = slug();
@@ -59,6 +262,8 @@ pub fn StatusPage() -> impl IntoView {
                 Ok(p) => {
                     set_title(&p.config.title);
                     set_document_theme(&p.config.theme);
+                    apply_head(&slug, p.config.icon.as_deref());
+                    inject_analytics(&p.config);
                     page.set(Some(p));
                     error.set(None);
                 }
@@ -96,6 +301,7 @@ pub fn StatusPage() -> impl IntoView {
         on_cleanup(move || h.clear());
     }
     on_cleanup(crate::state::apply_theme);
+    on_cleanup(restore_head);
 
     let last_status = move |id: i64| {
         beats.with(|b| {
@@ -125,6 +331,14 @@ pub fn StatusPage() -> impl IntoView {
         let left = (interval() - elapsed.get()).max(0);
         format!("{:02}:{:02}", left / 60, left % 60)
     };
+    let toggle = move |gid: &str| {
+        let url = format!(
+            "{}{}",
+            pathname.get_untracked(),
+            toggle_collapsed(&search.get_untracked(), gid)
+        );
+        navigate.with_value(|n| n(&url, Default::default()));
+    };
 
     view! {
         <style>{STATUS_PAGE_CSS}</style>
@@ -134,11 +348,19 @@ pub fn StatusPage() -> impl IntoView {
                 let cfg = p.config.clone();
                 let show_tags = cfg.show_tags;
                 let show_cert = cfg.show_certificate_expiry;
+                let last_only = cfg.show_only_last_heartbeat;
+                let edit_href = format!("/status/{}/edit", cfg.slug);
                 view! {
                     <header class="sp-header">
                         {cfg.icon.clone().filter(|i| !i.is_empty()).map(|src| view! { <img class="sp-logo" src=src alt="" width="70" height="70"/> })}
                         <h1 class="sp-title">{cfg.title.clone()}</h1>
                     </header>
+                    <Show when=move || logged_in.get()>
+                        <div class="sp-admin">
+                            <a class="btn btn-primary" href=edit_href.clone()><Icon name="edit"/> " " {t("Edit Status Page")}</a>
+                            <a class="btn btn-primary" href="/manage-status-page"><Icon name="dashboard"/> " " {t("Go to Dashboard")}</a>
+                        </div>
+                    </Show>
                     {p.incidents.iter().filter(|i| i.pin && !i.resolved).map(incident_banner).collect_view()}
                     {move || {
                         let (cls, icon, text) = match overall() {
@@ -160,14 +382,28 @@ pub fn StatusPage() -> impl IntoView {
                     {cfg.description.clone().map(|d| view! { <div class="sp-description"><PlainText text=d/></div> })}
                     <div class="sp-groups">
                         {cfg.groups.is_empty().then(|| view! { <div class="sp-empty">{t("statusPageNothing")}</div> })}
-                        {cfg.groups.iter().map(|g| view! {
-                            <section class="sp-group">
-                                <h2 class="sp-group-title">{g.name.clone()}</h2>
-                                <div class="sp-card sp-monitors">
-                                    {g.monitors.is_empty().then(|| view! { <div class="sp-empty">{t("No Monitors")}</div> })}
-                                    {g.monitors.iter().map(|m| monitor_row(m.clone(), beats, show_tags, show_cert)).collect_view()}
-                                </div>
-                            </section>
+                        {cfg.groups.iter().enumerate().map(|(gi, g)| {
+                            let gid = if g.id != 0 { g.id.to_string() } else { format!("group{gi}") };
+                            let gid2 = gid.clone();
+                            let collapsed = Signal::derive(move || collapsed_ids(&search.get()).contains(&gid));
+                            let monitors = g.monitors.clone();
+                            view! {
+                                <section class="sp-group">
+                                    <h2 class="sp-group-title">
+                                        <button type="button" class="sp-collapse" aria-expanded=move || (!collapsed.get()).to_string()
+                                            on:click=move |_| toggle(&gid2)>
+                                            <span class="sp-chevron" class:collapsed=collapsed><Icon name="chevron-down"/></span>
+                                            {g.name.clone()}
+                                        </button>
+                                    </h2>
+                                    {move || (!collapsed.get()).then(|| view! {
+                                        <div class="sp-card sp-monitors">
+                                            {monitors.is_empty().then(|| view! { <div class="sp-empty">{t("No Monitors")}</div> })}
+                                            {monitors.iter().map(|m| monitor_row(m.clone(), beats, show_tags, show_cert, last_only)).collect_view()}
+                                        </div>
+                                    })}
+                                </section>
+                            }
                         }).collect_view()}
                     </div>
                     <footer class="sp-footer">
@@ -213,7 +449,11 @@ const STATUS_PAGE_CSS: &str = r#"
 .sp-small { font-size: 13px; opacity: 0.8; margin-top: 12px; }
 .sp-description { margin: 0 4px 24px; }
 .sp-group { margin-bottom: 36px; }
+.sp-admin { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 24px; }
 .sp-group-title { font-size: 22px; margin: 0 0 12px 4px; }
+.sp-collapse { display: inline-flex; align-items: center; gap: 8px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.sp-chevron { display: inline-flex; transition: transform 0.2s; }
+.sp-chevron.collapsed { transform: rotate(-90deg); }
 .sp-monitors { padding: 8px 12px; }
 .sp-row { display: flex; align-items: center; gap: 16px; padding: 10px 8px; border-radius: var(--radius); }
 .sp-row + .sp-row { border-top: 1px solid var(--border); border-radius: 0; }
@@ -274,6 +514,7 @@ fn monitor_row(
     beats: RwSignal<StatusPageHeartbeats>,
     show_tags: bool,
     show_cert: bool,
+    last_only: bool,
 ) -> impl IntoView {
     let key = m.monitor_id.to_string();
     let k2 = key.clone();
@@ -283,7 +524,8 @@ fn monitor_row(
     let uptime =
         Signal::derive(move || beats.with(|b| b.uptime_list.get(&format!("{k2}_24")).copied()));
     let status = Signal::derive(move || list.with(|l| l.last().map(|h| h.status)));
-    let name = match m.url.clone().filter(|u| m.send_url && !u.is_empty()) {
+    // The server sends `url` only for monitors whose link is to be shown (custom URL already applied).
+    let name = match m.url.clone().filter(|u| !u.is_empty() && u != "https://") {
         Some(url) => {
             view! { <a href=url target="_blank" rel="noopener noreferrer">{m.name.clone()}</a> }
                 .into_any()
@@ -293,18 +535,106 @@ fn monitor_row(
     view! {
         <div class="sp-row">
                 <div class="sp-row-info">
-                        <Uptime value=uptime status/>
+                        {if last_only {
+                            view! { <StatusBadge status/> }.into_any()
+                        } else {
+                            view! { <Uptime value=uptime status/> }.into_any()
+                        }}
                         <span class="sp-name">{name}</span>
                         {show_tags.then(|| m.tags.iter().map(|tg| view! {
                             <TagBadge name=tg.name.clone() color=tg.color.clone() value=tg.value.clone()/>
                         }).collect_view())}
-                        {m.cert_expiry_days.filter(|_| show_cert).map(|d| view! {
-                            <span class="badge bg-secondary ms-2">{format!("{}: {}", t("Cert Exp."), tn("days", d))}</span>
+                        {m.cert_expiry_days.filter(|_| show_cert).map(|d| {
+                            let msg = match m.cert_valid {
+                                Some(false) => t("noOrBadCertificate"),
+                                Some(true) => tn("days", d),
+                                None => t("unknownDays"),
+                            };
+                            view! { <span class="badge bg-secondary ms-2">{format!("{}: {msg}", t("Cert Exp."))}</span> }
                         })}
                 </div>
                 <div class="sp-row-bar">
                     <HeartbeatBar beats=list small=true/>
                 </div>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg(ty: &str, id: &str, url: Option<&str>) -> Config {
+        Config {
+            analytics_type: Some(ty.into()),
+            analytics_id: Some(id.into()),
+            analytics_script_url: url.map(String::from),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn analytics_snippets() {
+        let g = analytics_scripts(&cfg("google", " G-1 ", None));
+        assert_eq!(
+            g[0].src.as_deref(),
+            Some("https://www.googletagmanager.com/gtag/js?id=G-1")
+        );
+        assert!(
+            g[1].body
+                .as_deref()
+                .is_some_and(|b| b.ends_with("gtag('config', \"G-1\");"))
+        );
+        // The id cannot leave its string literal.
+        let g = analytics_scripts(&cfg("google", "');alert(1)//\"</script>", None));
+        assert!(
+            g[1].body
+                .as_deref()
+                .is_some_and(|b| b.contains(r#"gtag('config', "');alert(1)//\"</script>");"#))
+        );
+
+        let u = analytics_scripts(&cfg("umami", "abc", Some("https://u.example/script.js")));
+        assert_eq!(u.len(), 1);
+        assert_eq!(u[0].src.as_deref(), Some("https://u.example/script.js"));
+        assert!(u[0].attrs.contains(&("data-website-id", "abc".into())));
+        let p = analytics_scripts(&cfg(
+            "plausible",
+            "example.com",
+            Some("https://p.example/js/script.js"),
+        ));
+        assert!(p[0].attrs.contains(&("data-domain", "example.com".into())));
+        let r = analytics_scripts(&cfg("rybbit", "7", Some("https://r.example/api/script.js")));
+        assert!(r[0].attrs.contains(&("data-site-id", "7".into())));
+        let m = analytics_scripts(&cfg("matomo", "3", Some("matomo.example")));
+        assert!(m[0].body.as_deref().is_some_and(|b| {
+            b.contains(r#"['setTrackerUrl', "//matomo.example/matomo.php"]"#)
+                && b.contains(r#"['setSiteId', "3"]"#)
+        }));
+        assert_eq!(m[1].src.as_deref(), Some("//matomo.example/matomo.js"));
+
+        // Incomplete or unknown configurations inject nothing.
+        assert!(analytics_scripts(&cfg("umami", "abc", None)).is_empty());
+        assert!(analytics_scripts(&cfg("google", " ", None)).is_empty());
+        assert!(analytics_scripts(&cfg("other", "x", Some("y"))).is_empty());
+        assert!(analytics_scripts(&Config::default()).is_empty());
+    }
+
+    #[test]
+    fn collapse_query() {
+        assert_eq!(
+            collapsed_ids("?a=1&collapse=3&collapse=group0"),
+            ["3", "group0"]
+        );
+        assert!(collapsed_ids("").is_empty());
+        assert_eq!(toggle_collapsed("", "3"), "?collapse=3");
+        assert_eq!(toggle_collapsed("?collapse=3", "3"), "");
+        assert_eq!(
+            toggle_collapsed("?a=1&collapse=3", "4"),
+            "?a=1&collapse=3&collapse=4"
+        );
+        assert_eq!(
+            toggle_collapsed("?a=1&collapse=3&collapse=4", "3"),
+            "?a=1&collapse=4"
+        );
     }
 }

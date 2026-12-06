@@ -171,7 +171,9 @@ pub fn set_locale(code: &str) {
                 i.dict.set(Some(Arc::new(strings(v))));
                 i.locale.set(code);
             }
-            Err(e) => crate::components::toast::toast_error(format!("Language {code}: {e}")),
+            Err(e) => {
+                crate::components::toast::toast_error(format!("{} {code}: {e}", t("Language")))
+            }
         }
     });
 }
@@ -227,6 +229,99 @@ pub fn plural(s: &str, n: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Literal keys passed to `t(`, `tf(` or `tn(` in Rust source (comment lines are skipped).
+    fn literal_keys(src: &str) -> Vec<String> {
+        let code: String = src
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut out = vec![];
+        for (open, _) in code.match_indices('(') {
+            let before = &code[..open];
+            let name_start = before
+                .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .map_or(0, |p| p + 1);
+            if !matches!(&before[name_start..], "t" | "tf" | "tn")
+                || before[..name_start].ends_with('.')
+            {
+                continue;
+            }
+            let Some(literal) = code[open + 1..].trim_start().strip_prefix('"') else {
+                continue;
+            };
+            let mut key = String::new();
+            let mut chars = literal.chars();
+            while let Some(c) = chars.next() {
+                match c {
+                    '"' => {
+                        out.push(key);
+                        break;
+                    }
+                    '\\' => match chars.next() {
+                        Some('n') => key.push('\n'),
+                        Some(c) => key.push(c),
+                        None => break,
+                    },
+                    c => key.push(c),
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn key_scanner() {
+        let src = concat!(
+            "let a = t(\"Save\"); x.t(\"no\"); // t(\"tail\")\n",
+            "// t(\"comment\")\n",
+            "tf(\n    \"say \\\"{0}\\\"\", &[]); crate::i18n::tn(\"days\", 1); t(key); format(\"x\")",
+        );
+        assert_eq!(
+            literal_keys(src),
+            vec!["Save", "tail", "say \"{0}\"", "days"]
+        );
+    }
+
+    /// Every literal key used anywhere in the crate must exist in the bundled English file, or the UI shows
+    /// the raw key in every language.
+    #[test]
+    fn every_literal_key_is_in_en_json() {
+        let mut missing = vec![];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut dirs = vec![root.join("src")];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir)
+                .expect("readable source dir")
+                .flatten()
+            {
+                let path = entry.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let src = std::fs::read_to_string(&path).expect("readable source file");
+                    let file = path
+                        .strip_prefix(root)
+                        .unwrap_or(&path)
+                        .display()
+                        .to_string();
+                    for key in literal_keys(&src) {
+                        if !EN.with(|en| en.contains_key(&key)) {
+                            missing.push(format!("{}: {key:?}", file.replace('\\', "/")));
+                        }
+                    }
+                }
+            }
+        }
+        missing.sort();
+        missing.dedup();
+        assert!(
+            missing.is_empty(),
+            "keys missing from assets/lang/en.json:\n{}",
+            missing.join("\n")
+        );
+    }
 
     #[test]
     fn locale_matching() {

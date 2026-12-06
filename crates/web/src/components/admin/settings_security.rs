@@ -39,7 +39,7 @@ pub fn SecuritySettings() -> impl IntoView {
         };
         spawn_local(async move {
             let res = api::post::<_, ()>("/api/auth/password", &body).await;
-            let res = toast_result(res, "Password has been updated successfully.");
+            let res = toast_result(res, &t("successAuthChangePassword"));
             if res.is_ok() {
                 current.set(String::new());
                 new_pw.set(String::new());
@@ -51,7 +51,7 @@ pub fn SecuritySettings() -> impl IntoView {
     let logout_others = move |_| {
         spawn_local(async move {
             let res = api::post::<_, ()>("/api/auth/logout-others", &()).await;
-            let _ = toast_result(res, "Logged out other sessions.");
+            let _ = toast_result(res, &t("Logged out other sessions."));
         })
     };
 
@@ -76,7 +76,7 @@ pub fn SecuritySettings() -> impl IntoView {
             <Show when=move || !auth_disabled()>
                 <p>
                     <button id="logout-btn" class="btn btn-danger me-2 mb-2" type="button" on:click=logout>
-                        {move || format!("Log out {}", me.with(|m| m.username.clone()))}
+                        {move || format!("{} {}", t("Logout"), me.with(|m| m.username.clone()))}
                     </button>
                     <button class="btn btn-outline-danger me-2 mb-2" type="button" on:click=logout_others>
                         {move || t("Log out other sessions")}
@@ -97,7 +97,7 @@ pub fn SecuritySettings() -> impl IntoView {
                         <input id="repeat-new-password" type="password" class="form-control" class:is-invalid=mismatch
                             autocomplete="new-password" required bind:value=repeat/>
                         <Show when=mismatch>
-                            <div class="invalid-feedback d-block">{move || t("The repeat password does not match.")}</div>
+                            <div class="invalid-feedback d-block">{move || t("passwordNotMatchMsg")}</div>
                         </Show>
                     </div>
                     <button class="btn btn-primary" type="submit">{move || t("Update Password")}</button>
@@ -118,7 +118,7 @@ pub fn SecuritySettings() -> impl IntoView {
             </Show>
             <Modal show=disable_open title=Signal::derive(|| t("Disable Auth"))>
                 <form on:submit=move |ev| { ev.prevent_default(); set_auth(true, Some(disable_pw.get_untracked())) }>
-                    <p>{move || t("Are you sure want to ")} <strong>{move || t("disable authentication")}</strong> {move || t("?")}</p>
+                    <p>{move || t("Are you sure want to ")} <strong>{move || t("disable authentication")}</strong> "?"</p>
                     <p>{move || t("It is designed for scenarios ")} <strong>{move || t("where you intend to implement third-party authentication")}</strong>
                         {move || t(" in front of ruptime such as Cloudflare Access, Authelia or other authentication mechanisms.")}</p>
                     <p>{move || t("Please use this option carefully!")}</p>
@@ -166,9 +166,9 @@ fn TwoFa(me: RwSignal<Me>, load_me: impl Fn() + Copy + Send + Sync + 'static) ->
         spawn_local(async move {
             match api::post::<_, Value>("/api/auth/2fa/verify", &body).await {
                 Ok(v) if v.get("valid").and_then(Value::as_bool) == Some(true) => {
-                    toast_success("Token is valid.")
+                    toast_success(t("tokenValidSettingsMsg"))
                 }
-                Ok(_) => toast_error("Invalid token."),
+                Ok(_) => toast_error(t("authInvalidToken")),
                 Err(e) => toast_error(e),
             }
         });
@@ -184,14 +184,7 @@ fn TwoFa(me: RwSignal<Me>, load_me: impl Fn() + Copy + Send + Sync + 'static) ->
         spawn_local(async move {
             let res = api::post::<_, ()>(url, &body).await;
             processing.set(false);
-            let res = toast_result(
-                res,
-                if enable {
-                    "2FA enabled."
-                } else {
-                    "2FA disabled."
-                },
-            );
+            let res = toast_result(res, &t(if enable { "2faEnabled" } else { "2faDisabled" }));
             if res.is_ok() {
                 open.set(false);
                 reset();
@@ -221,7 +214,7 @@ fn TwoFa(me: RwSignal<Me>, load_me: impl Fn() + Copy + Send + Sync + 'static) ->
                 Some(Ok(svg)) => view! {
                     <div class="my-3 text-center">
                         <div class="qr-code" inner_html=svg></div>
-                        <p class="mt-2">{move || t("Secret: ")} <code>{setup.with(|s| s.as_ref().map(|s| s.secret.clone()))}</code></p>
+                        <p class="mt-2">{move || t("Secret")} ": " <code>{setup.with(|s| s.as_ref().map(|s| s.secret.clone()))}</code></p>
                     </div>
                 }.into_any(),
                 Some(Err(e)) => view! { <p class="text-danger">{e}</p> }.into_any(),

@@ -21,6 +21,7 @@ pub trait CrudItem: Clone + Default + Serialize + DeserializeOwned + Send + Sync
 
 #[component]
 pub fn CrudList<T: CrudItem>(
+    // The &'static str props below are i18n keys.
     /// e.g. "/api/docker-hosts"
     endpoint: &'static str,
     /// POST endpoint answering `{msg}`, if the item can be tested.
@@ -52,16 +53,16 @@ pub fn CrudList<T: CrudItem>(
     };
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
-        let t = edit.get_untracked();
+        let item = edit.get_untracked();
         processing.set(true);
         spawn_local(async move {
-            let res = if t.id() == 0 {
-                api::post::<_, T>(endpoint, &t.body()).await
+            let res = if item.id() == 0 {
+                api::post::<_, T>(endpoint, &item.body()).await
             } else {
-                api::put::<_, T>(&format!("{endpoint}/{}", t.id()), &t.body()).await
+                api::put::<_, T>(&format!("{endpoint}/{}", item.id()), &item.body()).await
             };
             processing.set(false);
-            let res = toast_result(res, "Saved.");
+            let res = toast_result(res, &t("Saved."));
             if res.is_ok() {
                 open.set(false);
                 load();
@@ -71,11 +72,11 @@ pub fn CrudList<T: CrudItem>(
     let remove = move |_| {
         let id = edit.get_untracked().id();
         spawn_local(async move {
-            if !confirm(delete_msg).await {
+            if !confirm(t(delete_msg)).await {
                 return;
             }
             let res = api::delete(&format!("{endpoint}/{id}")).await;
-            let res = toast_result(res, "Deleted.");
+            let res = toast_result(res, &t("successDeleted"));
             if res.is_ok() {
                 open.set(false);
                 load();
@@ -90,7 +91,12 @@ pub fn CrudList<T: CrudItem>(
             let res = api::post::<_, Value>(url, &body).await;
             processing.set(false);
             match res {
-                Ok(v) => toast_success(v.get("msg").and_then(Value::as_str).unwrap_or("OK")),
+                Ok(v) => toast_success(
+                    v.get("msg")
+                        .and_then(Value::as_str)
+                        .map(String::from)
+                        .unwrap_or_else(|| t("OK")),
+                ),
                 Err(e) => toast_error(e),
             }
         });

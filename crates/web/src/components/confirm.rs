@@ -21,11 +21,18 @@ pub struct ConfirmOpts {
     pub yes: String,
     /// Red confirm button.
     pub danger: bool,
+    /// Label of an optional checkbox under the message (empty = none); read the answer with `confirm_checkbox`.
+    pub checkbox: String,
 }
 
 thread_local! {
     static OPEN: RwSignal<Option<ConfirmOpts>> = RwSignal::new(None);
     static REPLY: RefCell<Option<oneshot::Sender<bool>>> = const { RefCell::new(None) };
+    static CHECKED: RwSignal<bool> = RwSignal::new(false);
+}
+
+fn checked() -> RwSignal<bool> {
+    CHECKED.with(|c| *c)
 }
 
 fn open() -> RwSignal<Option<ConfirmOpts>> {
@@ -34,6 +41,12 @@ fn open() -> RwSignal<Option<ConfirmOpts>> {
 
 pub(crate) fn init() {
     let _ = open();
+    let _ = checked();
+}
+
+/// Like `confirm_with` for a dialog with `opts.checkbox`: `None` = declined, `Some(ticked)` = confirmed.
+pub async fn confirm_checkbox(opts: ConfirmOpts) -> Option<bool> {
+    confirm_with(opts).await.then(|| checked().get_untracked())
 }
 
 /// Ask a yes/no question with a red "Yes" button. Resolves to `true` on Yes.
@@ -52,6 +65,7 @@ pub async fn confirm_with(opts: ConfirmOpts) -> bool {
     if let Some(old) = REPLY.with(|r| r.replace(Some(tx))) {
         let _ = old.send(false);
     }
+    checked().set(false);
     open().set(Some(opts));
     rx.await.unwrap_or(false)
 }
@@ -72,7 +86,16 @@ pub fn ConfirmHost() -> impl IntoView {
             view! {
                 <DialogBox on_close=move || answer(false)>
                     <div class="modal-header"><h5>{title}</h5></div>
-                    <div class="modal-body">{o.message.clone()}</div>
+                    <div class="modal-body">
+                        {o.message.clone()}
+                        {(!o.checkbox.is_empty()).then(|| view! {
+                            <div class="form-check mt-2">
+                                <input id="confirm-checkbox" type="checkbox" class="form-check-input"
+                                    on:change=move |e| checked().set(event_target_checked(&e))/>
+                                <label class="form-check-label" for="confirm-checkbox">{o.checkbox.clone()}</label>
+                            </div>
+                        })}
+                    </div>
                     <div class="modal-footer">
                         <button type="button" class="btn" class:btn-danger=o.danger class:btn-primary=!o.danger
                             autofocus on:click=move |_| answer(true)>{yes}</button>

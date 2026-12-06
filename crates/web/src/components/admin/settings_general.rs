@@ -1,7 +1,7 @@
 //! Settings > General (upstream components/settings/General.vue). OWNER: web-admin agent.
 use super::common::{guess_timezone, options, settings_ctx, timezone_list};
 use crate::api;
-use crate::components::toast::toast_error;
+use crate::components::toast::{toast_error, toast_success};
 use crate::i18n::t;
 use crate::state::{local_get, local_set};
 use leptos::prelude::*;
@@ -58,11 +58,14 @@ pub fn GeneralSettings() -> impl IntoView {
         local_set("timezone", &display_tz.get_untracked());
         ctx.save(None, |_| ());
     };
-    let text = move |key: &'static str| {
-        view! {
-            <input id=key class="form-control" autocomplete="new-password" prop:value=move || ctx.str(key)
-                on:input=move |ev| ctx.set(key, event_target_value(&ev))/>
-        }
+    let test_chrome = move |_| {
+        let body = serde_json::json!({ "executable": ctx.str("chromeExecutable") });
+        spawn_local(async move {
+            match api::post::<_, serde_json::Value>("/api/chrome/test", &body).await {
+                Ok(v) => toast_success(v["msg"].as_str().unwrap_or_default()),
+                Err(e) => toast_error(e),
+            }
+        });
     };
     view! {
         <form class="my-4" autocomplete="off" on:submit=submit>
@@ -104,7 +107,7 @@ pub fn GeneralSettings() -> impl IntoView {
                                 <input id=id.clone() class="form-check-input" type="radio" name="entryPage"
                                     prop:checked=move || ctx.str("entryPage") == value
                                     on:change=move |_| ctx.set("entryPage", v2.clone())/>
-                                <label class="form-check-label" for=id>"Status Page - " {p.title}</label>
+                                <label class="form-check-label" for=id>{move || t("Status Page")} " - " {p.title}</label>
                             </div>
                         }
                     }
@@ -129,7 +132,7 @@ pub fn GeneralSettings() -> impl IntoView {
                     prop:value=move || ctx.str("steamAPIKey") on:input=move |ev| ctx.set("steamAPIKey", event_target_value(&ev))/>
                 <div class="form-text">
                     {move || t("For monitoring a Steam Game Server you need a Steam Web-API key. You can register your API key here: ")}
-                    <a href="https://steamcommunity.com/dev" target="_blank" rel="noopener">{move || t("https://steamcommunity.com/dev")}</a>
+                    <a href="https://steamcommunity.com/dev" target="_blank" rel="noopener">"https://steamcommunity.com/dev"</a>
                 </div>
             </div>
             <div class="mb-4">
@@ -142,7 +145,7 @@ pub fn GeneralSettings() -> impl IntoView {
             </div>
             <Show when=move || is_container.get()>
             <div class="mb-4">
-                <label class="form-label">{move || t("Enable NSCD (Name Service Cache Daemon) for caching all DNS requests")}</label>
+                <label class="form-label">{move || t("enableNSCD")}</label>
                 <RadioPair name="nscd" yes="Enable" no="Disable" value=Signal::derive(move || ctx.bool("nscd"))
                     on_set=move |v| ctx.set("nscd", v)/>
             </div>
@@ -157,7 +160,7 @@ pub fn GeneralSettings() -> impl IntoView {
                 <div class="form-text">{move || t("prometheusApiDescription")}</div>
             </div>
             <div class="mb-4">
-                <label class="form-label">"API"</label>
+                <label class="form-label">{move || t("API")}</label>
                 <div class="form-check form-switch">
                     <input id="apiEnabled" class="form-check-input" type="checkbox"
                         prop:checked=move || ctx.bool("apiEnabled") on:change=move |ev| ctx.set("apiEnabled", event_target_checked(&ev))/>
@@ -166,11 +169,14 @@ pub fn GeneralSettings() -> impl IntoView {
                 <div class="form-text">{move || t("apiDescription")}</div>
             </div>
             <div class="mb-4">
-                <label class="form-label" for="chromeExecutable">{move || t("Chrome/Chromium Executable")}</label>
-                {text("chromeExecutable")}
-                <div class="form-text">
-                    {move || t("For Docker users, if Chromium is not yet installed, it may take a few minutes to install and display the test result. It takes up 1GB of disk space.")}
+                <label class="form-label" for="chromeExecutable">{move || t("chromeExecutable")}</label>
+                <div class="input-group mb-3">
+                    <input id="chromeExecutable" class="form-control" autocomplete="new-password"
+                        placeholder=move || t("chromeExecutableAutoDetect") prop:value=move || ctx.str("chromeExecutable")
+                        on:input=move |ev| ctx.set("chromeExecutable", event_target_value(&ev))/>
+                    <button class="btn btn-outline-primary" type="button" on:click=test_chrome>{move || t("Test")}</button>
                 </div>
+                <div class="form-text">{move || t("chromeExecutableDescription")}</div>
             </div>
             <div>
                 <button class="btn btn-primary" type="submit">{move || t("Save")}</button>

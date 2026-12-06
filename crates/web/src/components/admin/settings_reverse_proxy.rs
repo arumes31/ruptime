@@ -12,7 +12,7 @@ pub fn ReverseProxySettings() -> impl IntoView {
             <div class="form-check">
                 <input id=id class="form-check-input" type="radio" name="trustProxy"
                     prop:checked=move || ctx.bool("trustProxy") == v on:change=move |_| ctx.set("trustProxy", v)/>
-                <label class="form-check-label" for=id>{label}</label>
+                <label class="form-check-label" for=id>{move || t(label)}</label>
             </div>
         }
     };
@@ -21,10 +21,10 @@ pub fn ReverseProxySettings() -> impl IntoView {
             <h4 class="mt-4">{move || t("Other Software")}</h4>
             <div>
                 {move || t("For example: nginx, Apache and Traefik.")}<br/>
-                {move || t("Please read ")}
+                {move || t("Please read")} " "
                 <a href="https://github.com/arumes31/ruptime#reverse-proxy" target="_blank" rel="noopener">
                     {move || t("the reverse proxy notes in the README")}
-                </a>{move || t(".")}
+                </a>"."
             </div>
             <h4 class="my-4">{move || t("HTTP Headers")}</h4>
             <div class="my-3">

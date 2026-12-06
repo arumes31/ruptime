@@ -15,12 +15,17 @@
 //! - `format::{fmt_datetime, fmt_ping}`, `events_table::{EventsTable { beats, show_name? }, Pager { page, total, per_page? }}`.
 //! - `monitor_list::MonitorList`, `ping_chart::PingChart { monitor_id }`, `conditions::ConditionsEditor { value, variables }`.
 //! - `crate::pages::dashboard::DashboardShell { children }`: Layout + monitor list column.
+//! - `badge_dialog::BadgeDialog { show, monitor_id, name }`, `notification_dialog::NotificationDialog { show, editing, on_saved }`.
+//! - `confirm::confirm_checkbox(ConfirmOpts { checkbox, .. }).await -> Option<bool>`, `toast::toast_info`,
+//!   `state::{base_url, copy_text, delete_monitor}`.
 //! - Global state: `crate::state::app()` (signals), `state::{set_theme, theme, me, logout}`;
 //!   i18n: `crate::i18n::{t, tf, tn, set_locale, locale, LANGUAGES}`.
 pub mod admin;
+pub mod badge_dialog;
 pub mod conditions;
 pub mod confirm;
 pub mod events_table;
+pub mod favicon;
 pub mod field_form;
 pub mod format;
 pub mod heartbeat_bar;
@@ -28,6 +33,7 @@ pub mod icons;
 pub mod layout;
 pub mod modal;
 pub mod monitor_list;
+pub mod notification_dialog;
 pub mod ping_chart;
 pub mod status_badge;
 pub mod tags;

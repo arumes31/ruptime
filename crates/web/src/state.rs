@@ -130,7 +130,7 @@ async fn install_snapshot() {
         api::get::<Vec<Notification>>("/api/notifications"),
     );
     let report =
-        |what: &str, e: String| crate::components::toast::toast_error(format!("{what}: {e}"));
+        |what: &str, e: String| crate::components::toast::toast_error(format!("/api/{what}: {e}"));
     match monitors {
         Ok(v) => s.monitors.set(v.into_iter().map(|m| (m.id, m)).collect()),
         Err(e) => report("monitors", e),
@@ -141,7 +141,7 @@ async fn install_snapshot() {
                 .filter_map(|(k, b)| k.parse().ok().map(|k| (k, b)))
                 .collect(),
         ),
-        Err(e) => report("heartbeats", e),
+        Err(e) => report("heartbeats/latest", e),
     }
     match uptime {
         Ok(v) => s
@@ -151,11 +151,11 @@ async fn install_snapshot() {
     }
     match types {
         Ok(v) => s.monitor_types.set(v),
-        Err(e) => report("monitor types", e),
+        Err(e) => report("monitor-types", e),
     }
     match providers {
         Ok(v) => s.providers.set(v),
-        Err(e) => report("notification providers", e),
+        Err(e) => report("notification-providers", e),
     }
     match settings {
         Ok(v) => s.settings.set(v),
@@ -163,7 +163,7 @@ async fn install_snapshot() {
     }
     match info {
         Ok(v) => s.server_info.set(Some(v)),
-        Err(e) => report("server info", e),
+        Err(e) => report("server-info", e),
     }
     match tags {
         Ok(v) => s.tags.set(v),
@@ -192,6 +192,22 @@ pub fn apply(ev: LiveEvent) {
     match ev {
         LiveEvent::Heartbeat(hb) => {
             if hb.important {
+                // Upstream socket.js: toast every state change of a known monitor.
+                if let Some(name) = s
+                    .monitors
+                    .with_untracked(|m| m.get(&hb.monitor_id).map(|m| m.name.clone()))
+                {
+                    use crate::components::toast::{toast_error, toast_info, toast_success};
+                    match hb.status {
+                        ruptime_core::Status::Down => {
+                            toast_error(format!("[{name}] [DOWN] {}", hb.msg))
+                        }
+                        ruptime_core::Status::Up => {
+                            toast_success(format!("[{name}] [Up] {}", hb.msg))
+                        }
+                        _ => toast_info(format!("[{name}] {}", hb.msg)),
+                    }
+                }
                 s.important_live.update(|v| v.push(hb.clone()));
             }
             s.heartbeats
@@ -232,6 +248,62 @@ fn push_beat(list: &mut Vec<Heartbeat>, hb: Heartbeat) {
     }
 }
 
+/// Ids of every monitor below `id` in the group tree.
+pub fn descendants(monitors: &BTreeMap<i64, Monitor>, id: i64) -> Vec<i64> {
+    let mut out = vec![];
+    let mut todo = vec![id];
+    // `out.len() < monitors.len()` ends the walk even if the data holds a parent cycle.
+    while let Some(p) = todo.pop() {
+        for m in monitors.values().filter(|m| m.parent_id == Some(p)) {
+            if out.len() < monitors.len() && !out.contains(&m.id) {
+                out.push(m.id);
+                todo.push(m.id);
+            }
+        }
+    }
+    out
+}
+
+/// DELETE a monitor (a group optionally with everything below it) and drop it from the local state.
+pub async fn delete_monitor(id: i64, delete_children: bool) -> Result<(), String> {
+    let s = app();
+    let gone = if delete_children {
+        s.monitors.with_untracked(|m| descendants(m, id))
+    } else {
+        vec![]
+    };
+    let query = if delete_children {
+        "?delete_children=true"
+    } else {
+        ""
+    };
+    api::delete(&format!("/api/monitors/{id}{query}")).await?;
+    for id in gone.into_iter().chain([id]) {
+        apply(LiveEvent::MonitorDeleted { id });
+    }
+    Ok(())
+}
+
+/// Public base URL for links shown to the user: the "Primary Base URL" setting, else this page's origin.
+pub fn base_url() -> String {
+    app()
+        .server_info
+        .with_untracked(|i| i.as_ref().and_then(|i| i.primary_base_url.clone()))
+        .filter(|u| !u.is_empty())
+        .or_else(|| web_sys::window().and_then(|w| w.location().origin().ok()))
+        .unwrap_or_default()
+        .trim_end_matches('/')
+        .to_string()
+}
+
+/// Copy `text` to the clipboard and say so.
+pub fn copy_text(text: &str) {
+    if let Some(w) = web_sys::window() {
+        let _ = w.navigator().clipboard().write_text(text);
+        crate::components::toast::toast_success(crate::i18n::t("Copied to clipboard!"));
+    }
+}
+
 /// Forget the session state and hard-navigate to /login (closes the socket too).
 pub fn go_login() {
     STARTED.with(|s| s.set(false));
@@ -243,6 +315,16 @@ pub fn go_login() {
 pub async fn logout() {
     let _ = api::post::<_, ()>("/api/auth/logout", &()).await;
     go_login();
+}
+
+/// Upstream initServerTimezone, sent after every login: the server adopts the browser's zone once, if it has none.
+pub async fn init_server_timezone() {
+    let tz = crate::components::admin::common::guess_timezone();
+    let _ = api::post::<_, ()>(
+        "/api/server-timezone/init",
+        &serde_json::json!({ "timezone": tz }),
+    )
+    .await;
 }
 
 /// Display name of the signed-in user (None when auth is disabled).
@@ -317,5 +399,31 @@ mod tests {
         let last = v.last().cloned().unwrap_or_default();
         push_beat(&mut v, last);
         assert_eq!(v.len(), MAX_BEATS);
+    }
+
+    #[test]
+    fn descendants_of_a_group() {
+        let mon = |id, parent_id| Monitor {
+            id,
+            parent_id,
+            ..Default::default()
+        };
+        let ms: BTreeMap<i64, Monitor> = [
+            mon(1, None),
+            mon(2, Some(1)),
+            mon(3, Some(2)),
+            mon(4, None),
+            // cycle 5 <-> 6 must not hang
+            mon(5, Some(6)),
+            mon(6, Some(5)),
+        ]
+        .into_iter()
+        .map(|m| (m.id, m))
+        .collect();
+        let mut d = descendants(&ms, 1);
+        d.sort_unstable();
+        assert_eq!(d, vec![2, 3]);
+        assert!(descendants(&ms, 4).is_empty());
+        assert_eq!(descendants(&ms, 5).len(), 2);
     }
 }

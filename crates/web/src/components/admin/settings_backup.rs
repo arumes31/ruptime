@@ -15,12 +15,12 @@ pub fn BackupSettings() -> impl IntoView {
     let processing = RwSignal::new(false);
     let import = move |_| {
         let Some(f) = file.get_untracked() else {
-            toast_error("Please choose a file to import.");
+            toast_error(t("Please choose a file to import."));
             return;
         };
         let mode = mode.get_untracked();
         spawn_local(async move {
-            if !confirm("Are you sure want to import the backup?").await {
+            if !confirm(t("confirmImportMsg")).await {
                 return;
             }
             processing.set(true);
@@ -33,17 +33,17 @@ pub fn BackupSettings() -> impl IntoView {
                     let body = serde_json::json!({ "data": data, "mode": mode });
                     api::post::<_, ()>("/api/backup/import", &body).await
                 }
-                Some(Err(e)) => Err(format!("Invalid JSON: {e}")),
-                None => Err("Cannot read file".into()),
+                Some(Err(e)) => Err(format!("{}: {e}", t("Invalid JSON"))),
+                None => Err(t("Cannot read file")),
             };
             processing.set(false);
-            let _ = toast_result(res, "Backup successfully restored.");
+            let _ = toast_result(res, &t("successBackupRestored"));
         });
     };
     view! {
         <div class="my-4">
             <h4 class="mt-4 mb-2">{move || t("Export Backup")}</h4>
-            <p>{move || t("You can backup all monitors and notifications into a JSON file.")}</p>
+            <p>{move || t("backupDescription")}</p>
             // The session cookie rides along with a plain link.
             <a class="btn btn-primary" href="/api/backup/export" download="ruptime-backup.json">{move || t("Export")}</a>
 

@@ -3,7 +3,7 @@ use super::common::settings_ctx;
 use crate::api;
 use crate::components::confirm::confirm;
 use crate::components::toast::{toast_error, toast_result};
-use crate::i18n::t;
+use crate::i18n::{t, tf};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::Value;
@@ -39,35 +39,35 @@ pub fn MonitorHistorySettings() -> impl IntoView {
     load_size();
     let clear = move |_| {
         spawn_local(async move {
-            if !confirm("Are you sure want to delete ALL statistics?").await {
+            if !confirm(t("confirmClearStatisticsMsg")).await {
                 return;
             }
             let res = api::delete("/api/statistics").await;
-            let _ = toast_result(res, "Cleared.");
+            let _ = toast_result(res, &t("successDeleted"));
             load_size();
         });
     };
     let shrink = move |_| {
         spawn_local(async move {
             let res = api::post::<_, ()>("/api/database/shrink", &()).await;
-            let _ = toast_result(res, "Done.");
+            let _ = toast_result(res, &t("Done"));
             load_size();
         })
     };
     view! {
         <div class="my-4">
             <label for="keepDataPeriodDays" class="form-label">
-                {move || format!("Keep monitor history data for {} days.", ctx.get("keepDataPeriodDays"))}
+                {move || tf("clearDataOlderThan", &[&ctx.get("keepDataPeriodDays").to_string()])}
             </label>
             <input id="keepDataPeriodDays" type="number" class="form-control" required min="0" step="1"
                 prop:value=move || ctx.get("keepDataPeriodDays").to_string()
                 on:input=move |ev| ctx.set("keepDataPeriodDays", event_target_value(&ev).parse::<i64>().unwrap_or(0))/>
-            <div class="form-text">{move || t("Set to 0 for infinite retention.")}</div>
+            <div class="form-text">{move || t("infiniteRetention")}</div>
             <div class="my-2">
                 <button class="btn btn-primary" type="button" on:click=move |_| ctx.save(None, |_| ())>{move || t("Save")}</button>
             </div>
             <div class="my-4">
-                <div class="my-3">"Database Size: " {move || size.get().map(human_size).unwrap_or_default()}</div>
+                <div class="my-3">{move || t("Database Size")} ": " {move || size.get().map(human_size).unwrap_or_default()}</div>
                 <button class="btn btn-primary" type="button" on:click=shrink>{move || t("Shrink Database")}</button>
             </div>
             <button id="clearAllStats-btn" class="btn btn-outline-danger me-2 mb-2" type="button" on:click=clear>

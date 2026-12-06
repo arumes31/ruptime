@@ -1,10 +1,11 @@
-//! Response-time chart drawn as inline SVG (no JS chart library). Data: GET /api/monitors/:id/chart?hours=N.
+//! Response-time chart drawn as inline SVG (no JS chart library). Data: GET /api/monitors/:id/chart?hours=N,
+//! or the beats already in memory for "Recent".
 use leptos::prelude::*;
-use ruptime_core::ChartPoint;
+use ruptime_core::{ChartPoint, Heartbeat, Status};
 
-use super::format::fmt_datetime;
-use crate::api;
+use super::format::{fmt_datetime, fmt_ping};
 use crate::i18n::t;
+use crate::{api, state};
 
 const W: f64 = 800.0;
 const H: f64 = 220.0;
@@ -12,8 +13,51 @@ const PAD_L: f64 = 48.0;
 const PAD_B: f64 = 22.0;
 const PAD_T: f64 = 8.0;
 
-/// Periods offered (hours, label) as upstream PingChart.vue.
-const PERIODS: &[(u32, &str)] = &[(3, "3h"), (6, "6h"), (24, "24h"), (168, "1w")];
+/// Periods offered (hours, label) as upstream PingChart.vue; 0 = "Recent", the raw beats held in memory.
+const PERIODS: &[(u32, &str)] = &[
+    (0, "recent"),
+    (3, "3h"),
+    (6, "6h"),
+    (24, "24h"),
+    (168, "1w"),
+];
+
+/// One chart point per raw beat (upstream's "recent" mode).
+pub fn recent_points(beats: &[Heartbeat]) -> Vec<ChartPoint> {
+    beats
+        .iter()
+        .map(|b| ChartPoint {
+            timestamp: b.time.timestamp(),
+            up: i32::from(b.status == Status::Up),
+            down: i32::from(b.status == Status::Down),
+            maintenance: i32::from(b.status == Status::Maintenance),
+            ping: b.ping,
+            ping_min: None,
+            ping_max: None,
+        })
+        .collect()
+}
+
+/// Hover text of one point: time, average and (for aggregated buckets) min/max ping, and its state.
+fn point_title(p: &ChartPoint) -> String {
+    let time = chrono::DateTime::from_timestamp(p.timestamp, 0)
+        .map(|d| fmt_datetime(&d))
+        .unwrap_or_default();
+    let mut out = format!("{time}\n{}", fmt_ping(p.ping));
+    if let (Some(lo), Some(hi)) = (p.ping_min, p.ping_max) {
+        out.push_str(&format!(
+            " ({} – {})",
+            fmt_ping(Some(lo)),
+            fmt_ping(Some(hi))
+        ));
+    }
+    if p.down > 0 {
+        out.push_str(&format!("\n{}", t("Down")));
+    } else if p.maintenance > 0 {
+        out.push_str(&format!("\n{}", t("statusMaintenance")));
+    }
+    out
+}
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Geometry {
@@ -29,6 +73,8 @@ pub struct Geometry {
     pub maint: Vec<(f64, f64)>,
     /// Isolated points (no neighbour with a ping), drawn as dots.
     pub dots: Vec<(f64, f64)>,
+    /// (x, width) of the hover area of every point, in input order.
+    pub hits: Vec<(f64, f64)>,
 }
 
 /// Round the y-axis top up to a "nice" number.
@@ -88,6 +134,8 @@ pub fn geometry(points: &[ChartPoint], from: i64, to: i64) -> Geometry {
                 }
             }
         }
+        let left = (px - bucket_w / 2.0).max(PAD_L);
+        g.hits.push((left, (px + bucket_w / 2.0).min(W) - left));
         if p.down > 0 {
             g.down.push((px, bucket_w));
         } else if p.maintenance > 0 {
@@ -131,10 +179,15 @@ fn tick_label(ts: i64, hours: u32) -> String {
 
 #[component]
 pub fn PingChart(monitor_id: i64) -> impl IntoView {
-    let hours = RwSignal::new(24u32);
+    let s = state::app();
+    // Upstream opens on "Recent".
+    let hours = RwSignal::new(0u32);
     let data = LocalResource::new(move || {
         let h = hours.get();
         async move {
+            if h == 0 {
+                return Ok(Vec::new());
+            }
             api::get::<Vec<ChartPoint>>(&format!("/api/monitors/{monitor_id}/chart?hours={h}"))
                 .await
         }
@@ -145,9 +198,19 @@ pub fn PingChart(monitor_id: i64) -> impl IntoView {
         data.get().map(|r| match r {
             Err(e) => view! { <div class="text-danger">{e}</div> }.into_any(),
             Ok(mut pts) => {
+                if h == 0 {
+                    pts = s
+                        .heartbeats
+                        .with(|b| b.get(&monitor_id).map(|b| recent_points(b)).unwrap_or_default());
+                }
                 pts.sort_by_key(|p| p.timestamp);
-                let to = chrono::Utc::now().timestamp();
-                let from = to - i64::from(h) * 3600;
+                let (from, to) = if h == 0 {
+                    let first = pts.first().map(|p| p.timestamp).unwrap_or_default();
+                    (first, pts.last().map(|p| p.timestamp).unwrap_or(first + 1))
+                } else {
+                    let to = chrono::Utc::now().timestamp();
+                    (to - i64::from(h) * 3600, to)
+                };
                 let g = geometry(&pts, from, to);
                 let ph = H - PAD_B - PAD_T;
                 let yticks = (0..=4).map(|i| {
@@ -173,6 +236,10 @@ pub fn PingChart(monitor_id: i64) -> impl IntoView {
                         <path d=g.band.clone() class="band"/>
                         <path d=g.line.clone() class="line"/>
                         {g.dots.iter().map(|(x, y)| view! { <circle cx=*x cy=*y r="3" class="dot"/> }).collect::<Vec<_>>()}
+                        // Per-point hover areas; the native <title> tooltip shows the values.
+                        {g.hits.iter().zip(&pts).map(|((x, w), p)| view! {
+                            <rect x=*x y=PAD_T width=*w height=ph class="hit"><title>{point_title(p)}</title></rect>
+                        }).collect::<Vec<_>>()}
                     </svg>
                     {pts.is_empty().then(|| view! { <div class="chart-empty">{t("No data")}</div> })}
                 }
@@ -190,7 +257,9 @@ pub fn PingChart(monitor_id: i64) -> impl IntoView {
                         let h = *h;
                         view! {
                             <button type="button" class="btn btn-sm" class:btn-primary=move || hours.get() == h
-                                class:btn-outline=move || hours.get() != h on:click=move |_| hours.set(h)>{*label}</button>
+                                class:btn-outline=move || hours.get() != h on:click=move |_| hours.set(h)>
+                                {move || if h == 0 { t(label) } else { (*label).to_string() }}
+                            </button>
                         }
                     }).collect::<Vec<_>>()}
                 </div>
@@ -203,6 +272,18 @@ pub fn PingChart(monitor_id: i64) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_beats_become_points() {
+        let beat = |status, ping| Heartbeat {
+            status,
+            ping,
+            ..Default::default()
+        };
+        let p = recent_points(&[beat(Status::Up, Some(12.0)), beat(Status::Down, None)]);
+        assert_eq!((p[0].up, p[0].down, p[0].ping), (1, 0, Some(12.0)));
+        assert_eq!((p[1].up, p[1].down, p[1].ping), (0, 1, None));
+    }
 
     #[test]
     fn nice_axis() {
@@ -240,6 +321,8 @@ mod tests {
             0,
             20,
         );
+        assert_eq!(g.hits.len(), 4);
+        assert!(g.hits.iter().all(|(x, w)| *x >= PAD_L && x + w <= W));
         assert!(g.line.starts_with(&format!("M{PAD_L:.1},")));
         assert_eq!(g.line.matches('M').count(), 1);
         assert_eq!(g.band.matches('Z').count(), 1);

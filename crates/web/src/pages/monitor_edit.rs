@@ -1,18 +1,22 @@
 //! Add / edit / clone a monitor (upstream pages/EditMonitor.vue). OWNER: web-core agent.
 use leptos::prelude::*;
 use leptos_router::NavigateOptions;
-use leptos_router::components::A;
 use leptos_router::hooks::{use_location, use_navigate, use_params_map};
 use ruptime_core::{
-    DockerHost, JsonMap, Monitor, MonitorTag, MonitorTypeInfo, Proxy, RemoteBrowser,
+    DockerHost, JsonMap, Monitor, MonitorTag, MonitorTypeInfo, Notification, Proxy, RemoteBrowser,
 };
 use serde_json::Value;
 
 use super::dashboard::DashboardShell;
+use crate::components::admin::settings_docker::DockerSettings;
+use crate::components::admin::settings_proxies::ProxiesSettings;
+use crate::components::admin::settings_remote_browsers::RemoteBrowsersSettings;
 use crate::components::conditions::ConditionsEditor;
 use crate::components::confirm::confirm_with;
 use crate::components::field_form::{FieldForm, apply_defaults, validate};
 use crate::components::icons::Icon;
+use crate::components::modal::Modal;
+use crate::components::notification_dialog::NotificationDialog;
 use crate::components::tags::TagPicker;
 use crate::components::toast::{toast_error, toast_success};
 use crate::i18n::{t, tf};
@@ -129,6 +133,28 @@ const DOMAIN_EXPIRY_TYPES: &[&str] = &[
     "sip-options",
 ];
 const DOMAIN_EXPIRY_KEY: &str = "domainExpiryNotification";
+/// Config key of the PM2 type's process name field.
+const PM2_KEY: &str = "systemServiceName";
+
+/// Which HTTP options the form shows: (ignore TLS errors, certificate expiry + accepted status codes + proxy).
+/// `has_url`: the type has the `url` common field; globalping keeps its target in the config instead and is
+/// HTTP only for subtype "http". A real browser validates certificates itself and has no status code list;
+/// redis honours "ignore TLS" for `rediss://`.
+fn http_options(kind: &str, has_url: bool, subtype: &str) -> (bool, bool) {
+    let http = has_url || (kind == "globalping" && subtype == "http");
+    let checks_http = http && kind != "real-browser";
+    (checks_http || kind == "redis", checks_http)
+}
+
+/// Label of a proxy in the select; inactive ones are marked (they are skipped by checks).
+fn proxy_label(p: &Proxy) -> String {
+    let base = format!("{}://{}:{}", p.protocol, p.host, p.port);
+    if p.active {
+        base
+    } else {
+        format!("{base} ({})", t("Disabled").to_lowercase())
+    }
+}
 
 /// Text for a failed `/api/check-domain` response: the translated key with `{name}` placeholders from `meta`.
 fn domain_check_reason(res: &Value) -> Option<String> {
@@ -235,20 +261,11 @@ fn gen_secret(len: usize) -> Option<String> {
 fn new_push_token() -> Option<String> {
     let token = gen_secret(32);
     if token.is_none() {
-        toast_error("Cannot generate a push token: browser crypto unavailable");
+        toast_error(t(
+            "Cannot generate a push token: browser crypto unavailable",
+        ));
     }
     token
-}
-
-fn base_url() -> String {
-    state::app()
-        .server_info
-        .with_untracked(|i| i.as_ref().and_then(|i| i.primary_base_url.clone()))
-        .filter(|u| !u.is_empty())
-        .or_else(|| web_sys::window().and_then(|w| w.location().origin().ok()))
-        .unwrap_or_default()
-        .trim_end_matches('/')
-        .to_string()
 }
 
 /// Parse "200-299, 404" into the accepted status code list.
@@ -307,17 +324,21 @@ fn EditForm(mode: Mode) -> impl IntoView {
         form.set(Some(m));
     };
 
-    leptos::task::spawn_local(async move {
+    // Proxies, Docker hosts and remote browsers for the selects; refetched when one of their dialogs closes.
+    let load_lists = move || async move {
         let (p, d, b) = futures::join!(
             api::get::<Vec<Proxy>>("/api/proxies"),
             api::get::<Vec<DockerHost>>("/api/docker-hosts"),
             api::get::<Vec<RemoteBrowser>>("/api/remote-browsers"),
         );
-        let p = p.unwrap_or_default();
-        let default_proxy = p.iter().find(|p| p.is_default).map(|p| p.id);
-        proxies.set(p);
+        proxies.set(p.unwrap_or_default());
         docker_hosts.set(d.unwrap_or_default());
         browsers.set(b.unwrap_or_default());
+    };
+    leptos::task::spawn_local(async move {
+        load_lists().await;
+        let default_proxy =
+            proxies.with_untracked(|p| p.iter().find(|p| p.is_default).map(|p| p.id));
         match mode {
             Mode::Add => {
                 let mut m = Monitor {
@@ -363,9 +384,11 @@ fn EditForm(mode: Mode) -> impl IntoView {
         s.monitor_types
             .with(|ts| ts.iter().find(|t| t.id == kind.get()).cloned())
     });
-    // Types may arrive after the form (first load): fill in missing defaults once they do.
+    // Types may arrive after the form (first load): fill in missing defaults once they do. New monitors only:
+    // an existing config is never changed behind the user's back (type changes go through on_type_change).
     Effect::new(move |_| {
         if let Some(i) = info.get()
+            && mode == Mode::Add
             && form.with_untracked(Option::is_some)
         {
             config.update(|c| apply_defaults(&i.fields, c));
@@ -376,6 +399,87 @@ fn EditForm(mode: Mode) -> impl IntoView {
     let fields = Signal::derive(move || {
         info.with(|i| i.as_ref().map(|i| i.fields.clone()).unwrap_or_default())
     });
+    let subtype = Memo::new(move |_| {
+        config.with(|c| {
+            c.get("subtype")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        })
+    });
+    let tls = move || http_options(&kind.get(), has("url"), &subtype.get());
+
+    // Dialogs that keep the unsaved monitor: they render outside the monitor <form>.
+    let show_notification = RwSignal::new(false);
+    let editing_notification = RwSignal::new(None::<Notification>);
+    let show_proxies = RwSignal::new(false);
+    let show_docker = RwSignal::new(false);
+    let show_browsers = RwSignal::new(false);
+    let show_group = RwSignal::new(false);
+    let group_name = RwSignal::new(String::new());
+    Effect::new(move |prev: Option<bool>| {
+        let open = show_proxies.get() || show_docker.get() || show_browsers.get();
+        if prev == Some(true) && !open {
+            leptos::task::spawn_local(load_lists());
+        }
+        open
+    });
+    let create_group = move || {
+        let name = group_name.get_untracked().trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        let group = Monitor {
+            kind: "group".into(),
+            name,
+            ..Default::default()
+        };
+        leptos::task::spawn_local(async move {
+            match api::post::<_, Monitor>("/api/monitors", &group).await {
+                Ok(g) => {
+                    let gid = g.id;
+                    s.monitors.update(|ms| {
+                        ms.insert(gid, g);
+                    });
+                    form.update(|m| {
+                        if let Some(m) = m {
+                            m.parent_id = Some(gid);
+                        }
+                    });
+                    group_name.set(String::new());
+                    show_group.set(false);
+                }
+                Err(e) => toast_error(e),
+            }
+        });
+    };
+
+    // PM2: running processes to pick from (free text stays possible in the field below).
+    let pm2 = RwSignal::new(Vec::<String>::new());
+    let pm2_loading = RwSignal::new(false);
+    let load_pm2 = move || {
+        pm2_loading.set(true);
+        leptos::task::spawn_local(async move {
+            match api::get::<Vec<String>>("/api/pm2-processes").await {
+                Ok(v) => pm2.set(v),
+                Err(e) => toast_error(e),
+            }
+            pm2_loading.set(false);
+        });
+    };
+    Effect::new(move |_| {
+        if kind.get() == "pm2" {
+            load_pm2();
+        }
+    });
+    let pm2_current = move || {
+        config.with(|c| {
+            c.get(PM2_KEY)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        })
+    };
 
     // Why the target can't use domain expiry (upstream checkDomain), checked 500 ms after the last edit.
     let domain_probe = Memo::new(move |_| {
@@ -485,7 +589,7 @@ fn EditForm(mode: Mode) -> impl IntoView {
                         toast_success(t("Saved."));
                         load(saved);
                     } else {
-                        toast_success(t("Added Successfully."));
+                        toast_success(t("successAdded"));
                         navigate(&format!("/dashboard/{id}"), NavigateOptions::default());
                     }
                 }
@@ -594,15 +698,15 @@ fn EditForm(mode: Mode) -> impl IntoView {
     });
     let push_url = move || {
         form.with(|m| m.as_ref().and_then(|m| m.push_token.clone()))
-            .map(|tok| format!("{}/api/push/{tok}?status=up&msg=OK&ping=", base_url()))
+            .map(|tok| {
+                format!(
+                    "{}/api/push/{tok}?status=up&msg=OK&ping=",
+                    state::base_url()
+                )
+            })
             .unwrap_or_default()
     };
-    let copy_push = move |_| {
-        if let Some(w) = web_sys::window() {
-            let _ = w.navigator().clipboard().write_text(&push_url());
-            toast_success(t("Copied"));
-        }
-    };
+    let copy_push = move |_| state::copy_text(&push_url());
 
     view! {
         <div class="monitor-edit">
@@ -646,7 +750,7 @@ fn EditForm(mode: Mode) -> impl IntoView {
                                     <label class="form-label" for="push-url">{move || t("PushUrl")}</label>
                                     <div class="input-group">
                                         <input id="push-url" class="form-control" readonly prop:value=push_url/>
-                                        <button type="button" class="btn btn-outline" title=move || t("Copy") on:click=copy_push><Icon name="copy"/></button>
+                                        <button type="button" class="btn btn-outline" title=move || t("Copy to Clipboard") on:click=copy_push><Icon name="copy"/></button>
                                     </div>
                                     <div class="form-text">
                                         {move || tf("needPushEvery", &[&form.with(|m| m.as_ref().map(|m| m.interval).unwrap_or(60)).to_string()])}
@@ -664,11 +768,36 @@ fn EditForm(mode: Mode) -> impl IntoView {
                                 {id_select("docker-host", "Docker Host",
                                     Signal::derive(move || docker_hosts.get().into_iter().map(|d| (d.id, d.name)).collect()),
                                     |m| m.docker_host_id, |m, v| m.docker_host_id = v, "None")}
+                                <button type="button" class="btn btn-sm btn-outline mb-3" on:click=move |_| show_docker.set(true)>{move || t("Setup Docker Host")}</button>
                             </Show>
                             <Show when=move || has("remote_browser")>
                                 {id_select("remote-browser", "Remote Browser",
                                     Signal::derive(move || browsers.get().into_iter().map(|b| (b.id, b.name)).collect()),
                                     |m| m.remote_browser_id, |m, v| m.remote_browser_id = v, "None")}
+                                <button type="button" class="btn btn-sm btn-outline mb-3" on:click=move |_| show_browsers.set(true)>{move || t("Add a Remote Browser")}</button>
+                            </Show>
+                            <Show when=move || kind.get() == "pm2">
+                                <div class="mb-3">
+                                    <label class="form-label" for="pm2-process">{move || t("Select PM2 process")}</label>
+                                    <div class="input-group">
+                                        <select id="pm2-process" class="form-select"
+                                            on:change=move |e| {
+                                                let v = event_target_value(&e);
+                                                if !v.is_empty() {
+                                                    config.update(|c| { c.insert(PM2_KEY.into(), Value::String(v)); });
+                                                }
+                                            }>
+                                            <option value="" selected=move || !pm2.with(|l| l.contains(&pm2_current()))>{move || t("Select PM2 process")}</option>
+                                            {move || pm2.get().into_iter().map(|name| {
+                                                let n = name.clone();
+                                                view! { <option value=name.clone() selected=move || pm2_current() == n>{name.clone()}</option> }
+                                            }).collect::<Vec<_>>()}
+                                        </select>
+                                        <button type="button" class="btn btn-outline" disabled=move || pm2_loading.get() on:click=move |_| load_pm2()>
+                                            {move || if pm2_loading.get() { t("Loading...") } else { t("Refresh") }}
+                                        </button>
+                                    </div>
+                                </div>
                             </Show>
 
                             <FieldForm fields=fields value=config/>
@@ -689,8 +818,10 @@ fn EditForm(mode: Mode) -> impl IntoView {
                             </Show>
 
                             <h2 class="mt-4 mb-2">{move || t("Advanced")}</h2>
-                            <Show when=move || has("url")>
+                            <Show when=move || tls().1>
                                 {check("expiry-notification", "Certificate Expiry Notification", |m| m.expiry_notification, |m, v| m.expiry_notification = v, None)}
+                            </Show>
+                            <Show when=move || tls().0>
                                 {check("ignore-tls", "ignoreTLSError", |m| m.ignore_tls, |m, v| m.ignore_tls = v, None)}
                             </Show>
                             <Show when=move || DOMAIN_EXPIRY_TYPES.contains(&kind.get().as_str())>
@@ -707,7 +838,7 @@ fn EditForm(mode: Mode) -> impl IntoView {
                                 </div>
                             </Show>
                             {check("upside-down", "Upside Down Mode", |m| m.upside_down, |m, v| m.upside_down = v, Some("upsideDownModeDescription"))}
-                            <Show when=move || has("url")>
+                            <Show when=move || tls().1>
                                 <div class="mb-3">
                                     <label class="form-label" for="codes">{move || t("Accepted Status Codes")}</label>
                                     <input id="codes" class="form-control" placeholder="200-299" prop:value=move || codes_text.get()
@@ -722,6 +853,7 @@ fn EditForm(mode: Mode) -> impl IntoView {
                                     on:input=move |e| { let v = event_target_value(&e); form.update(|m| if let Some(m) = m { m.description = Some(v).filter(|v| !v.is_empty()) }); }></textarea>
                             </div>
                             {id_select("parent", "Monitor Group", group_options, |m| m.parent_id, |m, v| m.parent_id = v, "None")}
+                            <button type="button" class="btn btn-sm btn-outline mb-3" on:click=move |_| show_group.set(true)>{move || t("New Group")}</button>
                             <div class="mb-3">
                                 <label class="form-label">{move || t("Tags")}</label>
                                 <TagPicker value=tags/>
@@ -756,17 +888,25 @@ fn EditForm(mode: Mode) -> impl IntoView {
                                             {n.name.clone()}
                                             {n.is_default.then(|| view! { <span class="badge bg-primary ms-2">{t("Default")}</span> })}
                                         </label>
+                                        <a href="#" class="ms-2" on:click=move |e| {
+                                            e.prevent_default();
+                                            editing_notification.set(s.notifications.with_untracked(|l| l.iter().find(|x| x.id == nid).cloned()));
+                                            show_notification.set(true);
+                                        }>{t("Edit")}</a>
                                     </div>
                                 }
                             }).collect::<Vec<_>>()}
-                            <A href="/settings/notifications" attr:class="btn btn-sm btn-outline mb-3">{move || t("Setup Notification")}</A>
+                            <button type="button" class="btn btn-sm btn-outline mb-3"
+                                on:click=move |_| { editing_notification.set(None); show_notification.set(true); }>
+                                {move || t("Setup Notification")}
+                            </button>
 
-                            <Show when=move || has("url")>
+                            <Show when=move || has("url") || tls().1>
                                 <h2 class="mt-4 mb-2">{move || t("Proxy")}</h2>
                                 {id_select("proxy", "Proxy",
-                                    Signal::derive(move || proxies.get().into_iter().map(|p| (p.id, format!("{}://{}:{}", p.protocol, p.host, p.port))).collect()),
+                                    Signal::derive(move || proxies.with(|l| l.iter().map(|p| (p.id, proxy_label(p))).collect())),
                                     |m| m.proxy_id, |m, v| m.proxy_id = v, "No Proxy")}
-                                <A href="/settings/proxies" attr:class="btn btn-sm btn-outline mb-3">{move || t("Setup Proxy")}</A>
+                                <button type="button" class="btn btn-sm btn-outline mb-3" on:click=move |_| show_proxies.set(true)>{move || t("Setup Proxy")}</button>
                             </Show>
                         </div>
                     </div>
@@ -775,6 +915,30 @@ fn EditForm(mode: Mode) -> impl IntoView {
                     </div>
                 </form>
             </Show>
+
+            <NotificationDialog show=show_notification editing=editing_notification
+                on_saved=move |n: Notification| {
+                    // A new notification is switched on for this monitor, as upstream does.
+                    form.update(|m| if let Some(m) = m && !m.notification_ids.contains(&n.id) {
+                        m.notification_ids.push(n.id);
+                    });
+                }/>
+            <Modal show=show_proxies title=Signal::derive(|| t("Setup Proxy"))><ProxiesSettings/></Modal>
+            <Modal show=show_docker title=Signal::derive(|| t("Setup Docker Host"))><DockerSettings/></Modal>
+            <Modal show=show_browsers title=Signal::derive(|| t("Add a Remote Browser"))><RemoteBrowsersSettings/></Modal>
+            <Modal show=show_group title=Signal::derive(|| t("New Group"))>
+                <div class="mb-3">
+                    <label class="form-label" for="new-group-name">{move || t("Group Name")}</label>
+                    <input id="new-group-name" class="form-control" autofocus prop:value=move || group_name.get()
+                        on:input=move |e| group_name.set(event_target_value(&e))
+                        on:keydown=move |e| if e.key() == "Enter" { e.prevent_default(); create_group() }/>
+                </div>
+                <div class="btn-row justify-end">
+                    <button type="button" class="btn btn-secondary" on:click=move |_| show_group.set(false)>{move || t("Cancel")}</button>
+                    <button type="button" class="btn btn-primary" disabled=move || group_name.with(|n| n.trim().is_empty())
+                        on:click=move |_| create_group()>{move || t("Confirm")}</button>
+                </div>
+            </Modal>
         </div>
     }
 }
@@ -873,6 +1037,32 @@ mod tests {
             Some(&Value::from("postgres://"))
         );
         assert_eq!(m.conditions, Value::Array(vec![]));
+    }
+
+    #[test]
+    fn http_options_per_type() {
+        // (ignore TLS, cert expiry + status codes)
+        assert_eq!(http_options("http", true, ""), (true, true));
+        assert_eq!(http_options("real-browser", true, ""), (false, false));
+        assert_eq!(http_options("redis", false, ""), (true, false));
+        assert_eq!(http_options("globalping", false, "http"), (true, true));
+        assert_eq!(http_options("globalping", false, "ping"), (false, false));
+        for kind in ["smtp", "grpc-keyword", "port", "mqtt", "ping"] {
+            assert_eq!(http_options(kind, false, ""), (false, false));
+        }
+    }
+
+    #[test]
+    fn inactive_proxy_is_marked() {
+        let mut p = Proxy {
+            protocol: "http".into(),
+            host: "proxy".into(),
+            port: 3128,
+            ..Default::default()
+        };
+        assert_eq!(proxy_label(&p), "http://proxy:3128");
+        p.active = false;
+        assert_eq!(proxy_label(&p), "http://proxy:3128 (disabled)");
     }
 
     #[test]

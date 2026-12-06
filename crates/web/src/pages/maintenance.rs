@@ -2,15 +2,57 @@
 use crate::api;
 use crate::components::admin::common::maintenance_status_badge;
 use crate::components::confirm::confirm;
-use crate::components::format::fmt_datetime;
 use crate::components::layout::Layout;
 use crate::components::toast::{toast_error, toast_result};
 use crate::i18n::t;
 use crate::state::app;
+use chrono::{DateTime, Duration, Utc};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
 use ruptime_core::Maintenance as Item;
+
+/// "+01:00" / "-05:30" -> minutes east of UTC.
+fn offset_minutes(s: &str) -> Option<i64> {
+    let (sign, rest) = match s.split_at_checked(1)? {
+        ("+", r) => (1, r),
+        ("-", r) => (-1, r),
+        _ => return None,
+    };
+    let (h, m) = rest.split_once(':')?;
+    Some(sign * (h.parse::<i64>().ok()? * 60 + m.parse::<i64>().ok()?))
+}
+
+/// Wall-clock text of an instant at a fixed UTC offset (upstream MaintenanceTime.vue format).
+fn slot_text(t: DateTime<Utc>, offset: Option<&str>) -> String {
+    let min = offset.and_then(offset_minutes).unwrap_or(0);
+    (t + Duration::minutes(min))
+        .format("%Y-%m-%d %H:%M")
+        .to_string()
+}
+
+/// Current/next window of a maintenance: (window, zone) pills.
+fn window_pills(m: &Item) -> Vec<String> {
+    if m.strategy == "manual" {
+        return vec![t("Manual")];
+    }
+    let Some(slot) = m.timeslots.first() else {
+        return vec![];
+    };
+    let off = m.timezone_offset.as_deref();
+    let text = |d: Option<DateTime<Utc>>| d.map(|d| slot_text(d, off)).unwrap_or_default();
+    let zone = m
+        .timezone
+        .as_deref()
+        .filter(|z| !matches!(*z, "UTC" | "SAME_AS_SERVER" | ""))
+        .unwrap_or_default();
+    vec![
+        format!("{} - {}", text(slot.start_date), text(slot.end_date)),
+        format!("UTC{} {zone}", off.unwrap_or("+00:00"))
+            .trim()
+            .to_string(),
+    ]
+}
 
 #[component]
 pub fn Maintenance() -> impl IntoView {
@@ -72,17 +114,13 @@ fn List() -> impl IntoView {
                     Some(v) => v.into_iter().map(|m| {
                         let cls = maintenance_status_badge(&m.status);
                         let id = m.id;
-                        let window = match (m.start_date, m.end_date) {
-                            (Some(s), Some(e)) => format!("{} - {}", fmt_datetime(&s), fmt_datetime(&e)),
-                            (Some(s), None) => fmt_datetime(&s),
-                            _ => String::new(),
-                        };
+                        let pills = window_pills(&m);
                         view! {
                             <div class="item d-flex justify-content-between align-items-center flex-wrap gap-2 p-3">
                                 <div class="info">
                                     <span class=format!("badge {cls} me-2")>{t(&format!("maintenanceStatus-{}", if m.status.is_empty() { "unknown" } else { &m.status }))}</span>
                                     <strong class="title">{m.title.clone()}</strong>
-                                    <div class="small text-muted">{window}</div>
+                                    <div>{pills.into_iter().map(|p| view! { <span class="timeslot">{p}</span> }).collect_view()}</div>
                                 </div>
                                 <div class="buttons d-flex gap-2">
                                     {if m.active {
@@ -90,6 +128,7 @@ fn List() -> impl IntoView {
                                     } else {
                                         view! { <button type="button" class="btn btn-sm btn-primary" on:click=move |_| act(id, "resume")>{t("Resume")}</button> }.into_any()
                                     }}
+                                    <A href=format!("/maintenance/clone/{id}") attr:class="btn btn-sm btn-normal">{t("Clone")}</A>
                                     <A href=format!("/maintenance/{id}/edit") attr:class="btn btn-sm btn-normal">{t("Edit")}</A>
                                     <button type="button" class="btn btn-sm btn-danger" on:click=move |_| act(id, "delete")>{t("Delete")}</button>
                                 </div>
@@ -99,5 +138,22 @@ fn List() -> impl IntoView {
                 }}
             </div>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slots_at_offset() {
+        assert_eq!(offset_minutes("+01:00"), Some(60));
+        assert_eq!(offset_minutes("-05:30"), Some(-330));
+        assert_eq!(offset_minutes("bogus"), None);
+        let t = DateTime::parse_from_rfc3339("2026-12-05T23:30:00Z")
+            .map(|d| d.with_timezone(&Utc))
+            .unwrap_or_default();
+        assert_eq!(slot_text(t, Some("+01:00")), "2026-12-06 00:30");
+        assert_eq!(slot_text(t, None), "2026-12-05 23:30");
     }
 }

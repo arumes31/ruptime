@@ -7,7 +7,7 @@ use leptos_router::components::A;
 use leptos_router::hooks::use_location;
 use ruptime_core::{Monitor, Status};
 
-use super::confirm::confirm;
+use super::confirm::{ConfirmOpts, confirm, confirm_checkbox};
 use super::heartbeat_bar::HeartbeatBar;
 use super::icons::Icon;
 use super::tags::TagBadge;
@@ -114,6 +114,120 @@ struct ListCtx {
     select_mode: RwSignal<bool>,
     selected: RwSignal<HashSet<i64>>,
     show_filter: RwSignal<bool>,
+    /// Monitor being dragged, and the group (or `Some(0)` = root drop zone) under the pointer.
+    dragging: RwSignal<Option<i64>>,
+    drag_over: RwSignal<Option<i64>>,
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum MoveCheck {
+    Ok,
+    /// Dropped on itself or on its current parent.
+    Noop,
+    /// A group dropped into itself or one of its descendants.
+    Cycle,
+}
+
+/// Whether `dragged` may get `parent` (`None` = top level) as its group (upstream MonitorListItem.vue onDrop).
+pub fn check_move(
+    monitors: &BTreeMap<i64, Monitor>,
+    dragged: i64,
+    parent: Option<i64>,
+) -> MoveCheck {
+    let Some(m) = monitors.get(&dragged) else {
+        return MoveCheck::Noop;
+    };
+    if parent == Some(dragged) || m.parent_id == parent {
+        return MoveCheck::Noop;
+    }
+    let mut ancestor = parent;
+    let mut hops = 0;
+    while let Some(a) = ancestor {
+        if a == dragged {
+            return MoveCheck::Cycle;
+        }
+        hops += 1;
+        ancestor = monitors
+            .get(&a)
+            .and_then(|m| m.parent_id)
+            .filter(|_| hops <= monitors.len());
+    }
+    MoveCheck::Ok
+}
+
+/// Drag and drop: give `dragged` a new group. Loads the full monitor first, as upstream does.
+fn move_monitor(dragged: i64, parent: Option<i64>) {
+    let s = state::app();
+    match s
+        .monitors
+        .with_untracked(|ms| check_move(ms, dragged, parent))
+    {
+        MoveCheck::Noop => return,
+        MoveCheck::Cycle => return toast_error(t("Cannot move a group into its own subgroup")),
+        MoveCheck::Ok => {}
+    }
+    leptos::task::spawn_local(async move {
+        let path = format!("/api/monitors/{dragged}");
+        let saved = match api::get::<Monitor>(&path).await {
+            Ok(mut m) => {
+                m.parent_id = parent;
+                api::put::<_, Monitor>(&path, &m).await
+            }
+            Err(e) => Err(e),
+        };
+        match saved {
+            Ok(m) => {
+                s.monitors.update(|ms| {
+                    ms.insert(m.id, m);
+                });
+                toast_success(t("Saved."));
+            }
+            Err(e) => toast_error(e),
+        }
+    });
+}
+
+/// Id written by `dragstart` (the data transfer is the source of truth; `ctx.dragging` only drives the styling).
+fn dragged_id(ev: &leptos::ev::DragEvent) -> Option<i64> {
+    ev.data_transfer()?
+        .get_data("text/monitor-id")
+        .ok()?
+        .parse()
+        .ok()
+}
+
+/// Ask before deleting `ids` (upstream Details.vue / MonitorList.vue): groups with children get the
+/// "also delete the children" checkbox. `None` = declined, `Some(delete_children)` = go ahead.
+pub async fn confirm_delete(ids: &[i64]) -> Option<bool> {
+    let (groups, children) = state::app().monitors.with_untracked(|ms| {
+        let is_group = |id: &i64| ms.get(id).is_some_and(|m| m.kind == "group");
+        (
+            ids.iter().filter(|id| is_group(id)).count(),
+            ms.values()
+                .filter(|m| {
+                    m.parent_id
+                        .is_some_and(|p| ids.contains(&p) && is_group(&p))
+                })
+                .count(),
+        )
+    });
+    let message = match (ids.len(), groups) {
+        (1, 1) => t("deleteGroupMsg"),
+        (1, _) => t("deleteMonitorMsg"),
+        _ => t("deleteMonitorsMsg"),
+    };
+    let checkbox = if children > 0 {
+        tn("deleteChildrenMonitors", children as i64)
+    } else {
+        String::new()
+    };
+    confirm_checkbox(ConfirmOpts {
+        message,
+        danger: true,
+        checkbox,
+        ..Default::default()
+    })
+    .await
 }
 
 thread_local! {
@@ -124,6 +238,8 @@ thread_local! {
         select_mode: RwSignal::new(false),
         selected: RwSignal::new(HashSet::new()),
         show_filter: RwSignal::new(false),
+        dragging: RwSignal::new(None),
+        drag_over: RwSignal::new(None),
     };
 }
 
@@ -182,7 +298,34 @@ fn item(
     view! {
         <div class="monitor-item-wrap">
             <div class="monitor-item" class:active=move || current.get() == Some(id) class:disabled=!m.active
-                style=format!("padding-left:{}px", 8 + depth * 20)>
+                class:drag-over=move || ctx.drag_over.get() == Some(id)
+                style=format!("padding-left:{}px", 8 + depth * 20)
+                draggable="true"
+                on:dragstart=move |e| {
+                    if let Some(dt) = e.data_transfer() {
+                        let _ = dt.set_data("text/monitor-id", &id.to_string());
+                        dt.set_effect_allowed("move");
+                    }
+                    ctx.dragging.set(Some(id));
+                }
+                on:dragend=move |_| { ctx.dragging.set(None); ctx.drag_over.set(None); }
+                on:dragover=move |e| {
+                    // Only groups take drops; anything else lets the event pass (no drop allowed there).
+                    if is_group {
+                        e.prevent_default();
+                        ctx.drag_over.set(Some(id));
+                    }
+                }
+                on:dragleave=move |_| if ctx.drag_over.get_untracked() == Some(id) { ctx.drag_over.set(None) }
+                on:drop=move |e| {
+                    if is_group {
+                        e.prevent_default();
+                        ctx.drag_over.set(None);
+                        if let Some(dragged) = dragged_id(&e) {
+                            move_monitor(dragged, Some(id));
+                        }
+                    }
+                }>
                 <Show when=move || ctx.select_mode.get()>
                     <input type="checkbox" class="form-check-input" aria-label=aria.clone()
                         prop:checked=move || ctx.selected.with(|s| s.contains(&id))
@@ -225,20 +368,23 @@ fn toggle<T: PartialEq + Clone>(v: &mut Vec<T>, x: T) {
     }
 }
 
-async fn bulk(ids: Vec<i64>, action: &str) {
+async fn bulk(ids: Vec<i64>, action: &str, delete_children: bool) {
     let mut failed = 0;
     for id in &ids {
+        let kind = state::app()
+            .monitors
+            .with_untracked(|m| m.get(id).map(|m| m.kind.clone()));
+        // Already gone as a child of a group deleted earlier in this loop.
+        let Some(kind) = kind else { continue };
         let r = if action == "delete" {
-            api::delete(&format!("/api/monitors/{id}")).await
+            state::delete_monitor(*id, delete_children && kind == "group").await
         } else {
             api::post::<_, ()>(&format!("/api/monitors/{id}/{action}"), &()).await
         };
         if let Err(e) = r {
             failed += 1;
             toast_error(e);
-        } else if action == "delete" {
-            state::apply(ruptime_core::LiveEvent::MonitorDeleted { id: *id });
-        } else {
+        } else if action != "delete" {
             state::app().monitors.update(|m| {
                 if let Some(m) = m.get_mut(id) {
                     m.active = action == "resume";
@@ -288,18 +434,16 @@ pub fn MonitorList() -> impl IntoView {
     let run_bulk = move |action: &'static str| {
         let ids: Vec<i64> = ctx.selected.get_untracked().into_iter().collect();
         leptos::task::spawn_local(async move {
-            let msg = match action {
-                "pause" => Some(t("pauseMonitorMsg")),
-                "delete" => Some(t("deleteMonitorsMsg")),
-                _ => None,
+            let delete_children = match action {
+                "pause" if !confirm(t("pauseMonitorMsg")).await => return,
+                "delete" => match confirm_delete(&ids).await {
+                    Some(c) => c,
+                    None => return,
+                },
+                _ => false,
             };
-            if let Some(msg) = msg
-                && !confirm(msg).await
-            {
-                return;
-            }
             busy.set(true);
-            bulk(ids, action).await;
+            bulk(ids, action, delete_children).await;
             busy.set(false);
             ctx.selected.set(HashSet::new());
             ctx.select_mode.set(false);
@@ -348,13 +492,13 @@ pub fn MonitorList() -> impl IntoView {
                         <div class="filter-group">
                             <strong>{move || t("Status")}</strong>
                             {status_opts.iter().map(|(st, label)| {
-                                let st = *st;
+                                let (st, label) = (*st, *label);
                                 view! {
                                     <label class="form-check">
                                         <input type="checkbox" class="form-check-input"
                                             prop:checked=move || ctx.filter.with(|f| f.status.contains(&st))
                                             on:change=move |_| ctx.filter.update(|f| toggle(&mut f.status, st))/>
-                                        " "{t(label)}
+                                        " "{move || t(label)}
                                     </label>
                                 }
                             }).collect::<Vec<_>>()}
@@ -398,7 +542,7 @@ pub fn MonitorList() -> impl IntoView {
                                     }
                                     save_collapsed(c);
                                 })>
-                                {move || if ctx.collapsed.with(HashSet::is_empty) { t("Collapse All") } else { t("Expand All") }}
+                                {move || if ctx.collapsed.with(HashSet::is_empty) { t("Collapse All Groups") } else { t("Expand All Groups") }}
                             </button>
                         </div>
                     </div>
@@ -418,6 +562,21 @@ pub fn MonitorList() -> impl IntoView {
                 </Show>
             </div>
             <div class="monitor-list">
+                // Shown while a grouped monitor is dragged: drop here to take it out of its group.
+                <Show when=move || ctx.dragging.get().is_some_and(|d| s.monitors.with(|m| m.get(&d).is_some_and(|m| m.parent_id.is_some())))>
+                    <div class="root-drop" class:drag-over=move || ctx.drag_over.get() == Some(0)
+                        on:dragover=move |e| { e.prevent_default(); ctx.drag_over.set(Some(0)); }
+                        on:dragleave=move |_| ctx.drag_over.set(None)
+                        on:drop=move |e| {
+                            e.prevent_default();
+                            ctx.drag_over.set(None);
+                            if let Some(dragged) = dragged_id(&e) {
+                                move_monitor(dragged, None);
+                            }
+                        }>
+                        {move || t("Remove from group")}
+                    </div>
+                </Show>
                 <Show when=move || s.loaded.get() fallback=|| view! { <div class="list-loading">"…"</div> }>
                     <Show when=move || !s.monitors.with(BTreeMap::is_empty)
                         fallback=|| view! { <div class="text-center mt-3">{t("No Monitors, please")}" "<A href="/add">{t("add one")}</A></div> }>
@@ -443,6 +602,26 @@ mod tests {
             active,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn drag_and_drop_rules() {
+        let ms: BTreeMap<i64, Monitor> = [
+            mon(1, "g", None, "group", true),
+            mon(2, "sub", Some(1), "group", true),
+            mon(3, "m", Some(2), "http", true),
+            mon(4, "free", None, "http", true),
+        ]
+        .into_iter()
+        .map(|m| (m.id, m))
+        .collect();
+        assert_eq!(check_move(&ms, 4, Some(2)), MoveCheck::Ok);
+        assert_eq!(check_move(&ms, 3, None), MoveCheck::Ok);
+        assert_eq!(check_move(&ms, 3, Some(2)), MoveCheck::Noop);
+        assert_eq!(check_move(&ms, 4, None), MoveCheck::Noop);
+        assert_eq!(check_move(&ms, 1, Some(1)), MoveCheck::Noop);
+        assert_eq!(check_move(&ms, 1, Some(2)), MoveCheck::Cycle);
+        assert_eq!(check_move(&ms, 9, Some(1)), MoveCheck::Noop);
     }
 
     #[test]

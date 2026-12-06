@@ -10,6 +10,7 @@ use crate::components::icons::Icon;
 use crate::components::modal::Modal;
 use crate::components::toast::{toast_error, toast_result, toast_success};
 use crate::i18n::t;
+use crate::state::{local_get, local_set};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use ruptime_core::{JsonMap, Notification, ProviderInfo};
@@ -58,6 +59,14 @@ pub fn NotificationsSettings() -> impl IntoView {
     };
     let existing_names =
         move || list.with_untracked(|l| l.iter().map(|n| n.name.clone()).collect::<Vec<_>>());
+    // "My <Provider> Alert (n)" in the current language.
+    let default_name = move |provider: &str| {
+        unique_default_name(
+            &t("defaultNotificationName"),
+            &provider_name(provider),
+            &existing_names(),
+        )
+    };
     let show = move |n: Option<Notification>| {
         let n = n.unwrap_or_else(|| {
             let provider = providers.with_untracked(|p| {
@@ -68,7 +77,7 @@ pub fn NotificationsSettings() -> impl IntoView {
                     .unwrap_or_default()
             });
             Notification {
-                name: unique_default_name(&provider_name(&provider), &existing_names()),
+                name: default_name(&provider),
                 provider,
                 active: true,
                 ..Default::default()
@@ -82,13 +91,10 @@ pub fn NotificationsSettings() -> impl IntoView {
         open.set(true);
     };
     let change_provider = move |to: String| {
-        let old_default = unique_default_name(
-            &provider_name(&edit.get_untracked().provider),
-            &existing_names(),
-        );
+        let old_default = default_name(&edit.get_untracked().provider);
         edit.update(|n| {
             if n.name.is_empty() || n.name == old_default {
-                n.name = unique_default_name(&provider_name(&to), &existing_names());
+                n.name = default_name(&to);
             }
             n.provider = to;
         });
@@ -106,7 +112,10 @@ pub fn NotificationsSettings() -> impl IntoView {
             config: config.get_untracked(),
             ..edit.get_untracked()
         };
-        apply_defaults(&provider_fields(&n.provider), &mut n.config);
+        // Upstream fills provider defaults for new notifications only; an edit keeps what was stored.
+        if n.id == 0 {
+            apply_defaults(&provider_fields(&n.provider), &mut n.config);
+        }
         n
     };
     let submit = move |ev: leptos::ev::SubmitEvent| {
@@ -125,7 +134,7 @@ pub fn NotificationsSettings() -> impl IntoView {
                 api::put::<_, Notification>(&format!("/api/notifications/{}", n.id), &body).await
             };
             processing.set(false);
-            let res = toast_result(res, "Saved.");
+            let res = toast_result(res, &t("Saved."));
             if res.is_ok() {
                 open.set(false);
                 load();
@@ -143,7 +152,8 @@ pub fn NotificationsSettings() -> impl IntoView {
                 Ok(v) => toast_success(
                     v.get("msg")
                         .and_then(Value::as_str)
-                        .unwrap_or("Sent Successfully."),
+                        .map(String::from)
+                        .unwrap_or_else(|| t("Sent Successfully.")),
                 ),
                 Err(e) => toast_error(e),
             }
@@ -152,17 +162,29 @@ pub fn NotificationsSettings() -> impl IntoView {
     let remove = move |_| {
         let id = edit.get_untracked().id;
         spawn_local(async move {
-            if !confirm("Are you sure want to delete this notification for all monitors?").await {
+            if !confirm(t("deleteNotificationMsg")).await {
                 return;
             }
             let res = api::delete(&format!("/api/notifications/{id}")).await;
-            let res = toast_result(res, "Deleted.");
+            let res = toast_result(res, &t("successDeleted"));
             if res.is_ok() {
                 open.set(false);
                 load();
             }
         });
     };
+    // Apprise is an external CLI on the server; the dialog says whether it is there (upstream Apprise.vue).
+    let apprise = RwSignal::new(None::<bool>);
+    let is_apprise = move || edit.with(|n| n.provider.eq_ignore_ascii_case("apprise"));
+    Effect::new(move |_| {
+        if open.get() && is_apprise() && apprise.get_untracked().is_none() {
+            spawn_local(async move {
+                if let Ok(v) = api::get::<Value>("/api/apprise").await {
+                    apprise.set(v.get("installed").and_then(Value::as_bool));
+                }
+            });
+        }
+    });
     let fields = Signal::derive(move || {
         let id = edit.with(|n| n.provider.clone());
         providers.with(|p| {
@@ -198,10 +220,14 @@ pub fn NotificationsSettings() -> impl IntoView {
             </ul>
             <button class="btn btn-primary me-2" type="button" on:click=move |_| show(None)>{move || t("Setup Notification")}</button>
         </div>
-        <ExpiryDays key="tlsExpiryNotifyDays" title="TLS Certificate Expiry"
-            description="HTTPS Monitors trigger notification when TLS certificate expires in:"/>
-        <ExpiryDays key="domainExpiryNotifyDays" title="Domain Name Expiry"
-            description="Trigger notification when domain names expires in:"/>
+        <div class="my-4 pt-4">
+            <h5 class="my-4 settings-subheading">{move || t("monitorToastMessagesLabel")}</h5>
+            <p>{move || t("monitorToastMessagesDescription")}</p>
+            <ToastTimeout key="toastErrorTimeout" default_secs=-1/>
+            <ToastTimeout key="toastSuccessTimeout" default_secs=20/>
+        </div>
+        <ExpiryDays key="tlsExpiryNotifyDays" title="settingsCertificateExpiry" description="certificationExpiryDescription"/>
+        <ExpiryDays key="domainExpiryNotifyDays" title="settingsDomainExpiry" description="domainExpiryDescription"/>
 
         <Modal show=open title=Signal::derive(|| t("Setup Notification"))>
             <form on:submit=submit>
@@ -240,6 +266,27 @@ pub fn NotificationsSettings() -> impl IntoView {
                     </div>
                 </Show>
                 <FieldForm fields value=config/>
+                <Show when=is_apprise>
+                    <p class="mb-3">
+                        // "Status: {0}" with the state element in place of {0}.
+                        {move || t("Status:").split("{0}").next().unwrap_or_default().to_string()}
+                        {move || match apprise.get() {
+                            Some(true) => view! { <span class="text-primary">{t("appriseInstalled")}</span> }.into_any(),
+                            Some(false) => {
+                                let msg = t("appriseNotInstalled");
+                                let (before, after) = msg.split_once("{0}").unwrap_or((&msg, ""));
+                                view! {
+                                    <span class="text-danger">
+                                        {before.to_string()}
+                                        <a href="https://github.com/caronc/apprise" target="_blank" rel="noopener noreferrer">{t("Read more")}</a>
+                                        {after.to_string()}
+                                    </span>
+                                }.into_any()
+                            }
+                            None => ().into_any(),
+                        }}
+                    </p>
+                </Show>
                 <div class="mb-3 form-check form-switch">
                     <input id="notification-default" type="checkbox" class="form-check-input"
                         prop:checked=move || edit.with(|n| n.is_default)
@@ -262,6 +309,30 @@ pub fn NotificationsSettings() -> impl IntoView {
                 </div>
             </form>
         </Modal>
+    }
+}
+
+/// Seconds a toast stays, kept in localStorage under upstream's key in milliseconds (-1 = until closed); the
+/// toast component reads it. The key doubles as the label's i18n key.
+#[component]
+fn ToastTimeout(key: &'static str, default_secs: i64) -> impl IntoView {
+    let stored = local_get(key).and_then(|v| v.trim().parse::<i64>().ok());
+    let secs = RwSignal::new(stored.map_or(default_secs, |ms| if ms > 0 { ms / 1000 } else { ms }));
+    let on_input = move |ev: leptos::ev::Event| {
+        if let Ok(v) = event_target_value(&ev).trim().parse::<i64>() {
+            secs.set(v);
+            local_set(
+                key,
+                &(if v > 0 { v.saturating_mul(1000) } else { v }).to_string(),
+            );
+        }
+    };
+    view! {
+        <div class="my-4">
+            <label for=key class="form-label">{move || t(key)}</label>
+            <input id=key type="number" class="form-control" min="-1" step="1" prop:value=move || secs.get().to_string()
+                on:input=on_input/>
+        </div>
     }
 }
 
@@ -297,7 +368,7 @@ fn ExpiryDays(key: &'static str, title: &'static str, description: &'static str)
                 }).collect_view()}
             </div>
             <div class="input-group mb-3">
-                <input type="number" min="1" step="1" class="form-control" placeholder="1 day" bind:value=input
+                <input type="number" min="1" step="1" class="form-control" placeholder=move || crate::i18n::tn("days", 1) bind:value=input
                     on:keydown=move |ev| if ev.key() == "Enter" { ev.prevent_default(); add() }/>
                 <button type="button" class="btn btn-outline-primary" title=move || t("Add a new expiry notification day") on:click=move |_| add()><Icon name="plus"/></button>
             </div>

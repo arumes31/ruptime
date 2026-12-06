@@ -10,20 +10,35 @@ use serde_json::Value;
 use crate::i18n::t;
 
 /// Insert `Field.default` for keys that are missing (Bool fields without default become `false`).
+/// Several fields may share one key (one per `show_when` case): unconditional fields go first so the
+/// conditions can be judged, then the shown variant's default wins over the hidden ones'.
 pub fn apply_defaults(fields: &[Field], map: &mut JsonMap) {
-    for f in fields {
-        if map.contains_key(&f.key) {
-            continue;
-        }
-        match (&f.default, &f.kind) {
-            (Some(d), _) => {
-                map.insert(f.key.clone(), d.clone());
+    let unconditional = fields.iter().filter(|f| f.show_when.is_none());
+    let conditional: Vec<&Field> = fields.iter().filter(|f| f.show_when.is_some()).collect();
+    for f in unconditional {
+        default_one(f, map);
+    }
+    for shown in [true, false] {
+        for f in &conditional {
+            if visible(f, map) == shown {
+                default_one(f, map);
             }
-            (None, FieldKind::Bool) => {
-                map.insert(f.key.clone(), Value::Bool(false));
-            }
-            _ => {}
         }
+    }
+}
+
+fn default_one(f: &Field, map: &mut JsonMap) {
+    if map.contains_key(&f.key) {
+        return;
+    }
+    match (&f.default, &f.kind) {
+        (Some(d), _) => {
+            map.insert(f.key.clone(), d.clone());
+        }
+        (None, FieldKind::Bool) => {
+            map.insert(f.key.clone(), Value::Bool(false));
+        }
+        _ => {}
     }
 }
 
@@ -93,22 +108,26 @@ pub fn FieldForm(
         fields
             .get()
             .into_iter()
-            .map(|f| {
+            .enumerate()
+            .map(|(i, f)| {
                 if f.show_when.is_none() {
-                    return field_row(f, value);
+                    return field_row(i, f, value);
                 }
+                // Hidden fields are not rendered at all: they are neither `required` nor written, so several
+                // fields may share one key as long as only one of them is shown.
                 let shown = Memo::new({
                     let f = f.clone();
                     move |_| value.with(|m| visible(&f, m))
                 });
-                (move || shown.get().then(|| field_row(f.clone(), value))).into_any()
+                (move || shown.get().then(|| field_row(i, f.clone(), value))).into_any()
             })
             .collect::<Vec<_>>()
     }
 }
 
-fn field_row(f: Field, value: RwSignal<JsonMap>) -> AnyView {
-    let id = format!("ff-{}", f.key);
+/// `index`: position in the field list, part of the DOM id because keys may repeat.
+fn field_row(index: usize, f: Field, value: RwSignal<JsonMap>) -> AnyView {
+    let id = format!("ff-{}-{index}", f.key);
     let key = f.key.clone();
     let label = f.label.clone();
     let help = f.help.clone();
@@ -138,6 +157,21 @@ fn field_row(f: Field, value: RwSignal<JsonMap>) -> AnyView {
         FieldKind::Select { options } => {
             let k = key.clone();
             let k2 = key.clone();
+            // A value left by another variant of this key (other `show_when` case) is not offered here:
+            // fall back to this field's default, or to "unset".
+            let stored = value.with_untracked(|m| display(&FieldKind::Text, m.get(&key)));
+            if !stored.is_empty() && !options.iter().any(|o| o.value == stored) {
+                let default = f.default.clone();
+                let key = key.clone();
+                value.update(|m| match default {
+                    Some(d) => {
+                        m.insert(key, d);
+                    }
+                    None => {
+                        m.remove(&key);
+                    }
+                });
+            }
             view! {
                 <select class="form-select" id=id.clone() required=required
                     prop:value=move || value.with(|m| display(&FieldKind::Text, m.get(&k)))
@@ -282,6 +316,31 @@ mod tests {
         assert!(validate(&fields, &m).is_err());
         m.insert("a".into(), Value::from("x"));
         assert!(validate(&fields, &m).is_ok());
+    }
+
+    #[test]
+    fn fields_sharing_a_key_and_bool_conditions() {
+        let fields = vec![
+            Field::select("protocol", "P", &[("ICMP", "ICMP")])
+                .default_value("ICMP")
+                .show_when("subtype", &["ping"]),
+            Field::select("protocol", "P", &[("UDP", "UDP")])
+                .default_value("UDP")
+                .show_when("subtype", &["dns"]),
+            Field::select("subtype", "S", &[("ping", "Ping"), ("dns", "DNS")]).default_value("dns"),
+            Field::number("max", "Max")
+                .show_when("save", &["true"])
+                .required(),
+            Field::bool("save", "Save"),
+        ];
+        let mut m = JsonMap::new();
+        apply_defaults(&fields, &mut m);
+        // The default of the variant that is shown for the default subtype, not of the first one listed.
+        assert_eq!(m.get("protocol"), Some(&Value::from("UDP")));
+        // Bool conditions compare as "true" / "false".
+        assert!(!visible(&fields[3], &m) && validate(&fields, &m).is_ok());
+        m.insert("save".into(), Value::Bool(true));
+        assert!(visible(&fields[3], &m) && validate(&fields, &m).is_err());
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! Settings > Proxies (upstream components/settings/Proxies.vue + ProxyDialog.vue). OWNER: web-admin agent.
-use super::common::{options, static_options};
+use super::common::options;
 use super::crud::{CrudItem, CrudList, text_input};
 use crate::i18n::t;
 use leptos::prelude::*;
@@ -11,8 +11,14 @@ impl CrudItem for Proxy {
         self.id
     }
     fn label(&self) -> String {
-        let default = if self.is_default { " (Default)" } else { "" };
-        format!("{}://{}:{}{default}", self.protocol, self.host, self.port)
+        let mut label = format!("{}://{}:{}", self.protocol, self.host, self.port);
+        if self.is_default {
+            label += &format!(" ({})", t("Default"));
+        }
+        if !self.active {
+            label += &format!(" ({})", t("Disabled"));
+        }
+        label
     }
     /// `apply_existing` is skip_serializing on the DTO, so it is added by hand.
     fn body(&self) -> Value {
@@ -46,7 +52,8 @@ fn form(edit: RwSignal<Proxy>) -> AnyView {
             <label for="proxy-protocol" class="form-label">{move || t("Proxy Protocol")}</label>
             <select id="proxy-protocol" class="form-select" prop:value=move || edit.with(|p| p.protocol.clone())
                 on:change=move |ev| edit.update(|p| p.protocol = event_target_value(&ev))>
-                {options(static_options(&[("https", "HTTPS"), ("http", "HTTP"), ("socks", "SOCKS"), ("socks5", "SOCKS v5"), ("socks5h", "SOCKS v5 (+DNS)"), ("socks4", "SOCKS v4")]),
+                {options([("https", "HTTPS"), ("http", "HTTP"), ("socks", "SOCKS"), ("socks5", "SOCKS v5"), ("socks5h", "SOCKS v5 (+DNS)"), ("socks4", "SOCKS v4")]
+                        .iter().map(|(v, l)| ((*v).to_string(), (*l).to_string())).collect(),
                     Signal::derive(move || edit.with(|p| p.protocol.clone())))}
             </select>
         </div>
@@ -62,8 +69,14 @@ fn form(edit: RwSignal<Proxy>) -> AnyView {
             {text_input(edit, "proxy-username", "User", "text", |p| p.username.clone().unwrap_or_default(), |p, v| p.username = Some(v))}
             {text_input(edit, "proxy-password", "Password", "password", |p| p.password.clone().unwrap_or_default(), |p, v| p.password = Some(v))}
         </Show>
-        {check(edit, "mark-default", "Set As Default", |p| p.is_default, |p, v| p.is_default = v)}
-        <div class="form-text mb-3">{move || t("This proxy will be enabled by default for new monitors. You can still disable the proxy separately for each monitor.")}</div>
+        <div class="mb-3 form-check form-switch">
+            <input id="mark-active" type="checkbox" class="form-check-input" prop:checked=move || edit.with(|p| p.active)
+                on:change=move |ev| edit.update(|p| p.active = event_target_checked(&ev))/>
+            <label for="mark-active" class="form-check-label">{move || t("enabled")}</label>
+            <div class="form-text">{move || t("enableProxyDescription")}</div>
+        </div>
+        {check(edit, "mark-default", "setAsDefault", |p| p.is_default, |p, v| p.is_default = v)}
+        <div class="form-text mb-3">{move || t("setAsDefaultProxyDescription")}</div>
         {check(edit, "apply-existing", "Apply on all existing monitors", |p| p.apply_existing, |p, v| p.apply_existing = v)}
     }
     .into_any()
@@ -73,10 +86,10 @@ fn form(edit: RwSignal<Proxy>) -> AnyView {
 pub fn ProxiesSettings() -> impl IntoView {
     view! {
         <CrudList endpoint="/api/proxies"
-            description="Proxies must be assigned to a monitor to function."
+            description="proxyDescription"
             empty="Not available, please setup."
             add_label="Setup Proxy"
-            delete_msg="Are you sure want to delete this proxy for all monitors?"
+            delete_msg="deleteProxyMsg"
             new_item=|| Proxy { protocol: "https".into(), port: 8080, ..Default::default() }
             form=form/>
     }

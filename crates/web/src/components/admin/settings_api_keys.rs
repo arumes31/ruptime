@@ -14,11 +14,11 @@ use ruptime_core::ApiKey;
 
 fn key_status(k: &ApiKey) -> (&'static str, &'static str) {
     if k.expires.is_some_and(|e| e <= Utc::now()) {
-        ("bg-danger", "Expired")
+        ("bg-danger", "apiKey-expired")
     } else if k.active {
-        ("bg-primary", "Active")
+        ("bg-primary", "apiKey-active")
     } else {
-        ("bg-secondary", "Inactive")
+        ("bg-secondary", "apiKey-inactive")
     }
 }
 
@@ -63,7 +63,7 @@ pub fn ApiKeysSettings() -> impl IntoView {
                     .earliest()
                     .map(|d| d.with_timezone(&Utc)),
                 Err(_) => {
-                    toast_error("Invalid expiry date");
+                    toast_error(t("Invalid expiry date"));
                     return;
                 }
             }
@@ -86,10 +86,10 @@ pub fn ApiKeysSettings() -> impl IntoView {
     };
     let action = move |id: i64, what: &'static str| {
         spawn_local(async move {
-            if what == "disable" && !confirm("Are you sure want to disable this API key?").await {
+            if what == "disable" && !confirm(t("disableAPIKeyMsg")).await {
                 return;
             }
-            if what == "delete" && !confirm("Are you sure want to delete this API key?").await {
+            if what == "delete" && !confirm(t("deleteAPIKeyMsg")).await {
                 return;
             }
             let res = if what == "delete" {
@@ -97,7 +97,7 @@ pub fn ApiKeysSettings() -> impl IntoView {
             } else {
                 api::post::<_, ()>(&format!("/api/api-keys/{id}/{what}"), &()).await
             };
-            let _ = toast_result(res, "Saved.");
+            let _ = toast_result(res, &t("Saved."));
             load();
         });
     };
@@ -109,7 +109,7 @@ pub fn ApiKeysSettings() -> impl IntoView {
             <div class="mb-3">
                 <button class="btn btn-primary" type="button" on:click=show>{move || t("Add API Key")}</button>
             </div>
-            <p>{move || keys.with(Vec::is_empty).then_some("No API Keys")}</p>
+            <p>{move || keys.with(Vec::is_empty).then(|| t("No API Keys"))}</p>
             <ul class="list-group mb-3">
                 {move || keys.get().into_iter().map(|k| {
                     let (cls, label) = key_status(&k);
@@ -117,12 +117,12 @@ pub fn ApiKeysSettings() -> impl IntoView {
                     view! {
                         <li class="list-group-item d-flex justify-content-between align-items-center flex-wrap gap-2">
                             <div>
-                                <span class=format!("badge {cls} me-2")>{label}</span>
+                                <span class=format!("badge {cls} me-2")>{t(label)}</span>
                                 <strong>{format!("uk{id}_****** {}", k.name)}</strong>
                                 <div class="small text-muted">
-                                    {format!("Created: {}", k.created_date.map(|d| fmt_datetime(&d)).unwrap_or_default())}
-                                    {move || t(" · ")}
-                                    {format!("Expires: {}", k.expires.map(|d| fmt_datetime(&d)).unwrap_or_else(|| "Never".into()))}
+                                    {t("createdAt").replace("{date}", &k.created_date.map(|d| fmt_datetime(&d)).unwrap_or_default())}
+                                    " · "
+                                    {format!("{}: {}", t("Expires"), k.expires.map(|d| fmt_datetime(&d)).unwrap_or_else(|| t("Never")))}
                                 </div>
                             </div>
                             <div class="d-flex gap-2">

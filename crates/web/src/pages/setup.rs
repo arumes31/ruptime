@@ -48,7 +48,8 @@ pub fn Setup() -> impl IntoView {
         leptos::task::spawn_local(async move {
             match api::post::<_, Me>("/api/auth/setup", &body).await {
                 Ok(me) => {
-                    toast_success(t("Added Successfully."));
+                    toast_success(t("successAdded"));
+                    state::init_server_timezone().await;
                     state::app().auth.set(Some(AuthStatus {
                         setup_required: false,
                         logged_in: true,

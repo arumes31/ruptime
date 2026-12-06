@@ -51,6 +51,7 @@ pub fn Login() -> impl IntoView {
             match api::post::<_, LoginResponse>("/api/auth/login", &body).await {
                 Ok(LoginResponse::Ok { me }) => {
                     error.set(None);
+                    state::init_server_timezone().await;
                     state::app().auth.set(Some(AuthStatus {
                         setup_required: false,
                         logged_in: true,
@@ -70,7 +71,7 @@ pub fn Login() -> impl IntoView {
 
     view! {
         <div class="form-container">
-            <form class="auth-form" aria-label="Login Form" on:submit=submit>
+            <form class="auth-form" aria-label=move || t("Login") on:submit=submit>
                 <div class="auth-logo"><img src="/icon.svg" width="64" height="64" alt=""/></div>
                 <Show when=move || !token_required.get()>
                     <div class="mb-3">
