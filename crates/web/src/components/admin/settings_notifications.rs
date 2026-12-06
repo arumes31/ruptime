@@ -8,6 +8,7 @@ use crate::components::confirm::confirm;
 use crate::components::field_form::{FieldForm, apply_defaults, validate};
 use crate::components::icons::Icon;
 use crate::components::modal::Modal;
+use crate::components::notification_dialog::{ProviderExtras, form_fields};
 use crate::components::toast::{toast_error, toast_result, toast_success};
 use crate::i18n::t;
 use crate::state::{local_get, local_set};
@@ -187,12 +188,13 @@ pub fn NotificationsSettings() -> impl IntoView {
     });
     let fields = Signal::derive(move || {
         let id = edit.with(|n| n.provider.clone());
-        providers.with(|p| {
+        let fields = providers.with(|p| {
             p.iter()
                 .find(|p| p.id == id)
                 .map(|p| p.fields.clone())
                 .unwrap_or_default()
-        })
+        });
+        form_fields(&id, fields)
     });
 
     view! {
@@ -266,6 +268,7 @@ pub fn NotificationsSettings() -> impl IntoView {
                     </div>
                 </Show>
                 <FieldForm fields value=config/>
+                <ProviderExtras provider=Signal::derive(move || edit.with(|n| n.provider.clone())) config/>
                 <Show when=is_apprise>
                     <p class="mb-3">
                         // "Status: {0}" with the state element in place of {0}.

@@ -334,7 +334,8 @@ fn item(
                             ctx.selected.update(|s| { if on { s.insert(id); } else { s.remove(&id); } });
                         }/>
                 </Show>
-                {is_group.then(|| view! {
+                // As upstream (`hasChildren`): an empty group has no collapse toggle.
+                {(is_group && kids.with_value(|k| k.get(&Some(id)).is_some_and(|c| !c.is_empty()))).then(|| view! {
                     <button type="button" class="btn-icon collapse-btn"
                         title=move || if ctx.collapsed.with(|c| c.contains(&id)) { t("Expand") } else { t("Collapse") }
                         on:click=move |_| ctx.collapsed.update(|c| { if !c.remove(&id) { c.insert(id); } save_collapsed(c); })>

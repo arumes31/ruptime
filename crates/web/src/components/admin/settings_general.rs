@@ -160,13 +160,19 @@ pub fn GeneralSettings() -> impl IntoView {
                 <div class="form-text">{move || t("prometheusApiDescription")}</div>
             </div>
             <div class="mb-4">
-                <label class="form-label">{move || t("API")}</label>
+                <label class="form-label">"API and MCP" <span class="badge bg-warning ms-1">"Alpha"</span></label>
                 <div class="form-check form-switch">
                     <input id="apiEnabled" class="form-check-input" type="checkbox"
                         prop:checked=move || ctx.bool("apiEnabled") on:change=move |ev| ctx.set("apiEnabled", event_target_checked(&ev))/>
                     <label class="form-check-label" for="apiEnabled">{move || t("Enable")}</label>
                 </div>
                 <div class="form-text">{move || t("apiDescription")}</div>
+                <Show when=move || ctx.bool("apiEnabled")>
+                    <div class="form-text">
+                        {move || t("apiDocumentation")} ": "
+                        <a href="/api/docs" target="_blank" rel="noopener">"/api/docs"</a>
+                    </div>
+                </Show>
             </div>
             <div class="mb-4">
                 <label class="form-label" for="chromeExecutable">{move || t("chromeExecutable")}</label>

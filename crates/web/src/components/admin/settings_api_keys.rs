@@ -137,6 +137,13 @@ pub fn ApiKeysSettings() -> impl IntoView {
                     }
                 }).collect_view()}
             </ul>
+            // Upstream links the docs from General > "API and MCP"; repeated here next to the keys they need.
+            <div class="text-center mt-3 small">
+                {move || t("apiDescription")}<br/>
+                {move || t("apiDocumentation")} ": "
+                <a href="/api/docs" target="_blank" rel="noopener">"/api/docs"</a>
+                " · MCP: " <code>"/mcp"</code>
+            </div>
             <Modal show=open title=Signal::derive(|| t("Add API Key"))>
                 <Show when=move || created.with(Option::is_none) fallback=move || view! {
                     <p>{move || t("Please note this API Key as it will not be shown again.")}</p>

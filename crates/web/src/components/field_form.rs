@@ -10,11 +10,11 @@ use serde_json::Value;
 use crate::i18n::t;
 
 /// Insert `Field.default` for keys that are missing (Bool fields without default become `false`).
-/// Several fields may share one key (one per `show_when` case): unconditional fields go first so the
-/// conditions can be judged, then the shown variant's default wins over the hidden ones'.
+/// Several fields may share one key (one per condition case, `show_when` and/or `and_when`): unconditional
+/// fields go first so the conditions can be judged, then the shown variant's default wins over the hidden ones'.
 pub fn apply_defaults(fields: &[Field], map: &mut JsonMap) {
-    let unconditional = fields.iter().filter(|f| f.show_when.is_none());
-    let conditional: Vec<&Field> = fields.iter().filter(|f| f.show_when.is_some()).collect();
+    let (conditional, unconditional): (Vec<&Field>, Vec<&Field>) =
+        fields.iter().partition(|f| is_conditional(f));
     for f in unconditional {
         default_one(f, map);
     }
@@ -40,6 +40,10 @@ fn default_one(f: &Field, map: &mut JsonMap) {
         }
         _ => {}
     }
+}
+
+fn is_conditional(f: &Field) -> bool {
+    f.show_when.is_some() || !f.and_when.is_empty()
 }
 
 /// Whether `f` is shown for the current values (`Field.show_when` and every `Field.and_when`).
@@ -111,7 +115,7 @@ pub fn FieldForm(
             .into_iter()
             .enumerate()
             .map(|(i, f)| {
-                if f.show_when.is_none() {
+                if !is_conditional(&f) {
                     return field_row(i, f, value);
                 }
                 // Hidden fields are not rendered at all: they are neither `required` nor written, so several
@@ -370,5 +374,23 @@ mod tests {
         assert!(visible(&f, &m));
         m.insert("method".into(), Value::from("GET"));
         assert!(!visible(&f, &m));
+    }
+
+    #[test]
+    fn variants_differing_only_in_and_when() {
+        let fields = vec![
+            Field::select("v", "V", &[("a", "A")])
+                .default_value("a")
+                .and_when("x", &["true"]),
+            Field::select("v", "V", &[("b", "B")])
+                .default_value("b")
+                .and_when("x", &["false"]),
+            Field::bool("x", "X"),
+        ];
+        let mut m = JsonMap::new();
+        apply_defaults(&fields, &mut m);
+        // `x` defaults to false first, so the second variant's default is taken.
+        assert_eq!(m.get("v"), Some(&Value::from("b")));
+        assert!(!visible(&fields[0], &m) && visible(&fields[1], &m));
     }
 }

@@ -18,6 +18,47 @@ use ruptime_core::{
     AuthStatus, Incident, Maintenance, PublicStatusPage, StatusPage as Config,
     StatusPageHeartbeats, StatusPageMonitor,
 };
+use serde::Deserialize;
+
+/// `GET /api/status-page/:slug/incident-history?cursor=` (upstream status-page-router.js).
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct IncidentHistory {
+    incidents: Vec<Incident>,
+    next_cursor: Option<String>,
+    has_more: bool,
+}
+
+/// Past incidents (all but the active pinned ones, which are shown on top) grouped by `day`, in list order
+/// (upstream StatusPage.vue `groupedIncidentHistory`).
+fn group_past(
+    list: &[Incident],
+    day: impl Fn(&Incident) -> String,
+) -> Vec<(String, Vec<Incident>)> {
+    let mut groups: Vec<(String, Vec<Incident>)> = Vec::new();
+    for i in list.iter().filter(|i| !(i.pin && !i.resolved)) {
+        let key = day(i);
+        match groups.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, v)) => v.push(i.clone()),
+            None => groups.push((key, vec![i.clone()])),
+        }
+    }
+    groups
+}
+
+/// "December 8, 2025" in the UI language (upstream `formatDateKey`).
+fn day_key(i: &Incident) -> String {
+    let Some(d) = i.created_date else {
+        return t("Unknown");
+    };
+    let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(d.timestamp_millis() as f64));
+    let opts = js_sys::Object::new();
+    for (k, v) in [("year", "numeric"), ("month", "long"), ("day", "numeric")] {
+        let _ = js_sys::Reflect::set(&opts, &k.into(), &v.into());
+    }
+    date.to_locale_date_string(&crate::i18n::locale(), &opts)
+        .into()
+}
 
 fn set_document_theme(theme: &str) {
     if let Some(el) = web_sys::window()
@@ -87,6 +128,21 @@ fn restore_head() {
         let _ = el.remove_attribute("data-sp");
         let _ = el.remove_attribute("data-sp-type");
     }
+}
+
+/// `window.preloadData` of the server-rendered page (same JSON as `GET /api/status-page/:slug`), used once
+/// instead of the first fetch when it is for `slug` (upstream StatusPage.vue).
+fn take_preload(slug: &str) -> Option<PublicStatusPage> {
+    let w = web_sys::window()?;
+    let key = wasm_bindgen::JsValue::from_str("preloadData");
+    let v = js_sys::Reflect::get(&w, &key)
+        .ok()
+        .filter(|v| v.is_object())?;
+    let _ = js_sys::Reflect::delete_property(&w, &key);
+    let json: String = js_sys::JSON::stringify(&v).ok()?.into();
+    serde_json::from_str::<PublicStatusPage>(&json)
+        .ok()
+        .filter(|p| p.config.slug == slug)
 }
 
 /// One `<script>` element of an analytics snippet.
@@ -254,10 +310,14 @@ pub fn StatusPage() -> impl IntoView {
                 format!("/api/status-page/{slug}"),
                 format!("/api/status-page/heartbeat/{slug}"),
             );
-            let (p, hb) = futures::join!(
-                api::get::<PublicStatusPage>(&page_url),
-                api::get::<StatusPageHeartbeats>(&beats_url)
-            );
+            let preload = take_preload(&slug);
+            let page_fut = async {
+                match preload {
+                    Some(p) => Ok(p),
+                    None => api::get::<PublicStatusPage>(&page_url).await,
+                }
+            };
+            let (p, hb) = futures::join!(page_fut, api::get::<StatusPageHeartbeats>(&beats_url));
             match p {
                 Ok(p) => {
                     set_title(&p.config.title);
@@ -276,6 +336,44 @@ pub fn StatusPage() -> impl IntoView {
         });
     };
     Effect::new(move |_| load());
+
+    let history = RwSignal::new(Vec::<Incident>::new());
+    let history_cursor = RwSignal::new(None::<String>);
+    let history_more = RwSignal::new(false);
+    let history_loading = RwSignal::new(false);
+    let load_history = move |slug: String, cursor: Option<String>| {
+        history_loading.set(true);
+        spawn_local(async move {
+            let url = match &cursor {
+                Some(c) => format!(
+                    "/api/status-page/{slug}/incident-history?cursor={}",
+                    js_sys::encode_uri_component(c)
+                ),
+                None => format!("/api/status-page/{slug}/incident-history"),
+            };
+            let res = api::get::<IncidentHistory>(&url).await;
+            history_loading.set(false);
+            if let Ok(h) = res {
+                if cursor.is_some() {
+                    history.update(|v| v.extend(h.incidents));
+                } else {
+                    history.set(h.incidents);
+                }
+                history_cursor.set(h.next_cursor);
+                history_more.set(h.has_more);
+            }
+        });
+    };
+    Effect::new(move |_| load_history(slug(), None));
+    let load_more = move |_| {
+        if let Some(c) = history_cursor
+            .get_untracked()
+            .filter(|_| history_more.get_untracked())
+        {
+            load_history(untrack(slug), Some(c));
+        }
+    };
+    let past = Memo::new(move |_| history.with(|h| group_past(h, day_key)));
 
     let refresh_secs = |p: &Option<PublicStatusPage>| {
         p.as_ref()
@@ -406,6 +504,26 @@ pub fn StatusPage() -> impl IntoView {
                             }
                         }).collect_view()}
                     </div>
+                    <Show when=move || past.with(|p| !p.is_empty())>
+                        <section class="sp-past">
+                            <h2 class="sp-past-title">{t("Past Incidents")}</h2>
+                            {move || past.get().into_iter().map(|(day, list)| view! {
+                                <div class="sp-past-day">
+                                    <h4 class="sp-past-date">{day}</h4>
+                                    <div class="sp-card sp-past-list">{list.iter().map(history_item).collect_view()}</div>
+                                </div>
+                            }).collect_view()}
+                            <Show when=move || history_more.get()>
+                                <div class="sp-load-more">
+                                    <button type="button" class="btn btn-outline-secondary btn-sm"
+                                        disabled=move || history_loading.get() on:click=load_more>
+                                        {move || history_loading.get().then(|| view! { <span class="spinner-border spinner-border-sm me-1" role="status"></span> })}
+                                        {t("Load More")}
+                                    </button>
+                                </div>
+                            </Show>
+                        </section>
+                    </Show>
                     <footer class="sp-footer">
                         {cfg.footer_text.clone().map(|f| view! { <div class="sp-footer-text"><PlainText text=f/></div> })}
                         {cfg.show_powered_by.then(|| view! {
@@ -464,6 +582,18 @@ const STATUS_PAGE_CSS: &str = r#"
 .sp-footer { margin: 48px 0 24px; text-align: center; color: var(--muted); font-size: 14px; }
 .sp-footer-text { margin-bottom: 12px; color: var(--text); }
 .sp-refresh { margin-top: 8px; }
+.sp-past { margin-bottom: 24px; }
+.sp-past-title { font-size: 26px; margin: 0 0 16px 4px; }
+.sp-past-date { font-size: 18px; margin: 0 0 8px 4px; }
+.sp-past-list { padding: 10px; }
+.sp-history-item { display: flex; padding: 13px 15px 10px; border-radius: var(--radius); }
+.sp-history-item:hover { background: var(--hover, rgba(127, 127, 127, 0.08)); }
+.sp-history-item.resolved { opacity: 0.7; }
+.sp-history-bar { width: 6px; border-radius: 3px; flex-shrink: 0; margin-right: 12px; }
+.sp-history-body { flex: 1; min-width: 0; }
+.sp-history-title { margin: 0; font-size: 18px; }
+.sp-history-meta { font-size: 12px; color: var(--muted); margin-top: 8px; }
+.sp-load-more { display: flex; justify-content: center; margin-top: 12px; }
 @media (max-width: 600px) {
   .sp-header { margin-top: 24px; }
   .sp-title { font-size: 24px; }
@@ -490,6 +620,28 @@ fn incident_banner(i: &Incident) -> impl IntoView + use<> {
                 {i.created_date.map(|d| format!("{}: {}", t("Date Created"), fmt_datetime(&d)))}
                 <br/>
                 {i.last_updated_date.map(|d| t("lastUpdatedAt").replace("{date}", &fmt_datetime(&d)))}
+            </div>
+        </div>
+    }
+}
+
+/// One entry of the past incidents list (upstream components/IncidentHistory.vue, view mode).
+fn history_item(i: &Incident) -> impl IntoView + use<> {
+    let style = if i.style.is_empty() {
+        "primary"
+    } else {
+        &i.style
+    };
+    view! {
+        <div class="sp-history-item" class:resolved=i.resolved>
+            <div class=format!("sp-history-bar sp-incident-{style}")></div>
+            <div class="sp-history-body">
+                <h5 class="sp-history-title">{i.title.clone()}</h5>
+                <div class="content"><PlainText text=i.content.clone()/></div>
+                <div class="sp-history-meta">
+                    {i.created_date.map(|d| view! { <div>{t("createdAt").replace("{date}", &fmt_datetime(&d))}</div> })}
+                    {i.last_updated_date.map(|d| view! { <div>{t("lastUpdatedAt").replace("{date}", &fmt_datetime(&d))}</div> })}
+                </div>
             </div>
         </div>
     }
@@ -617,6 +769,29 @@ mod tests {
         assert!(analytics_scripts(&cfg("google", " ", None)).is_empty());
         assert!(analytics_scripts(&cfg("other", "x", Some("y"))).is_empty());
         assert!(analytics_scripts(&Config::default()).is_empty());
+    }
+
+    #[test]
+    fn past_incidents_grouping() {
+        let inc = |id, day: &str, pin, resolved| Incident {
+            id,
+            title: day.into(),
+            pin,
+            resolved,
+            ..Default::default()
+        };
+        let list = [
+            inc(1, "d2", true, false), // active and pinned: shown on top, not here
+            inc(2, "d2", false, false),
+            inc(3, "d1", true, true),
+            inc(4, "d2", false, true),
+        ];
+        let g = group_past(&list, |i| i.title.clone());
+        let ids: Vec<(String, Vec<i64>)> = g
+            .into_iter()
+            .map(|(k, v)| (k, v.iter().map(|i| i.id).collect()))
+            .collect();
+        assert_eq!(ids, [("d2".into(), vec![2, 4]), ("d1".into(), vec![3])]);
     }
 
     #[test]

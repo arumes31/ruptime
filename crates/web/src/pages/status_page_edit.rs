@@ -463,7 +463,12 @@ fn group_editor(
                 }).collect_view()
             }}
             <select class="form-select mt-2" aria-label=move || t("Add a monitor") prop:value=""
-                on:change=move |ev| if let Ok(id) = event_target_value(&ev).parse() { add_monitor(id) }>
+                on:change=move |ev| if let Ok(id) = event_target_value(&ev).parse() {
+                    add_monitor(id);
+                    // Back to the placeholder once the chosen option is gone (else the browser picks a neighbour).
+                    let el = event_target::<web_sys::HtmlSelectElement>(&ev);
+                    set_timeout(move || el.set_value(""), std::time::Duration::ZERO);
+                }>
                 <option value="">{move || t("Add a monitor")}</option>
                 {move || options().into_iter().map(|(id, name)| view! { <option value=id.to_string()>{name}</option> }).collect_view()}
             </select>
