@@ -64,6 +64,8 @@ HTTP monitors support basic, bearer, OAuth2 client credentials, NTLM and mTLS au
 - **Status pages** with groups, incidents, maintenance notices, custom CSS and footer (Markdown), custom domains, RSS, a status badge, and Google, Umami, Plausible, Matomo or Rybbit analytics. Pages are rendered on the server for link previews.
 - **Maintenance windows** pause alerting: manual, single window, cron, every N days, weekdays or days of the month, each in its own timezone.
 - **Badges and metrics**: SVG badges (`/api/badge/:id/status`, uptime, ping, certificate expiry, …) and a Prometheus endpoint at `/metrics`.
+- **API and MCP**: with "API and MCP" enabled in Settings → General, API keys read `/api/info` and `/api/monitors`; the reference is at `/api/docs`, and AI assistants connect to the MCP server at `/mcp`.
+- **Cloudflare Tunnel**: paste a tunnel token in Settings → Reverse Proxy (needs `cloudflared` on the server) to publish ruptime without opening ports.
 
 <p align="center">
   <img src="./assets/readme/architecture.svg" width="100%" alt="How ruptime works: monitor types and maintenance windows feed the engine, which stores beats in PostgreSQL and fans out to notifications, status pages, badges and metrics, and the web UI">
@@ -71,7 +73,16 @@ HTTP monitors support basic, bearer, OAuth2 client credentials, NTLM and mTLS au
 
 ## Moving from upstream
 
-Push URLs, badges, RSS and `/metrics` keep upstream's paths, query parameters and output, so push scripts, embedded badges and Prometheus scrapes keep working. Move monitors, notifications, tags, proxies, status pages and maintenance with the JSON backup (Settings → Backup). Importing upstream's SQLite/MariaDB database directly is not supported. Incidents that upstream opened in PagerDuty, Opsgenie, SIGNL4 and similar tools use different correlation ids, so resolve them before switching.
+Push URLs, badges, RSS, `/metrics`, the public REST API and `/mcp` keep upstream's paths, query parameters and output, so push scripts, embedded badges, Prometheus scrapes and API clients keep working (checked by replaying 109 requests against upstream, see [`port/research/compat-replay.md`](port/research/compat-replay.md)).
+
+Import an existing upstream database (SQLite `kuma.db` or MariaDB) into an empty ruptime database:
+
+```sh
+ruptime import-upstream /path/to/data/kuma.db            # or mysql://user:pass@host/db
+ruptime import-upstream kuma.db --auth-secret '…'         # also keeps better-auth 2FA secrets
+```
+
+Monitors, notifications, tags, proxies, Docker hosts, status pages, incidents, maintenance, statistics, the last 24 h of heartbeats and users come along; upstream passwords keep working and are upgraded on first login. API keys must be created again. Incidents that upstream opened in PagerDuty, Opsgenie, SIGNL4 and similar tools use different correlation ids, so resolve them before switching.
 
 ## Configuration
 
@@ -90,6 +101,7 @@ Push URLs, badges, RSS and `/metrics` keep upstream's paths, query parameters an
 | `RUPTIME_DISABLE_LEAK_PWD_CHECK` | – | Skip the Have I Been Pwned password check |
 | `RUPTIME_ALLOW_ALL_CHROME_EXEC` | – | Allow any Chrome executable path for real-browser monitors |
 | `DOCKER_TLS_DIR_PATH` | `<data>/docker-tls` | Client certificates for TCP Docker hosts |
+| `RUPTIME_CLOUDFLARED_TOKEN` | – | Start a Cloudflare Tunnel with this token at boot |
 | `NOTIFICATION_PROXY` | – | Proxy for outgoing notifications |
 | `TZ` | – | Server timezone; overrides the setting in the UI |
 | `RUST_LOG` | `info` | Log filter |
@@ -102,6 +114,7 @@ A `.env` file in the working directory is loaded at startup. Variables that are 
 ruptime                                      # run the server
 ruptime reset-password --new-password '…'    # [--username NAME], signs out every session
 ruptime remove-2fa                           # [--username NAME]
+ruptime import-upstream <kuma.db|mysql://…>  # [--auth-secret S], into an empty database
 ```
 
 ### Behind a reverse proxy
@@ -160,9 +173,9 @@ Design notes live in [`port/`](port): the REST contract (`API.md`), decisions an
 
 ## Known limits
 
-- PostgreSQL only; no SQLite or embedded MariaDB.
-- Not ported: upstream's MCP server, the Cloudflare tunnel integration, the update check, the incident history page.
+- PostgreSQL only; no SQLite or embedded MariaDB storage (upstream databases can be imported).
 - Remote browsers must be Chrome DevTools (CDP) endpoints, for example browserless or `chrome --remote-debugging-port`. Playwright server endpoints are not supported.
+- Kafka AWS IAM uses MSK's OAUTHBEARER token (enable Kafka SSL, port 9098).
 
 ## License
 

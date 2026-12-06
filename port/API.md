@@ -159,3 +159,34 @@ New core fields (see `crates/core/src/lib.rs`): `Heartbeat.response`, `Proxy.act
   - `ruptime_public::spa_index(State<AppState>) -> Response`: plain `index.html` for the SPA fallback (used by the server crate).
   - Uptime/ping badge durations beyond upstream's limits (720h, 1440m, 365d) return upstream's error; heartbeat route answers 200 with empty lists for an unknown slug; RSS honours `rss_title`.
 - ruptime-server (binary): `ruptime reset-password [--username U] --new-password P`, `ruptime remove-2fa [--username U]`; env `RUPTIME_SSL_KEY` / `RUPTIME_SSL_CERT` (PEM paths) switch the listener to HTTPS; `X-Frame-Options: SAMEORIGIN` on every response unless `RUPTIME_DISABLE_FRAME_SAMEORIGIN=1`; `/api/ws` rejects a foreign `Origin` unless `RUPTIME_WS_ORIGIN_CHECK=bypass`; graceful shutdown on SIGINT/SIGTERM; `.env` in the working directory is loaded.
+
+## Revision 4 (2026-12-06, MAP gaps round)
+- core: `Field.and_when: Vec<FieldCond>` (skipped when empty) and `Field::and_when(key, values)`; a field shows only
+  when `show_when` and every `and_when` hold.
+- auth: `verify_secret` also accepts upstream bcrypt (`$2a$/$2b$/$2y$`) and better-auth scrypt (`salt:hexkey`, NFKC,
+  N=16384 r=16 p=1 dkLen=64); a successful login rehashes them to argon2. Update check: while `checkUpdate` is not
+  false, `info.latest_version` comes from GitHub `releases/latest` of this repo (boot + every 48 h, and on saving the
+  setting).
+- api, public REST API (upstream `requireApiKey`; errors `{ok:false,msg}`; order: `apiEnabled` 403 "The API is
+  disabled" → shared 60/min limiter 429 "Too frequently, try again later." → 401 "Missing API key" / "Invalid API key";
+  the key is the last word of `Authorization`, cookies never count):
+  - `GET /api/info` (API key only) → `{ok, info:{primaryBaseURL, serverTimezone, serverTimezoneOffset, version,
+    latestVersion, isContainer, dbType:"postgres", runtime:{platform, arch}}}`.
+  - `GET /api/monitors` with `Authorization` and no session cookie → `{ok, monitors:[{id, name, type, active, parent,
+    childrenIDs, tags, path, pathName, interval, weight}]}`; session requests keep `Vec<Monitor>`.
+  - `GET /api/openapi.json` (OpenAPI 3.1; session or API key; `apiEnabled`), `GET /api/docs` (self-contained HTML).
+  - `POST /mcp`: MCP Streamable HTTP, stateless JSON responses; revisions 2025-11-25 (and older initialize-era
+    versions) and 2026-07-28 (`server/discover`, `_meta` protocol version, header validation). Tools `get_info`,
+    `get_monitors`. Origin must match Host; other methods 405.
+- api, cloudflared: `GET /api/cloudflared` → `{installed, running, token, message, errorMessage}`;
+  `POST /api/cloudflared/start {token}`; `POST /api/cloudflared/stop {currentPassword}` (400
+  `{error:"Incorrect current password"}` unless auth is disabled); `DELETE /api/cloudflared/token` (204). Setting
+  `cloudflaredTunnelToken` is not in the generic settings routes. Env `RUPTIME_CLOUDFLARED_TOKEN` (fallback
+  `UPTIME_KUMA_CLOUDFLARED_TOKEN`) overrides it and autostarts.
+- public: `GET /api/status-page/{slug}/incident-history?cursor=` → `{ok, incidents:[Incident], total, nextCursor,
+  hasMore}` (10 per page, newest first; 404 unknown slug, 403 "Invalid cursor"). Server-rendered status pages carry
+  `<script id="preload-data">window.preloadData = <GET /api/status-page/{slug} JSON></script>`. Monitor badges send
+  `Access-Control-Allow-Origin: *` on errors too; `/api/push/` answers like an unknown token.
+- engine: `uptime::uptime` / `avg_ping` read hourly buckets (max 720 h, upstream's error text).
+- import (new crate): `ruptime_import::import_upstream(pool, source, &ImportOptions) -> ImportReport`; server
+  subcommand `ruptime import-upstream <kuma.db | mysql://…> [--auth-secret <s>]`.

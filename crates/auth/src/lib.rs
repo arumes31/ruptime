@@ -29,7 +29,7 @@ mod rate_limit;
 mod settings;
 pub mod update_check;
 
-pub use api_keys::verify_api_key;
+pub use api_keys::{BETTER_AUTH_KEY_PREFIX, better_auth_key_hash, verify_api_key};
 pub use rate_limit::{MESSAGE as RATE_LIMIT_MESSAGE, api_pass};
 
 /// Switches for integration tests (the leak-check mock and the setup window). Not part of the API.

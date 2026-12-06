@@ -12,6 +12,46 @@ use crate::{AuthUser, Result, err, hash_secret, random_token, verify_secret};
 
 /// Returns the user id owning an active, unexpired API key.
 pub async fn verify_api_key(db: &PgPool, key: &str) -> Option<i64> {
+    match verify_ruptime_key(db, key).await {
+        Some(user) => Some(user),
+        None => verify_better_auth_key(db, key).await,
+    }
+}
+
+/// Prefix of `api_keys.key_hash` for keys imported from upstream 3.x (better-auth api-key plugin).
+pub const BETTER_AUTH_KEY_PREFIX: &str = "ba-sha256:";
+
+/// better-auth's default key hasher: base64url (no padding) of SHA-256 of the whole key.
+pub fn better_auth_key_hash(key: &str) -> String {
+    use base64::Engine as _;
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(key.as_bytes());
+    format!(
+        "{BETTER_AUTH_KEY_PREFIX}{}",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest)
+    )
+}
+
+/// Keys imported from upstream 3.x are looked up by their hash, as better-auth does (high-entropy keys).
+async fn verify_better_auth_key(db: &PgPool, key: &str) -> Option<i64> {
+    if key.is_empty() {
+        return None;
+    }
+    let user = sqlx::query_scalar::<_, i64>(
+        "SELECT k.user_id FROM api_keys k JOIN users u ON u.id = k.user_id          WHERE k.key_hash = $1 AND k.active AND (k.expires IS NULL OR k.expires > now()) AND u.active",
+    )
+    .bind(better_auth_key_hash(key))
+    .fetch_optional(db)
+    .await
+    .inspect_err(|e| tracing::error!("api key lookup failed: {e}"))
+    .ok()?;
+    if user.is_none() {
+        tracing::warn!(target: "api-auth", "Failed API auth attempt: invalid API Key");
+    }
+    user
+}
+
+async fn verify_ruptime_key(db: &PgPool, key: &str) -> Option<i64> {
     let (id, secret) = key.strip_prefix("uk")?.split_once('_')?;
     let id: i64 = id.parse().ok()?;
     if secret.is_empty() {
@@ -133,5 +173,17 @@ pub(crate) async fn delete(
         Err(err(StatusCode::NOT_FOUND, "API key not found"))
     } else {
         Ok(StatusCode::NO_CONTENT)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn better_auth_hash_is_base64url_sha256() {
+        // sha256("test"), base64url without padding (better-auth defaultKeyHasher)
+        assert_eq!(
+            super::better_auth_key_hash("test"),
+            "ba-sha256:n4bQgYhMfWWaL-qgxVrQFaO_TxsrC4Is0V1sFbDwCgg"
+        );
     }
 }

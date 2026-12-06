@@ -103,8 +103,7 @@ Decision: Port upstream behaviour, with these deliberate differences:
   warning; an empty enabled template is an error with our own text.
 - monitors-net: NTLMv2 is implemented natively (supersedes the ADR-010 note that removed it).
 - monitors-svc: remote browsers must be Chrome DevTools (CDP) endpoints, not Playwright servers (no
-  Playwright client exists in Rust); Kafka SASL `aws` is rejected (rskafka has no custom mechanism);
-  the GameDig token is stored but not sent (no rust-gamedig protocol takes one); Docker TLS client
+  Playwright client exists in Rust); Kafka SASL `aws` and the GameDig token were first left out (superseded by ADR-014); Docker TLS client
   certificates as upstream.
 - engine: saved responses are stored as plain text (upstream brotli+base64); the outer check guard is
   `2 * max(timeout, 0.8 * interval) + 70 s` so it never fires before a type's own limit; certificate
@@ -116,3 +115,28 @@ Decision: Port upstream behaviour, with these deliberate differences:
 - public: status page HTML is rendered on the server without upstream's `window.preloadData`; badge and
   status-page routes send `Cache-Control: no-store` instead of keeping a server-side response cache.
 Consequences: MAP.md "Known gaps" lists what is still open.
+
+## ADR-014: MAP gaps round (2026-12-06)
+Status: accepted (2026-12-06)
+Context: Closing every open item in MAP.md after ADR-013. API contract revision 4 lists the new routes and fields.
+Decision:
+- Kafka SASL `aws`: sends an AWS MSK IAM token over OAUTHBEARER (SigV4 presign as aws-msk-iam-sasl-signer) instead of
+  kafkajs's raw "AWS" mechanism, which MSK does not accept; optional region field, else taken from the broker host.
+- GameDig token: the four token games of gamedig 5.3.2 (Terraria, Hawakening, Farming Simulator 19/22/25,
+  Satisfactory) are implemented in ruptime, since rust-gamedig has none. Hawakening takes the server GUID as hostname
+  (upstream never passes a server id, so it cannot succeed there).
+- Remote browsers stay CDP-only: there is no Playwright wire-protocol client in Rust, and browserless/Chrome CDP
+  endpoints cover the use case. Not planned.
+- Embedded MariaDB and SQLite storage stay out (ADR-003); upstream databases come in through `ruptime import-upstream`.
+- Import: SQLite through sqlx statically links C SQLite (no pure-Rust driver); confined to crates/import. Users and
+  their bcrypt / better-auth hashes are imported and upgraded to argon2 on first login.
+- Public REST API + MCP: MCP answers JSON only (no SSE) and supports the stateless 2026-07-28 revision next to the
+  initialize-era ones. `/api/docs` is a self-contained page (upstream loads a CDN API reference).
+- `/.well-known/change-password` keeps redirecting to `/settings/security` (upstream: its wiki page about the CLI
+  reset); the well-known URL exists to open the change-password page.
+- Cloudflared state is polled by the UI (GET every 3 s on the settings tab) instead of pushed over the socket.
+- Update check reads this repository's GitHub releases (upstream's version endpoint describes upstream releases).
+- Nostr DMs go only to the recipient's signed kind-10050 inbox relays (NIP-17 MUST), configured relays as fallback.
+- Liquid: LiquidJS defaults (lax variables and filters, `json` filter) via a wrapped `for` block; remaining edge cases
+  (non-numeric key on an array, strict object-pair loop items, sorted keys in `json`) are listed in MAP.md.
+Consequences: MAP.md lists only what cannot be verified without third-party accounts or hardware.
