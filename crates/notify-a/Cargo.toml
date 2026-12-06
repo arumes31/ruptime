@@ -18,8 +18,8 @@ base64 = { workspace = true }
 sha2 = { workspace = true }
 hmac = { workspace = true }
 tracing = { workspace = true }
-sha1 = "0.11.0"
-hex = "0.4.3"
+sha1 = { workspace = true }
+hex = { workspace = true }
 rand = { workspace = true }
 bech32 = { workspace = true }
 chacha20 = { workspace = true }
@@ -27,8 +27,8 @@ hkdf = { workspace = true }
 k256 = { workspace = true }
 tokio-tungstenite = { workspace = true }
 futures = { workspace = true }
-regex = "1.13.2"
-chrono-tz = "0.10.4"
+regex = { workspace = true }
+chrono-tz = { workspace = true }
 
 [dev-dependencies]
 axum = { workspace = true }

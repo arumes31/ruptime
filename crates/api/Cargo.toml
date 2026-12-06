@@ -21,13 +21,13 @@ ruptime-auth = { workspace = true }
 ruptime-engine = { workspace = true }
 ruptime-monitors-svc = { workspace = true }
 ruptime-notify-b = { workspace = true }
-croner = "3"
-chrono-tz = "0.10.4"
+croner = { workspace = true }
+chrono-tz = { workspace = true }
 base64 = { workspace = true }
 rand = { workspace = true }
 
 [dev-dependencies]
 futures = { workspace = true }
 reqwest = { workspace = true }
-tokio-tungstenite = "0.29"
+tokio-tungstenite = { workspace = true }
 tower = { workspace = true, features = ["util"] }

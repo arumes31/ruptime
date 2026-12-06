@@ -9,3 +9,4 @@ port
 *.md
 !README.md
 .env
+rust-toolchain.toml

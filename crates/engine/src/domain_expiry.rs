@@ -1,7 +1,7 @@
 //! Domain expiry monitoring via RDAP (upstream `server/model/domain_expiry.js`): IANA bootstrap
 //! lookup, per-domain expiry cache in `domain_expiry`, threshold notifications deduplicated in
 //! `notification_sent_history` like certificate expiry.
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
@@ -300,6 +300,7 @@ async fn check_expiry(
     if let Some(expiry) = cached {
         return Ok(expiry);
     }
+    // A failed lookup keeps the last known expiry (and still waits a day before asking again).
     let (expiry, error) = match lookup_expiry(&state.http, &support.rdap, &support.domain).await {
         Ok(expiry) => (expiry, None),
         Err(e) => {
@@ -307,15 +308,16 @@ async fn check_expiry(
             (None, Some(format!("{e:#}")))
         }
     };
-    sqlx::query(
+    let expiry: Option<DateTime<Utc>> = sqlx::query_scalar(
         "INSERT INTO domain_expiry (domain, expiry, last_check, last_error) VALUES ($1, $2, now(), $3)
-         ON CONFLICT (domain) DO UPDATE SET expiry = EXCLUDED.expiry, last_check = EXCLUDED.last_check,
-           last_error = EXCLUDED.last_error",
+         ON CONFLICT (domain) DO UPDATE SET expiry = CASE WHEN EXCLUDED.last_error IS NULL
+           THEN EXCLUDED.expiry ELSE domain_expiry.expiry END, last_check = EXCLUDED.last_check,
+           last_error = EXCLUDED.last_error RETURNING expiry",
     )
     .bind(&support.domain)
     .bind(expiry)
     .bind(error)
-    .execute(&state.db)
+    .fetch_one(&state.db)
     .await?;
     Ok(expiry)
 }
@@ -392,26 +394,43 @@ pub async fn handle(state: &AppState, monitor: &Monitor, bootstrap: &str) -> any
     }
 }
 
-/// Run `handle` for the monitor in the background, one run per monitor at a time, so RDAP
-/// never sits between a check and its DOWN/UP notification.
+/// Start of the last `handle` run per monitor (entries removed by [`forget`] when it stops).
+static LAST_RUN: std::sync::Mutex<BTreeMap<i64, Instant>> = std::sync::Mutex::new(BTreeMap::new());
+/// The answer changes daily: run at most hourly per monitor instead of on every beat.
+const RUN_EVERY: Duration = Duration::from_secs(3600);
+
+/// Record a run of `id` at `now` unless one started within [`RUN_EVERY`].
+fn claim(last: &mut BTreeMap<i64, Instant>, id: i64, now: Instant) -> bool {
+    if last
+        .get(&id)
+        .is_some_and(|t| now.saturating_duration_since(*t) < RUN_EVERY)
+    {
+        return false;
+    }
+    last.insert(id, now);
+    true
+}
+
+/// Drop the monitor's last-run entry (monitor stopped or restarted: the next beat checks again).
+pub(crate) fn forget(id: i64) {
+    if let Ok(mut last) = LAST_RUN.lock() {
+        last.remove(&id);
+    }
+}
+
+/// Run `handle` for the monitor in the background, at most once an hour per monitor (so also one
+/// run at a time: every lookup is bounded by `HTTP_TIMEOUT`), so RDAP never sits between a check
+/// and its DOWN/UP notification.
 pub(crate) fn spawn(state: &AppState, monitor: &Monitor) {
-    static RUNNING: std::sync::Mutex<BTreeSet<i64>> = std::sync::Mutex::new(BTreeSet::new());
-    if !enabled(monitor) || !RUNNING.lock().is_ok_and(|mut r| r.insert(monitor.id)) {
+    if !enabled(monitor)
+        || !LAST_RUN
+            .lock()
+            .is_ok_and(|mut l| claim(&mut l, monitor.id, Instant::now()))
+    {
         return;
     }
-    // Frees the slot even when the task panics, so one bad RDAP answer cannot stop the checks for good.
-    struct Slot(i64);
-    impl Drop for Slot {
-        fn drop(&mut self) {
-            if let Ok(mut running) = RUNNING.lock() {
-                running.remove(&self.0);
-            }
-        }
-    }
-    let slot = Slot(monitor.id);
     let (state, monitor) = (state.clone(), monitor.clone());
     tokio::spawn(async move {
-        let _slot = slot;
         if let Err(e) = handle(&state, &monitor, IANA_RDAP_DNS).await {
             tracing::warn!("monitor {}: domain expiry: {e:#}", monitor.id);
         }
@@ -517,6 +536,16 @@ mod tests {
             parse_target(&mon("push", None, None)).map_err(|e| e.key),
             Err(UNSUPPORTED_TYPE)
         );
+    }
+
+    #[test]
+    fn runs_at_most_hourly_per_monitor() {
+        let mut last = BTreeMap::new();
+        let t = Instant::now();
+        assert!(claim(&mut last, 1, t));
+        assert!(!claim(&mut last, 1, t + Duration::from_secs(3599)));
+        assert!(claim(&mut last, 2, t), "per monitor");
+        assert!(claim(&mut last, 1, t + RUN_EVERY));
     }
 
     #[test]

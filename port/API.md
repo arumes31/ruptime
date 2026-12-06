@@ -28,6 +28,7 @@ below the "Authenticated" heading requires it (extractor `ruptime_auth::AuthUser
 | DELETE | /api/api-keys/:id | – | 204 |
 
 Public helper used by other crates: `ruptime_auth::AuthUser` (axum extractor), `ruptime_auth::verify_api_key(&PgPool, &str) -> Option<i64>`.
+Deliberate difference (CSRF): `AuthUser` answers 403 to a non-GET/HEAD/OPTIONS request whose `Sec-Fetch-Site` is present and not `same-origin`/`none` (session cookies are SameSite=Lax, which sibling subdomains pass); API-key routes are unaffected.
 
 ## ruptime-api (crate `api`) — Authenticated
 | Method | Path | Body | Response |
@@ -93,7 +94,7 @@ Public helper used by other crates: `ruptime_auth::AuthUser` (axum extractor), `
 
 ## ruptime-engine (crate `engine`) — library API used by api/public
 - `ruptime_engine::run(state, rx)` — scheduler task.
-- `ruptime_engine::uptime::summary(&PgPool, monitor_id) -> anyhow::Result<UptimeSummary>`
+- `ruptime_engine::uptime::summary(&PgPool, monitor_id) -> anyhow::Result<UptimeSummary>`; `summary_many(&PgPool, &[i64]) -> anyhow::Result<Vec<Summary>>` (same order; `Summary { uptime, avg_ping_30d, avg_ping_1y }`, one query per bucket table)
 - `ruptime_engine::uptime::uptime(&PgPool, monitor_id, hours) -> anyhow::Result<f64>`
 - `ruptime_engine::uptime::avg_ping(&PgPool, monitor_id, hours) -> anyhow::Result<Option<f64>>`
 - `ruptime_engine::uptime::chart(&PgPool, monitor_id, hours) -> anyhow::Result<Vec<ChartPoint>>`
@@ -169,7 +170,8 @@ New core fields (see `crates/core/src/lib.rs`): `Heartbeat.response`, `Proxy.act
   setting).
 - api, public REST API (upstream `requireApiKey`; errors `{ok:false,msg}`; order: `apiEnabled` 403 "The API is
   disabled" → shared 60/min limiter 429 "Too frequently, try again later." → 401 "Missing API key" / "Invalid API key";
-  the key is the last word of `Authorization`, cookies never count):
+  the key is the last word of `Authorization`, cookies never count). Deliberate difference: a per-IP 30/min bucket
+  (same 429) is checked before the shared one, so one client sending junk keys cannot drain it for everyone:
   - `GET /api/info` (API key only) → `{ok, info:{primaryBaseURL, serverTimezone, serverTimezoneOffset, version,
     latestVersion, isContainer, dbType:"postgres", runtime:{platform, arch}}}`.
   - `GET /api/monitors` with `Authorization` and no session cookie → `{ok, monitors:[{id, name, type, active, parent,

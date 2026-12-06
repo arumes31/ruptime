@@ -1,8 +1,13 @@
+use std::borrow::Cow;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use ruptime_core::Notification;
 use ruptime_plugin::NotifyContext;
 use ruptime_state::AppState;
+
+/// Limit of one provider send, so a hung provider cannot hold up the beat or expiry loop.
+const SEND_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Client for env `notification_proxy` / `NOTIFICATION_PROXY` (upstream `getAxiosConfigWithProxy`).
 /// `None` when unset; an invalid proxy URL is logged once and ignored.
@@ -10,13 +15,7 @@ fn proxy_client() -> Option<&'static reqwest::Client> {
     static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
     CLIENT
         .get_or_init(|| {
-            let env = std::env::var("notification_proxy")
-                .or_else(|_| std::env::var("NOTIFICATION_PROXY"))
-                .ok()?;
-            let env = env
-                .strip_prefix("socks://")
-                .map(|rest| format!("socks5://{rest}"))
-                .unwrap_or(env);
+            let env = ruptime_plugin::notify_util::notification_proxy()?;
             match reqwest::Proxy::all(&env)
                 .and_then(|p| reqwest::Client::builder().proxy(p).build())
             {
@@ -43,15 +42,16 @@ pub async fn send(
     if let Some(c) = proxy_client() {
         ctx.http = c.clone();
     }
+    let mut config = Cow::Borrowed(&n.config);
     if n.provider == "Webpush" {
         // VAPID keys live in settings, not in the notification row.
-        let mut config = n.config.clone();
         for key in ["webpushPublicVapidKey", "webpushPrivateVapidKey"] {
             if let Some(v) = ruptime_state::get_setting(&state.db, key).await? {
-                config.insert(key.into(), v);
+                config.to_mut().insert(key.into(), v);
             }
         }
-        return p.send(&config, &ctx).await;
     }
-    p.send(&n.config, &ctx).await
+    tokio::time::timeout(SEND_TIMEOUT, p.send(&config, &ctx))
+        .await
+        .map_err(|_| anyhow::anyhow!("Timeout"))?
 }

@@ -113,7 +113,11 @@ async fn forward_events<A: Auth>(s: AppState, headers: HeaderMap, mut socket: We
                         break;
                     }
                 }
-                Err(RecvError::Lagged(n)) => tracing::debug!("ws client lagged, skipped {n} events"),
+                // Skipped events leave the client stale: close, so it reconnects and reloads its snapshot.
+                Err(RecvError::Lagged(n)) => {
+                    tracing::debug!("ws client lagged, skipped {n} events; closing");
+                    break;
+                }
                 Err(RecvError::Closed) => break,
             },
             _ = recheck.tick() => {

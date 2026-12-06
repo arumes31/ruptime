@@ -1,7 +1,8 @@
 # cargo-deny configuration (run: cargo deny check). CI: .github/workflows/audit.yml
 
 [graph]
-all-features = false
+# true: also checks optional dependencies such as the oracle feature.
+all-features = true
 
 [advisories]
 yanked = "warn"

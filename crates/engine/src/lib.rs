@@ -61,7 +61,7 @@ pub(crate) async fn server_tz(db: &PgPool) -> chrono_tz::Tz {
 
 /// Runs forever: starts every active monitor, then applies commands.
 pub async fn run(state: AppState, rx: UnboundedReceiver<EngineCmd>) {
-    // Upstream waits a random 300-1000 ms between monitor starts at boot.
+    // Upstream waits a random 300-1000 ms between monitor starts at boot (capped, see `boot_delay`).
     run_staggered(state, rx, 300..=1000).await;
 }
 
@@ -70,6 +70,15 @@ fn jitter(ms: &RangeInclusive<u64>) -> Duration {
     // A fresh RandomState is randomly keyed: enough randomness for a start delay.
     let r = RandomState::new().build_hasher().finish();
     Duration::from_millis(ms.start().saturating_add(r % span))
+}
+
+/// The whole boot spreads over at most this long, however many monitors there are.
+const BOOT_SPREAD: Duration = Duration::from_secs(30);
+
+/// Delay before the next boot start: the jitter, cut so `count` starts fit into [`BOOT_SPREAD`].
+fn boot_delay(ms: &RangeInclusive<u64>, count: usize) -> Duration {
+    let cap = BOOT_SPREAD / u32::try_from(count.max(1)).unwrap_or(u32::MAX);
+    jitter(ms).min(cap)
 }
 
 /// Descendants of a monitor, parents before children.
@@ -95,6 +104,7 @@ fn stop(tasks: &mut HashMap<i64, JoinHandle<()>>, id: i64) {
         t.abort();
     }
     beat::set_next_beat(id, None);
+    domain_expiry::forget(id);
 }
 
 /// `run` with the boot delay between monitor starts given in milliseconds (tests pass `0..=0`).
@@ -118,6 +128,7 @@ pub async fn run_staggered(
                 VecDeque::new()
             }
         };
+    let boot_count = boot.len();
     let next_boot = tokio::time::sleep(Duration::ZERO);
     tokio::pin!(next_boot);
 
@@ -157,7 +168,7 @@ pub async fn run_staggered(
                 }
                 next_boot
                     .as_mut()
-                    .reset(tokio::time::Instant::now() + jitter(&stagger_ms));
+                    .reset(tokio::time::Instant::now() + boot_delay(&stagger_ms, boot_count));
             }
         }
     }
@@ -250,5 +261,13 @@ mod tests {
             assert!((300..=1000).contains(&ms), "{ms}");
         }
         assert_eq!(jitter(&(0..=0)), Duration::ZERO);
+    }
+
+    #[test]
+    fn boot_spreads_over_at_most_30_seconds() {
+        assert!(boot_delay(&(300..=1000), 2000) * 2000 <= BOOT_SPREAD);
+        let few = boot_delay(&(300..=1000), 10).as_millis();
+        assert!((300..=1000).contains(&few), "{few}");
+        assert_eq!(boot_delay(&(0..=0), 0), Duration::ZERO);
     }
 }

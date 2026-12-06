@@ -53,20 +53,19 @@ async fn api_enabled(s: &AppState) -> Result<bool, Box<Response>> {
 
 /// Upstream requireApiKey: API enabled, rate limit (rejected requests count too), then a valid API key.
 /// Never accepts a session cookie.
-pub(crate) async fn require_api_key(
-    s: &AppState,
-    headers: &HeaderMap,
-) -> Result<i64, Box<Response>> {
+/// A per-IP bucket comes first, so one client sending junk keys cannot drain the shared one.
+pub(crate) async fn require_api_key(s: &AppState, parts: &mut Parts) -> Result<i64, Box<Response>> {
     if !api_enabled(s).await? {
         return Err(Box::new(fail(StatusCode::FORBIDDEN, "The API is disabled")));
     }
-    if !ruptime_auth::api_pass() {
+    let ip = ruptime_auth::client_ip(s, parts).await;
+    if !ruptime_auth::api_ip_pass(&ip) || !ruptime_auth::api_pass() {
         return Err(Box::new(fail(
             StatusCode::TOO_MANY_REQUESTS,
             ruptime_auth::RATE_LIMIT_MESSAGE,
         )));
     }
-    let Some(key) = read_api_key(headers) else {
+    let Some(key) = read_api_key(&parts.headers) else {
         return Err(Box::new(fail(StatusCode::UNAUTHORIZED, "Missing API key")));
     };
     ruptime_auth::verify_api_key(&s.db, key)
@@ -292,16 +291,16 @@ async fn answer(s: &AppState, operation_id: &str) -> Response {
     }
 }
 
-async fn info_h(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    if let Err(r) = require_api_key(&s, &headers).await {
+async fn info_h(State(s): State<AppState>, mut parts: Parts) -> Response {
+    if let Err(r) = require_api_key(&s, &mut parts).await {
         return *r;
     }
     answer(&s, "get_info").await
 }
 
 /// GET /api/monitors with an API key (called from the monitors list handler).
-pub(crate) async fn monitors(s: &AppState, headers: &HeaderMap) -> Response {
-    if let Err(r) = require_api_key(s, headers).await {
+pub(crate) async fn monitors(s: &AppState, parts: &mut Parts) -> Response {
+    if let Err(r) = require_api_key(s, parts).await {
         return *r;
     }
     answer(s, "get_monitors").await
@@ -511,15 +510,11 @@ fn server_info_json() -> Value {
     json!({ "name": "ruptime", "version": env!("CARGO_PKG_VERSION") })
 }
 
-async fn mcp_h(
-    State(s): State<AppState>,
-    method: Method,
-    headers: HeaderMap,
-    body: axum::body::Bytes,
-) -> Response {
-    if let Err(r) = require_api_key(&s, &headers).await {
+async fn mcp_h(State(s): State<AppState>, mut parts: Parts, body: axum::body::Bytes) -> Response {
+    if let Err(r) = require_api_key(&s, &mut parts).await {
         return *r;
     }
+    let (method, headers) = (parts.method, parts.headers);
     // DNS rebinding guard required by the transport spec.
     let trust_proxy = ruptime_state::get_setting(&s.db, "trustProxy")
         .await

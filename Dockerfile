@@ -1,16 +1,26 @@
 # syntax=docker/dockerfile:1
 # ruptime: server binary + web UI (WASM) in one image. PostgreSQL is external (DATABASE_URL).
 
-FROM rust:1.99-bookworm AS build
+# cargo-chef: dependencies build in their own layer, keyed on Cargo.toml/Cargo.lock only, so a source
+# change recompiles just the workspace crates. Rust version = the image tag (rust-toolchain.toml is
+# kept out of the context so the image does not download a second toolchain).
+FROM lukemathwalker/cargo-chef:latest-rust-1.99-bookworm AS chef
+WORKDIR /src
+
+FROM chef AS planner
+COPY . .
+RUN cargo chef prepare --recipe-path recipe.json
+
+FROM chef AS build
 ARG TRUNK_VERSION=0.22.2
 RUN rustup target add wasm32-unknown-unknown \
  && curl -fsSL "https://github.com/trunk-rs/trunk/releases/download/v${TRUNK_VERSION}/trunk-x86_64-unknown-linux-gnu.tar.gz" \
     | tar -xz -C /usr/local/bin trunk
-WORKDIR /src
+COPY --from=planner /src/recipe.json recipe.json
+RUN cargo chef cook --release --locked -p ruptime-server --recipe-path recipe.json \
+ && cargo chef cook --release --locked --target wasm32-unknown-unknown -p ruptime-web --recipe-path recipe.json
 COPY . .
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target \
-    cargo build --release --locked -p ruptime-server \
+RUN cargo build --release --locked -p ruptime-server \
  && cp target/release/ruptime /ruptime \
  && cd crates/web && trunk build --release --locked
 

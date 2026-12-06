@@ -172,11 +172,12 @@ fn row_heartbeat(r: &sqlx::postgres::PgRow) -> anyhow::Result<Heartbeat> {
 }
 
 async fn latest_heartbeat(db: &PgPool, monitor_id: i64) -> anyhow::Result<Option<Heartbeat>> {
-    let row =
-        sqlx::query("SELECT * FROM heartbeats WHERE monitor_id = $1 ORDER BY id DESC LIMIT 1")
-            .bind(monitor_id)
-            .fetch_optional(db)
-            .await?;
+    let row = sqlx::query(
+        "SELECT * FROM heartbeats WHERE monitor_id = $1 ORDER BY time DESC, id DESC LIMIT 1",
+    )
+    .bind(monitor_id)
+    .fetch_optional(db)
+    .await?;
     row.as_ref().map(row_heartbeat).transpose()
 }
 
@@ -218,7 +219,7 @@ async fn children_statuses(
     monitor_id: i64,
 ) -> anyhow::Result<(Vec<Status>, Vec<String>, usize)> {
     let rows = sqlx::query(
-        "SELECT m.id, m.name, m.active, (SELECT h.status FROM heartbeats h WHERE h.monitor_id = m.id ORDER BY h.id DESC LIMIT 1) AS status
+        "SELECT m.id, m.name, m.active, (SELECT h.status FROM heartbeats h WHERE h.monitor_id = m.id ORDER BY h.time DESC, h.id DESC LIMIT 1) AS status
          FROM monitors m WHERE m.parent_id = $1 ORDER BY m.id",
     )
     .bind(monitor_id)
@@ -317,12 +318,13 @@ pub(crate) fn http_client(
     proxy: Option<&Proxy>,
 ) -> anyhow::Result<reqwest::Client> {
     let mut b = reqwest::Client::builder()
-        .user_agent(concat!("ruptime/", env!("CARGO_PKG_VERSION")))
+        .user_agent(ruptime_plugin::notify_util::USER_AGENT)
         .timeout(StdDuration::from_secs_f64(monitor.timeout.max(0.001)))
         .tls_danger_accept_invalid_certs(monitor.ignore_tls);
     if let Some(p) = proxy {
+        // upstream (socks-proxy-agent) treats "socks" as SOCKS5 with remote DNS
         let scheme = if p.protocol == "socks" {
-            "socks5"
+            "socks5h"
         } else {
             p.protocol.as_str()
         };
@@ -396,6 +398,17 @@ async fn send_notification(state: &AppState, first: bool, monitor: &Monitor, bea
             tracing::error!("Cannot send notification to {}: {e:#}", n.name);
         }
     }
+}
+
+/// `send_notification` in its own task: aborting the beat task (monitor edit) cannot cut it off.
+fn spawn_notification(
+    state: &AppState,
+    first: bool,
+    monitor: &Monitor,
+    beat: Heartbeat,
+) -> tokio::task::JoinHandle<()> {
+    let (state, monitor) = (state.clone(), monitor.clone());
+    tokio::spawn(async move { send_notification(&state, first, &monitor, &beat).await })
 }
 
 /// A failed check: DOWN with `msg`, plus what the type reported in a `CheckFailure`.
@@ -596,6 +609,10 @@ async fn store(state: &AppState, bean: &mut Heartbeat) -> anyhow::Result<()> {
 /// Broadcast the stored beat and the monitor's fresh uptime summary.
 async fn emit(state: &AppState, bean: &Heartbeat) {
     let _ = state.events.send(LiveEvent::Heartbeat(bean.clone()));
+    // The summary is several queries: skip it while nobody listens.
+    if state.events.receiver_count() == 0 {
+        return;
+    }
     match crate::uptime::summary(&state.db, bean.monitor_id).await {
         Ok(s) => {
             let _ = state.events.send(LiveEvent::Uptime(s));
@@ -729,17 +746,24 @@ pub async fn process_push_with(
     }
     let prev_status = prev.as_ref().map(|p| p.status);
     bean.important = is_important_beat(first, prev_status, bean.status);
+    let mut notify = None;
     if is_important_for_notification(first, prev_status, bean.status) {
         bean.down_count = 0;
-        send_notification(state, first, &monitor, &bean).await;
+        notify = Some(bean.clone());
     } else if bean.status == Status::Down && monitor.resend_interval > 0 {
         bean.down_count += 1;
         if bean.down_count >= monitor.resend_interval {
-            send_notification(state, first, &monitor, &bean).await;
+            notify = Some(bean.clone());
             bean.down_count = 0;
         }
     }
+    // Stored first, so a failed store cannot send the same change twice; sent detached, so the
+    // caller's per-monitor push lock is not held while providers answer.
     store(state, &mut bean).await?;
+    if let Some(mut n) = notify {
+        n.id = bean.id;
+        drop(spawn_notification(state, first, &monitor, n));
+    }
     emit(state, &bean).await;
     Ok(PushOutcome::Stored(bean))
 }
@@ -864,23 +888,20 @@ pub async fn beat_once(
         tracing::warn!("monitor {}: TLS info: {e:#}", monitor.id);
     }
 
+    // Decided here, sent once the beat is stored (see below).
+    let mut notify = None;
     if is_important_beat(first, prev_status, bean.status) {
         bean.important = true;
         if is_important_for_notification(first, prev_status, bean.status) {
-            send_notification(state, first, &monitor, &bean).await;
+            notify = Some(bean.clone());
         }
         bean.down_count = 0;
     } else if bean.status == Status::Down && monitor.resend_interval > 0 {
         bean.down_count += 1;
         if bean.down_count >= monitor.resend_interval {
-            send_notification(state, first, &monitor, &bean).await;
+            notify = Some(bean.clone());
             bean.down_count = 0;
         }
-    }
-
-    // After the DOWN/UP notification and off the beat path: a slow RDAP server must not delay either.
-    if bean.status != Status::Maintenance {
-        crate::domain_expiry::spawn(state, &monitor);
     }
 
     if bean.status == Status::Pending && monitor.retry_interval > 0 {
@@ -888,6 +909,18 @@ pub async fn beat_once(
     }
 
     store(state, &mut bean).await?;
+    // Stored first: a failed store or an aborted task cannot resend this change next beat. The send
+    // runs in its own task (an abort cannot cut it off) but is awaited to keep notifications in order.
+    if let Some(mut n) = notify {
+        n.id = bean.id;
+        if let Err(e) = spawn_notification(state, first, &monitor, n).await {
+            tracing::error!("monitor {}: notification task failed: {e}", monitor.id);
+        }
+    }
+    // After the DOWN/UP notification and off the beat path: a slow RDAP server must not delay either.
+    if bean.status != Status::Maintenance {
+        crate::domain_expiry::spawn(state, &monitor);
+    }
     // From here on the beat is stored: later failures must not leave ls.prev stale.
     let hour = crate::uptime::Period::Hour.key(now);
     if ls.last_prune_hour != Some(hour) {

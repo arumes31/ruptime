@@ -6,21 +6,12 @@ use serde_json::Value;
 
 /// String config value; numbers and bools are stringified, missing/null is "".
 pub fn cfg_str(m: &Monitor, key: &str) -> String {
-    match m.config.get(key) {
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Null) | None => String::new(),
-        Some(v) => v.to_string(),
-    }
+    ruptime_plugin::notify_util::cfg_str(&m.config, key)
 }
 
-/// Truthy config value (JS-style: true, non-zero numbers, non-empty strings other than "false"/"0").
+/// Monitor flag, see [`ruptime_plugin::notify_util::cfg_flag`].
 pub fn cfg_bool(m: &Monitor, key: &str) -> bool {
-    match m.config.get(key) {
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0),
-        Some(Value::String(s)) => !s.is_empty() && s != "false" && s != "0",
-        _ => false,
-    }
+    ruptime_plugin::notify_util::cfg_flag(&m.config, key)
 }
 
 /// A config value that upstream stores as a JSON-encoded string (e.g. `["a","b"]`) but the

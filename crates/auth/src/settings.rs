@@ -81,11 +81,23 @@ pub(crate) struct PutSettings {
     current_password: Option<String>,
 }
 
+/// `keepDataPeriodDays` as a whole number of days in 0..=36500 (the retention job's upper bound);
+/// numeric strings count, anything else is rejected.
+fn keep_data_period(v: &Value) -> Option<Value> {
+    let days = match v {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => s.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+    .filter(|d| d.is_finite())?;
+    Some(Value::from(days.trunc().clamp(0.0, 36500.0) as i64))
+}
+
 pub(crate) async fn put_settings(
     State(state): State<AppState>,
     user: AuthUser,
     headers: HeaderMap,
-    Json(body): Json<PutSettings>,
+    Json(mut body): Json<PutSettings>,
 ) -> Result<StatusCode> {
     // Upstream: only "auth enabled -> disable auth" needs the password (truthy check, like JS).
     let was_disabled = auth_disabled(&state.db).await?;
@@ -106,6 +118,10 @@ pub(crate) async fn put_settings(
             .is_none_or(|t| t.parse::<chrono_tz::Tz>().is_err())
     {
         return Err(err(StatusCode::BAD_REQUEST, "Invalid timezone"));
+    }
+    if let Some(v) = body.settings.get_mut("keepDataPeriodDays") {
+        *v = keep_data_period(v)
+            .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Invalid keepDataPeriodDays"))?;
     }
     let mut tx = state.db.begin().await?;
     for (k, v) in body
@@ -140,5 +156,22 @@ fn truthy(v: &Value) -> bool {
         Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
         Value::String(s) => !s.is_empty(),
         Value::Array(_) | Value::Object(_) => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keep_data_period_is_clamped() {
+        let k = |v: Value| keep_data_period(&v);
+        assert_eq!(k(json!(180)), Some(json!(180)));
+        assert_eq!(k(json!(-5)), Some(json!(0)));
+        assert_eq!(k(json!(1e12)), Some(json!(36500)));
+        assert_eq!(k(json!(30.7)), Some(json!(30)));
+        assert_eq!(k(json!(" 90 ")), Some(json!(90)));
+        assert_eq!(k(json!("abc")), None);
+        assert_eq!(k(Value::Null), None);
     }
 }

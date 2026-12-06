@@ -244,7 +244,7 @@ pub(crate) async fn save_content(conn: &mut PgConnection, id: i64, sp: &StatusPa
          auto_refresh_interval=$13, analytics_type=$14, analytics_script_url=$15, rss_title=$16, \
          show_only_last_heartbeat=$17, modified_at=now() WHERE id=$18",
     )
-    .bind(sp.slug.trim())
+    .bind(sp.slug.trim().to_lowercase())
     .bind(&sp.title)
     .bind(&sp.description)
     .bind(&sp.icon)
@@ -266,6 +266,7 @@ pub(crate) async fn save_content(conn: &mut PgConnection, id: i64, sp: &StatusPa
     .await?;
 
     // Domains: a domain used by another status page moves to this one (upstream updateDomainNameList).
+    // Stored lowercase: host names are case-insensitive and the host lookup lowercases too.
     sqlx::query("DELETE FROM status_page_domains WHERE status_page_id = $1")
         .bind(id)
         .execute(&mut *conn)
@@ -273,16 +274,16 @@ pub(crate) async fn save_content(conn: &mut PgConnection, id: i64, sp: &StatusPa
     for domain in sp
         .domain_names
         .iter()
-        .map(|d| d.trim())
+        .map(|d| d.trim().to_lowercase())
         .filter(|d| !d.is_empty())
     {
         sqlx::query("DELETE FROM status_page_domains WHERE domain = $1")
-            .bind(domain)
+            .bind(&domain)
             .execute(&mut *conn)
             .await?;
         sqlx::query("INSERT INTO status_page_domains (status_page_id, domain) VALUES ($1, $2)")
             .bind(id)
-            .bind(domain)
+            .bind(&domain)
             .execute(&mut *conn)
             .await?;
     }
@@ -360,12 +361,12 @@ pub(crate) async fn update(s: &AppState, slug: &str, sp: StatusPage) -> Result<S
         .await?
         .ok_or_else(|| not_found(NOT_FOUND))?;
     save_content(&mut tx, id, &sp).await?;
-    let new_slug = sp.slug.trim();
+    let new_slug = sp.slug.trim().to_lowercase();
     // The rename and the entry page follow-up commit together.
     if new_slug != slug {
         move_entry_page(&mut tx, slug, &format!("statusPage-{new_slug}")).await?;
     }
-    let page = get_by_slug(&mut tx, new_slug).await?;
+    let page = get_by_slug(&mut tx, &new_slug).await?;
     tx.commit().await?;
     Ok(page)
 }

@@ -90,11 +90,15 @@ fn check_hierarchy(monitors: &[Monitor]) -> Result<()> {
 }
 
 /// Id of an existing row matching `key` (skip mode identity: name / slug / title).
-async fn find(conn: &mut PgConnection, sql: &'static str, key: &str) -> Result<Option<i64>> {
-    Ok(sqlx::query_scalar(sql)
-        .bind(key)
-        .fetch_optional(&mut *conn)
-        .await?)
+/// `key -> id` of the rows present before the import (first id per key, like upstream's lookups
+/// against pre-import data), so two same-named items of one backup are both imported.
+async fn existing(conn: &mut PgConnection, sql: &'static str) -> Result<HashMap<String, i64>> {
+    let rows: Vec<(String, i64)> = sqlx::query_as(sql).fetch_all(&mut *conn).await?;
+    let mut map = HashMap::new();
+    for (key, id) in rows {
+        map.entry(key).or_insert(id);
+    }
+    Ok(map)
 }
 
 fn remap(map: &HashMap<i64, i64>, id: Option<i64>) -> Option<i64> {
@@ -152,34 +156,22 @@ pub(crate) async fn import(s: &AppState, mut data: Backup, mode: &str) -> Result
         vec![]
     };
 
+    // Overwrite mode emptied the tables above, so these lookups find nothing there.
+    let found = existing(&mut tx, "SELECT name, id FROM tags ORDER BY id").await?;
     let mut tag_map = HashMap::new();
     for t in &data.tags {
-        let found = if overwrite {
-            None
-        } else {
-            find(&mut tx, "SELECT id FROM tags WHERE name = $1", &t.name).await?
-        };
-        let id = match found {
-            Some(id) => id,
+        let id = match found.get(&t.name) {
+            Some(&id) => id,
             None => notifications::save_tag(&mut tx, t, None).await?.id,
         };
         tag_map.insert(t.id, id);
     }
 
+    let found = existing(&mut tx, "SELECT name, id FROM notifications ORDER BY id").await?;
     let mut notif_map = HashMap::new();
     for n in &data.notifications {
-        let found = if overwrite {
-            None
-        } else {
-            find(
-                &mut tx,
-                "SELECT id FROM notifications WHERE name = $1",
-                &n.name,
-            )
-            .await?
-        };
-        let id = match found {
-            Some(id) => id,
+        let id = match found.get(&n.name) {
+            Some(&id) => id,
             None => {
                 let n = Notification {
                     apply_existing: false,
@@ -223,51 +215,31 @@ pub(crate) async fn import(s: &AppState, mut data: Backup, mode: &str) -> Result
         proxy_map.insert(p.id, id);
     }
 
+    let found = existing(&mut tx, "SELECT name, id FROM docker_hosts ORDER BY id").await?;
     let mut docker_map = HashMap::new();
     for d in &data.docker_hosts {
-        let found = if overwrite {
-            None
-        } else {
-            find(
-                &mut tx,
-                "SELECT id FROM docker_hosts WHERE name = $1",
-                &d.name,
-            )
-            .await?
-        };
-        let id = match found {
-            Some(id) => id,
+        let id = match found.get(&d.name) {
+            Some(&id) => id,
             None => infra::save_docker(&mut tx, d, None).await?.id,
         };
         docker_map.insert(d.id, id);
     }
 
+    let found = existing(&mut tx, "SELECT name, id FROM remote_browsers ORDER BY id").await?;
     let mut browser_map = HashMap::new();
     for b in &data.remote_browsers {
-        let found = if overwrite {
-            None
-        } else {
-            find(
-                &mut tx,
-                "SELECT id FROM remote_browsers WHERE name = $1",
-                &b.name,
-            )
-            .await?
-        };
-        let id = match found {
-            Some(id) => id,
+        let id = match found.get(&b.name) {
+            Some(&id) => id,
             None => infra::save_browser(&mut tx, b, None).await?.id,
         };
         browser_map.insert(b.id, id);
     }
 
+    let found = existing(&mut tx, "SELECT name, id FROM monitors ORDER BY id").await?;
     let mut monitor_map = HashMap::new();
     let mut created = Vec::new();
     for m in &data.monitors {
-        if !overwrite
-            && let Some(id) =
-                find(&mut tx, "SELECT id FROM monitors WHERE name = $1", &m.name).await?
-        {
+        if let Some(&id) = found.get(&m.name) {
             monitor_map.insert(m.id, id);
             continue;
         }
@@ -319,20 +291,11 @@ pub(crate) async fn import(s: &AppState, mut data: Backup, mode: &str) -> Result
         }
     }
 
+    let found = existing(&mut tx, "SELECT slug, id FROM status_pages ORDER BY id").await?;
     let mut page_map = HashMap::new();
     for sp in &data.status_pages {
-        let found = if overwrite {
-            None
-        } else {
-            find(
-                &mut tx,
-                "SELECT id FROM status_pages WHERE slug = $1",
-                &sp.slug,
-            )
-            .await?
-        };
-        let id = match found {
-            Some(id) => id,
+        let id = match found.get(&sp.slug) {
+            Some(&id) => id,
             None => {
                 let id = status_pages::insert(&mut tx, &sp.title, &sp.slug).await?;
                 let mut sp = sp.clone();
@@ -354,16 +317,9 @@ pub(crate) async fn import(s: &AppState, mut data: Backup, mode: &str) -> Result
         page_map.insert(sp.id, id);
     }
 
+    let found = existing(&mut tx, "SELECT title, id FROM maintenance ORDER BY id").await?;
     for mt in &data.maintenance {
-        if !overwrite
-            && find(
-                &mut tx,
-                "SELECT id FROM maintenance WHERE title = $1",
-                &mt.title,
-            )
-            .await?
-            .is_some()
-        {
+        if found.contains_key(&mt.title) {
             continue;
         }
         let mut mt = mt.clone();

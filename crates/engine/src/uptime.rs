@@ -2,7 +2,7 @@
 //! Buckets live in `stat_minutely` / `stat_hourly` / `stat_daily`; the database is the source of truth,
 //! so readers in other crates and the push endpoint need no shared in-memory state.
 //! MAINTENANCE beats only count in `extras.maintenance` (neither up nor down); PENDING counts as down.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use chrono::{DateTime, Utc};
 use ruptime_core::{ChartPoint, Status, UptimeSummary};
@@ -240,7 +240,66 @@ fn row_bucket(row: &sqlx::postgres::PgRow) -> sqlx::Result<Bucket> {
     })
 }
 
-/// Load the window of one period plus the most recent row (upstream's "last data" fallback).
+/// Load the window of one period for many monitors: one query for the window plus, for monitors
+/// without rows there, one per coarser table for the last known bucket (upstream's "last data"
+/// fallback, e.g. paused for longer than the table is kept; coarser tables are kept longer).
+async fn load_many(
+    db: &PgPool,
+    ids: &[i64],
+    p: Period,
+    num: i64,
+    now: DateTime<Utc>,
+) -> anyhow::Result<HashMap<i64, Calculator>> {
+    let (start, _) = Calculator::range(p, num, now)?;
+    let mut calcs: HashMap<i64, Calculator> =
+        ids.iter().map(|id| (*id, Calculator::default())).collect();
+    let table = p.table();
+    let rows = sqlx::query(AssertSqlSafe(format!(
+        "SELECT monitor_id, timestamp, up, down, ping, ping_min, ping_max, extras FROM {table} WHERE monitor_id = ANY($1) AND timestamp >= $2 ORDER BY timestamp"
+    )))
+    .bind(ids)
+    .bind(start)
+    .fetch_all(db)
+    .await?;
+    for row in &rows {
+        if let Some(c) = calcs.get_mut(&row.try_get::<i64, _>("monitor_id")?) {
+            let b = row_bucket(row)?;
+            c.insert(p, row.try_get("timestamp")?, b);
+            // The newest bucket of the window is the last data (rows come oldest first).
+            c.series_mut(p).last = Some(b);
+        }
+    }
+    let mut missing: Vec<i64> = calcs
+        .iter()
+        .filter(|(_, c)| c.series(p).last.is_none())
+        .map(|(id, _)| *id)
+        .collect();
+    let coarser = match p {
+        Period::Minute => &[Period::Minute, Period::Hour, Period::Day][..],
+        Period::Hour => &[Period::Hour, Period::Day],
+        Period::Day => &[Period::Day],
+    };
+    for table in coarser.iter().map(|c| c.table()) {
+        if missing.is_empty() {
+            break;
+        }
+        let rows = sqlx::query(AssertSqlSafe(format!(
+            "SELECT DISTINCT ON (monitor_id) monitor_id, up, down, ping, ping_min, ping_max, extras FROM {table} WHERE monitor_id = ANY($1) ORDER BY monitor_id, timestamp DESC"
+        )))
+        .bind(&missing)
+        .fetch_all(db)
+        .await?;
+        for row in &rows {
+            let id: i64 = row.try_get("monitor_id")?;
+            if let Some(c) = calcs.get_mut(&id) {
+                c.series_mut(p).last = Some(row_bucket(row)?);
+            }
+            missing.retain(|m| *m != id);
+        }
+    }
+    Ok(calcs)
+}
+
 async fn load(
     db: &PgPool,
     monitor_id: i64,
@@ -248,42 +307,10 @@ async fn load(
     num: i64,
     now: DateTime<Utc>,
 ) -> anyhow::Result<Calculator> {
-    let (start, _) = Calculator::range(p, num, now)?;
-    let table = p.table();
-    let mut calc = Calculator::default();
-    let rows = sqlx::query(AssertSqlSafe(format!(
-        "SELECT timestamp, up, down, ping, ping_min, ping_max, extras FROM {table} WHERE monitor_id = $1 AND timestamp >= $2 ORDER BY timestamp"
-    )))
-    .bind(monitor_id)
-    .bind(start)
-    .fetch_all(db)
-    .await?;
-    for row in &rows {
-        calc.insert(p, row.try_get("timestamp")?, row_bucket(row)?);
-    }
-    if !rows.is_empty() {
-        return Ok(calc);
-    }
-    // Empty window (e.g. paused for longer than the table is kept): the last known bucket, from
-    // this table or else from the coarser ones, which are kept longer.
-    let coarser = match p {
-        Period::Minute => &[Period::Minute, Period::Hour, Period::Day][..],
-        Period::Hour => &[Period::Hour, Period::Day],
-        Period::Day => &[Period::Day],
-    };
-    for table in coarser.iter().map(|c| c.table()) {
-        let last = sqlx::query(AssertSqlSafe(format!(
-            "SELECT up, down, ping, ping_min, ping_max, extras FROM {table} WHERE monitor_id = $1 ORDER BY timestamp DESC LIMIT 1"
-        )))
-        .bind(monitor_id)
-        .fetch_optional(db)
-        .await?;
-        if let Some(row) = &last {
-            calc.series_mut(p).last = Some(row_bucket(row)?);
-            break;
-        }
-    }
-    Ok(calc)
+    Ok(load_many(db, &[monitor_id], p, num, now)
+        .await?
+        .remove(&monitor_id)
+        .unwrap_or_default())
 }
 
 async fn data(db: &PgPool, monitor_id: i64, p: Period, num: i64) -> anyhow::Result<UptimeData> {
@@ -293,21 +320,72 @@ async fn data(db: &PgPool, monitor_id: i64, p: Period, num: i64) -> anyhow::Resu
         .get_data(num, p, now)
 }
 
+/// `UptimeSummary` plus the 30-day / 1-year average pings computed with it (Prometheus windows).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Summary {
+    pub uptime: UptimeSummary,
+    pub avg_ping_30d: Option<f64>,
+    pub avg_ping_1y: Option<f64>,
+}
+
+/// Summaries of `ids`, in that order, with one query per bucket table instead of three per monitor.
+pub async fn summary_many(db: &PgPool, ids: &[i64]) -> anyhow::Result<Vec<Summary>> {
+    let now = Utc::now();
+    let minutely = load_many(db, ids, Period::Minute, 1440, now).await?;
+    // The 30-day window is the tail of the 365-day one.
+    let daily = load_many(db, ids, Period::Day, 365, now).await?;
+    let mut tls: HashMap<i64, (bool, Option<i64>, serde_json::Value)> = HashMap::new();
+    for r in sqlx::query(
+        "SELECT monitor_id, valid, days_remaining, chain FROM monitor_tls_info WHERE monitor_id = ANY($1)",
+    )
+    .bind(ids)
+    .fetch_all(db)
+    .await?
+    {
+        tls.insert(
+            r.try_get("monitor_id")?,
+            (
+                r.try_get("valid")?,
+                r.try_get("days_remaining")?,
+                r.try_get("chain")?,
+            ),
+        );
+    }
+    ids.iter()
+        .map(|&id| {
+            let empty = Calculator::default();
+            let m = minutely.get(&id).unwrap_or(&empty);
+            let d = daily.get(&id).unwrap_or(&empty);
+            let day = m.get_data(1440, Period::Minute, now)?;
+            let month = d.get_data(30, Period::Day, now)?;
+            let year = d.get_data(365, Period::Day, now)?;
+            let tls = tls.remove(&id);
+            Ok(Summary {
+                uptime: UptimeSummary {
+                    monitor_id: id,
+                    uptime_24h: day.uptime,
+                    uptime_30d: month.uptime,
+                    uptime_1y: year.uptime,
+                    avg_ping_24h: day.avg_ping,
+                    cert_expiry_days: tls.as_ref().and_then(|t| t.1),
+                    cert_valid: tls.as_ref().map(|t| t.0),
+                    cert_chain: tls
+                        .and_then(|t| serde_json::from_value(t.2).ok())
+                        .unwrap_or_default(),
+                },
+                avg_ping_30d: month.avg_ping,
+                avg_ping_1y: year.avg_ping,
+            })
+        })
+        .collect()
+}
+
 pub async fn summary(db: &PgPool, monitor_id: i64) -> anyhow::Result<UptimeSummary> {
-    let day = data(db, monitor_id, Period::Minute, 1440).await?;
-    let month = data(db, monitor_id, Period::Day, 30).await?;
-    let year = data(db, monitor_id, Period::Day, 365).await?;
-    let tls = crate::tls::load(db, monitor_id).await?;
-    Ok(UptimeSummary {
-        monitor_id,
-        uptime_24h: day.uptime,
-        uptime_30d: month.uptime,
-        uptime_1y: year.uptime,
-        avg_ping_24h: day.avg_ping,
-        cert_expiry_days: tls.as_ref().and_then(|t| t.days_remaining),
-        cert_valid: tls.as_ref().map(|t| t.valid),
-        cert_chain: tls.map(|t| t.chain).unwrap_or_default(),
-    })
+    summary_many(db, &[monitor_id])
+        .await?
+        .pop()
+        .map(|s| s.uptime)
+        .ok_or_else(|| anyhow::anyhow!("no summary for monitor {monitor_id}"))
 }
 
 /// Upstream `getData(hours, "hour")` (badge `h` durations): 0.0..=1.0 over the last `hours`
@@ -370,8 +448,8 @@ pub async fn chart(db: &PgPool, monitor_id: i64, hours: i64) -> anyhow::Result<V
         .collect())
 }
 
-/// Add one beat to the minutely, hourly and daily buckets. Each bucket is read and written under a
-/// row lock, so concurrent writers (engine and push endpoint) cannot lose counts.
+/// Add one beat to the minutely, hourly and daily buckets. Each bucket is updated by a single
+/// upsert, so concurrent writers (engine and push endpoint) cannot lose counts.
 pub async fn record(
     db: &PgPool,
     monitor_id: i64,
@@ -386,6 +464,8 @@ pub async fn record(
 }
 
 /// `record` inside the caller's transaction (the engine stores the heartbeat in the same one).
+/// The upsert is `Bucket::apply` in SQL: $3/$4/$5 count up/down/maintenance, $6 is the ping of an
+/// UP beat (NULL otherwise) folded into the running average, min and max.
 pub async fn record_in(
     tx: &mut sqlx::PgConnection,
     monitor_id: i64,
@@ -393,38 +473,35 @@ pub async fn record_in(
     ping: Option<f64>,
     date: DateTime<Utc>,
 ) -> anyhow::Result<()> {
+    let (up, down, maintenance) = match status {
+        Status::Up => (1, 0, 0),
+        Status::Down | Status::Pending => (0, 1, 0),
+        Status::Maintenance => (0, 0, 1),
+    };
+    let ping = ping.filter(|p| status == Status::Up && !p.is_nan());
     for p in [Period::Day, Period::Hour, Period::Minute] {
         let table = p.table();
-        let key = p.key(date);
         sqlx::query(AssertSqlSafe(format!(
-            "INSERT INTO {table} (monitor_id, timestamp, up, down, ping, ping_min, ping_max) VALUES ($1, $2, 0, 0, 0, 0, 0) ON CONFLICT DO NOTHING"
+            "INSERT INTO {table} AS t (monitor_id, timestamp, up, down, ping, ping_min, ping_max, extras) \
+             VALUES ($1, $2, $3, $4, COALESCE($6, 0), COALESCE($6, 0), COALESCE($6, 0), \
+                     CASE WHEN $5 > 0 THEN jsonb_build_object('maintenance', $5) END) \
+             ON CONFLICT (monitor_id, timestamp) DO UPDATE SET \
+               up = t.up + $3, down = t.down + $4, \
+               ping = CASE WHEN $6 IS NULL THEN t.ping WHEN t.up = 0 THEN $6 \
+                           ELSE (COALESCE(t.ping, 0) * t.up + $6) / (t.up + 1) END, \
+               ping_min = CASE WHEN $6 IS NULL THEN t.ping_min WHEN t.up = 0 THEN $6 \
+                               ELSE LEAST(COALESCE(t.ping_min, 0), $6) END, \
+               ping_max = CASE WHEN $6 IS NULL THEN t.ping_max WHEN t.up = 0 THEN $6 \
+                               ELSE GREATEST(COALESCE(t.ping_max, 0), $6) END, \
+               extras = CASE WHEN $5 > 0 THEN COALESCE(t.extras, '{{}}'::jsonb) || jsonb_build_object('maintenance', \
+                               COALESCE((t.extras->>'maintenance')::bigint, 0) + $5) ELSE t.extras END"
         )))
         .bind(monitor_id)
-        .bind(key)
-        .execute(&mut *tx)
-        .await?;
-        let row = sqlx::query(AssertSqlSafe(format!(
-            "SELECT up, down, ping, ping_min, ping_max, extras FROM {table} WHERE monitor_id = $1 AND timestamp = $2 FOR UPDATE"
-        )))
-        .bind(monitor_id)
-        .bind(key)
-        .fetch_one(&mut *tx)
-        .await?;
-        let mut b = row_bucket(&row)?;
-        b.apply(status, ping);
-        let extras =
-            (b.maintenance > 0).then(|| serde_json::json!({ "maintenance": b.maintenance }));
-        sqlx::query(AssertSqlSafe(format!(
-            "UPDATE {table} SET up = $3, down = $4, ping = $5, ping_min = $6, ping_max = $7, extras = COALESCE($8, extras) WHERE monitor_id = $1 AND timestamp = $2"
-        )))
-        .bind(monitor_id)
-        .bind(key)
-        .bind(i32::try_from(b.up)?)
-        .bind(i32::try_from(b.down)?)
-        .bind(b.avg_ping)
-        .bind(b.min_ping)
-        .bind(b.max_ping)
-        .bind(extras)
+        .bind(p.key(date))
+        .bind(up)
+        .bind(down)
+        .bind(maintenance)
+        .bind(ping)
         .execute(&mut *tx)
         .await?;
     }
@@ -731,6 +808,122 @@ mod tests {
         assert_eq!(c.minutely.buckets.len(), 1440);
         assert_eq!(c.daily.buckets.len(), 365);
         assert_eq!(get1y(&c, now).uptime, up as f64 / (up + down) as f64);
+    }
+
+    async fn test_db() -> anyhow::Result<PgPool> {
+        let base = std::env::var("TEST_DATABASE_BASE")
+            .unwrap_or_else(|_| "postgres://postgres:ruptime@localhost:55432".into());
+        let db = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(2)
+            .connect(&format!("{base}/agent_engine"))
+            .await?;
+        sqlx::migrate!("../../migrations").run(&db).await?;
+        Ok(db)
+    }
+
+    async fn new_monitor(db: &PgPool) -> anyhow::Result<i64> {
+        Ok(sqlx::query_scalar(
+            "INSERT INTO monitors (name, type) VALUES ('uptime-unit', 'http') RETURNING id",
+        )
+        .fetch_one(db)
+        .await?)
+    }
+
+    /// The SQL upsert of `record` keeps every bucket equal to `Bucket::apply` on the same beats.
+    #[tokio::test]
+    async fn record_upsert_matches_bucket_apply() -> anyhow::Result<()> {
+        let db = test_db().await?;
+        let id = new_monitor(&db).await?;
+        let now = Utc::now();
+        let beats = [
+            (Up, None),
+            (Up, Some(100.0)),
+            (Up, Some(50.0)),
+            (Down, None),
+            (Maintenance, None),
+            (Pending, None),
+            (Up, Some(f64::NAN)),
+            (Up, Some(300.0)),
+            (Maintenance, None),
+            (Up, Some(7.5)),
+        ];
+        let mut want = Bucket::default();
+        for (s, ping) in beats {
+            record(&db, id, s, ping, now).await?;
+            want.apply(s, ping);
+            for p in [Period::Minute, Period::Hour, Period::Day] {
+                let table = p.table();
+                let row = sqlx::query(AssertSqlSafe(format!(
+                    "SELECT up, down, ping, ping_min, ping_max, extras FROM {table} WHERE monitor_id = $1 AND timestamp = $2"
+                )))
+                .bind(id)
+                .bind(p.key(now))
+                .fetch_one(&db)
+                .await?;
+                assert_eq!(row_bucket(&row)?, want, "{p:?} after {s:?} {ping:?}");
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn summary_many_equals_per_monitor_data() -> anyhow::Result<()> {
+        let db = test_db().await?;
+        let now = Utc::now();
+        let (live, old, empty) = (
+            new_monitor(&db).await?,
+            new_monitor(&db).await?,
+            new_monitor(&db).await?,
+        );
+        record(&db, live, Up, Some(10.0), now).await?;
+        record(&db, live, Down, None, now).await?;
+        record(&db, live, Up, Some(30.0), now - Duration::days(40)).await?;
+        // Only data older than every window: the last-data fallback answers.
+        record(&db, old, Up, Some(20.0), now - Duration::days(400)).await?;
+        sqlx::query("INSERT INTO monitor_tls_info (monitor_id, valid, days_remaining) VALUES ($1, TRUE, 12)")
+            .bind(live)
+            .execute(&db)
+            .await?;
+        let ids = [live, old, empty];
+        let many = summary_many(&db, &ids).await?;
+        assert_eq!(many.len(), 3);
+        for (s, id) in many.iter().zip(ids) {
+            let day = data(&db, id, Period::Minute, 1440).await?;
+            let month = data(&db, id, Period::Day, 30).await?;
+            let year = data(&db, id, Period::Day, 365).await?;
+            assert_eq!(s.uptime.monitor_id, id);
+            assert_eq!(
+                (s.uptime.uptime_24h, s.uptime.avg_ping_24h),
+                (day.uptime, day.avg_ping)
+            );
+            assert_eq!(
+                (s.uptime.uptime_30d, s.avg_ping_30d),
+                (month.uptime, month.avg_ping)
+            );
+            assert_eq!(
+                (s.uptime.uptime_1y, s.avg_ping_1y),
+                (year.uptime, year.avg_ping)
+            );
+            assert_eq!(summary(&db, id).await?, s.uptime);
+        }
+        assert_eq!(
+            (many[0].uptime.uptime_24h, many[0].uptime.avg_ping_24h),
+            (0.5, Some(10.0))
+        );
+        assert_eq!(
+            (many[0].uptime.uptime_1y, many[0].avg_ping_1y),
+            (2.0 / 3.0, Some(20.0))
+        );
+        assert_eq!(
+            (many[0].uptime.cert_valid, many[0].uptime.cert_expiry_days),
+            (Some(true), Some(12))
+        );
+        assert_eq!(
+            (many[1].uptime.uptime_24h, many[1].avg_ping_30d),
+            (1.0, Some(20.0))
+        );
+        assert_eq!(many[2].uptime.uptime_1y, 0.0);
+        Ok(())
     }
 
     #[test]

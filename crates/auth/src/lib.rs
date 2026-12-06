@@ -30,7 +30,7 @@ mod settings;
 pub mod update_check;
 
 pub use api_keys::{BETTER_AUTH_KEY_PREFIX, better_auth_key_hash, verify_api_key};
-pub use rate_limit::{MESSAGE as RATE_LIMIT_MESSAGE, api_pass, docs_pass};
+pub use rate_limit::{MESSAGE as RATE_LIMIT_MESSAGE, api_ip_pass, api_pass, docs_pass};
 
 /// Switches for integration tests (the leak-check mock and the setup window). Not part of the API.
 #[doc(hidden)]
@@ -127,6 +127,9 @@ impl FromRequestParts<AppState> for AuthUser {
             tracing::error!("auth lookup failed: {e}");
             StatusCode::INTERNAL_SERVER_ERROR
         };
+        if cross_origin_write(parts) {
+            return Err(StatusCode::FORBIDDEN);
+        }
         if let Some(hash) = session_hash(&parts.headers) {
             let row = sqlx::query_as::<_, (i64, String)>(
                 "SELECT u.id, u.username FROM sessions s JOIN users u ON u.id = s.user_id \
@@ -153,6 +156,19 @@ impl FromRequestParts<AppState> for AuthUser {
         }
         Err(StatusCode::UNAUTHORIZED)
     }
+}
+
+/// CSRF guard for the ambient credentials this extractor accepts (session cookie, disabled auth):
+/// a state-changing request the browser marks as not same-origin is refused. SameSite=Lax alone
+/// lets sibling subdomains (same site) post. Non-browser clients send no `Sec-Fetch-Site`.
+fn cross_origin_write(parts: &Parts) -> bool {
+    !matches!(
+        parts.method,
+        axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS
+    ) && parts
+        .headers
+        .get("sec-fetch-site")
+        .is_some_and(|v| !matches!(v.as_bytes(), b"same-origin" | b"none"))
 }
 
 // ---------- errors ----------

@@ -7,6 +7,8 @@ mod metrics;
 mod push;
 mod status_page;
 
+use std::collections::HashMap;
+
 use axum::Json;
 use axum::Router;
 use axum::extract::Query;
@@ -181,6 +183,30 @@ async fn latest_heartbeat(db: &PgPool, monitor_id: i64) -> sqlx::Result<Option<H
     .transpose()
 }
 
+/// Last `limit` beats of each monitor in `ids` (duplicates ignored), oldest first, in one query.
+async fn recent_heartbeats(
+    db: &PgPool,
+    ids: &[i64],
+    limit: i64,
+) -> sqlx::Result<HashMap<i64, Vec<Heartbeat>>> {
+    let rows = sqlx::query(
+        "SELECT h.* FROM (SELECT DISTINCT unnest($1::bigint[]) AS id) m CROSS JOIN LATERAL (
+           SELECT id, monitor_id, status, msg, time, ping, duration, important, retries, down_count
+           FROM heartbeats WHERE monitor_id = m.id ORDER BY time DESC, id DESC LIMIT $2) h
+         ORDER BY h.monitor_id, h.time, h.id",
+    )
+    .bind(ids)
+    .bind(limit)
+    .fetch_all(db)
+    .await?;
+    let mut map: HashMap<i64, Vec<Heartbeat>> = HashMap::new();
+    for r in &rows {
+        let hb = heartbeat_from_row(r)?;
+        map.entry(hb.monitor_id).or_default().push(hb);
+    }
+    Ok(map)
+}
+
 /// Latest TLS info written by ruptime-engine (table `monitor_tls_info`, upstream `monitor_tls_info`).
 struct TlsInfo {
     valid: bool,
@@ -203,6 +229,28 @@ async fn tls_info(db: &PgPool, monitor_id: i64) -> sqlx::Result<Option<TlsInfo>>
         })
     })
     .transpose()
+}
+
+/// `tls_info` of many monitors in one query.
+async fn tls_infos(db: &PgPool, ids: &[i64]) -> sqlx::Result<HashMap<i64, TlsInfo>> {
+    sqlx::query(
+        "SELECT monitor_id, valid, valid_to, days_remaining FROM monitor_tls_info WHERE monitor_id = ANY($1)",
+    )
+    .bind(ids)
+    .fetch_all(db)
+    .await?
+    .iter()
+    .map(|r| {
+        Ok((
+            r.try_get("monitor_id")?,
+            TlsInfo {
+                valid: r.try_get("valid")?,
+                valid_to: r.try_get("valid_to")?,
+                days_remaining: r.try_get("days_remaining")?,
+            },
+        ))
+    })
+    .collect()
 }
 
 /// JavaScript `parseFloat`: the longest numeric prefix (after leading whitespace), `None` for NaN.

@@ -23,17 +23,20 @@ pub(crate) async fn run(state: AppState) {
 /// Upstream `Database.clearHeartbeatData`: drop non-important beats older than 24h, keeping the last 100 per monitor.
 async fn clear_heartbeat_data(db: &PgPool) -> anyhow::Result<()> {
     sqlx::query(
-        "DELETE FROM heartbeats h WHERE NOT h.important AND h.time < now() - interval '24 hours'
-         AND h.id NOT IN (SELECT id FROM (SELECT id, row_number() OVER (PARTITION BY monitor_id ORDER BY time DESC) AS rn FROM heartbeats) r WHERE r.rn <= 100)",
+        "DELETE FROM heartbeats WHERE id IN (SELECT id FROM (SELECT id, important, time,
+           row_number() OVER (PARTITION BY monitor_id ORDER BY time DESC) AS rn FROM heartbeats) r
+         WHERE r.rn > 100 AND NOT r.important AND r.time < now() - interval '24 hours')",
     )
     .execute(db)
     .await?;
     Ok(())
 }
 
-/// One run of the job (also used by tests).
-pub async fn clear_old_data(db: &PgPool) -> anyhow::Result<()> {
-    clear_heartbeat_data(db).await?;
+/// Upper bound of `keepDataPeriodDays` used here (100 years), so the interval math cannot overflow.
+const MAX_KEEP_PERIOD: i64 = 36500;
+
+/// Read `keepDataPeriodDays` (stored as the default when missing).
+async fn keep_period(db: &PgPool) -> anyhow::Result<i64> {
     let setting = ruptime_state::get_setting(db, "keepDataPeriodDays").await?;
     let period = match setting.as_ref() {
         Some(Value::Number(n)) => n.as_f64().map(|f| f as i64),
@@ -50,22 +53,21 @@ pub async fn clear_old_data(db: &PgPool) -> anyhow::Result<()> {
         }
         _ => None,
     };
-    let period = match period {
+    Ok(match period {
         Some(p) => p,
         None => {
             ruptime_state::set_setting(db, "keepDataPeriodDays", &Value::from(DEFAULT_KEEP_PERIOD))
                 .await?;
             DEFAULT_KEEP_PERIOD
         }
-    };
-    if period < 1 {
-        tracing::info!(
-            "clearOldData: Data deletion has been disabled as period is less than 1. Period is {period} days."
-        );
-        return Ok(());
-    }
-    sqlx::query("DELETE FROM heartbeats WHERE time < now() - make_interval(hours => $1)")
-        .bind(i32::try_from(period * 24)?)
+    })
+}
+
+/// Delete heartbeats and daily stats older than `period` days.
+async fn clear_by_period(db: &PgPool, period: i64) -> anyhow::Result<()> {
+    let period = period.min(MAX_KEEP_PERIOD);
+    sqlx::query("DELETE FROM heartbeats WHERE time < now() - make_interval(days => $1)")
+        .bind(i32::try_from(period)?)
         .execute(db)
         .await?;
     let cutoff = crate::uptime::Period::Day.key(Utc::now() - chrono::Duration::days(period));
@@ -73,7 +75,11 @@ pub async fn clear_old_data(db: &PgPool) -> anyhow::Result<()> {
         .bind(cutoff)
         .execute(db)
         .await?;
-    // Upstream prunes these per monitor on its next beat; also clear them for paused monitors.
+    Ok(())
+}
+
+/// Upstream prunes these per monitor on its next beat; also clear them for paused monitors.
+async fn clear_fine_stats(db: &PgPool) -> anyhow::Result<()> {
     let now = Utc::now();
     let minute_cut = crate::uptime::Period::Minute.key(now - chrono::Duration::hours(24));
     let hour_cut = crate::uptime::Period::Hour.key(now - chrono::Duration::days(30));
@@ -86,4 +92,26 @@ pub async fn clear_old_data(db: &PgPool) -> anyhow::Result<()> {
         .execute(db)
         .await?;
     Ok(())
+}
+
+/// One run of the job (also used by tests). A failing step is logged and the others still run;
+/// the first error is returned at the end.
+pub async fn clear_old_data(db: &PgPool) -> anyhow::Result<()> {
+    let mut first_err = None;
+    let mut step = |name: &str, r: anyhow::Result<()>| {
+        if let Err(e) = r {
+            tracing::error!("clearOldData: {name} failed: {e:#}");
+            first_err.get_or_insert(e);
+        }
+    };
+    step("heartbeat cleanup", clear_heartbeat_data(db).await);
+    match keep_period(db).await {
+        Ok(period) if period < 1 => tracing::info!(
+            "clearOldData: Data deletion has been disabled as period is less than 1. Period is {period} days."
+        ),
+        Ok(period) => step("period cleanup", clear_by_period(db, period).await),
+        Err(e) => step("reading keepDataPeriodDays", Err(e)),
+    }
+    step("stat cleanup", clear_fine_stats(db).await);
+    first_err.map_or(Ok(()), Err)
 }

@@ -752,7 +752,7 @@ async fn status_pages_groups_domains_and_incidents() {
         .await;
     let domain = format!("{}.example.com", unique("d"));
     let mut page = sp.clone();
-    page["domain_names"] = json!([domain, " "]);
+    page["domain_names"] = json!([domain.to_uppercase(), " "]);
     page["groups"] = json!([{"name": "G1", "monitors": [{"monitor_id": m["id"], "send_url": true}]}, {"name": "G2"}]);
     let (st, saved) = ctx
         .call(
@@ -789,6 +789,18 @@ async fn status_pages_groups_domains_and_incidents() {
         .call("GET", &format!("/api/status-pages/{slug}"), None)
         .await;
     assert_eq!(p["domain_names"], json!([]));
+
+    // A renamed slug is lower-cased like a new one.
+    let renamed = unique("spr");
+    let (_, mut o) = ctx
+        .call("GET", &format!("/api/status-pages/{other}"), None)
+        .await;
+    o["slug"] = json!(renamed.to_uppercase());
+    let (st, r) = ctx
+        .call("PUT", &format!("/api/status-pages/{other}"), Some(o))
+        .await;
+    assert_eq!((st, &r["slug"]), (StatusCode::OK, &json!(renamed)), "{r}");
+    let other = renamed;
 
     page["icon"] = json!("data:image/jpeg;base64,AAAA");
     let (st, err) = ctx
@@ -925,6 +937,36 @@ async fn backup_roundtrip_skip_and_overwrite() {
         (1, 1),
         "skip mode duplicated"
     );
+    // Two same-named monitors of one backup are both imported: skip only matches pre-import rows.
+    let dup_name = unique("bdup");
+    let src = backup["monitors"]
+        .as_array()
+        .and_then(|l| l.iter().find(|x| x["name"] == m["name"]))
+        .cloned()
+        .expect("exported monitor");
+    let mut dup = backup.clone();
+    dup["monitors"] = json!(
+        [990_001, 990_002]
+            .iter()
+            .map(|id| {
+                let mut c = src.clone();
+                c["id"] = json!(id);
+                c["name"] = json!(dup_name);
+                c["parent_id"] = Value::Null;
+                c
+            })
+            .collect::<Vec<_>>()
+    );
+    let (st, err) = ctx
+        .call(
+            "POST",
+            "/api/backup/import",
+            Some(json!({"data": dup, "mode": "skip"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{err}");
+    let (_, list) = ctx.call("GET", "/api/monitors", None).await;
+    assert_eq!(named(&list, &json!(dup_name)), 2);
     assert_eq!(
         ctx.call(
             "POST",

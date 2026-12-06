@@ -16,6 +16,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # Outside the checkout: actions/checkout (clean: true) runs git clean -ffdx, which would delete target/.
+  # The runner home persists per runner container, so dependencies stay compiled between runs.
+  CARGO_TARGET_DIR: /home/runner/.cache/ruptime-target
 
 jobs:
   rust:
@@ -25,9 +28,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Toolchain
+        # Installs the rust-toolchain.toml channel with its components and targets (no-op when present).
         run: |
+          rustup toolchain install
           rustup show active-toolchain
-          rustup target add wasm32-unknown-unknown
       # Each runner has its own Docker engine, so the fixed port cannot clash with other jobs.
       # Readiness over TCP: during first start the image runs a socket-only temporary server.
       - name: Postgres for integration tests

@@ -670,11 +670,11 @@ pub(crate) async fn uptime_all(db: &PgPool) -> Result<Vec<UptimeSummary>> {
     let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM monitors ORDER BY id")
         .fetch_all(db)
         .await?;
-    let mut out = Vec::with_capacity(ids.len());
-    for id in ids {
-        out.push(ruptime_engine::uptime::summary(db, id).await?);
-    }
-    Ok(out)
+    Ok(ruptime_engine::uptime::summary_many(db, &ids)
+        .await?
+        .into_iter()
+        .map(|s| s.uptime)
+        .collect())
 }
 
 // ---------- handlers ----------
@@ -682,7 +682,7 @@ pub(crate) async fn uptime_all(db: &PgPool) -> Result<Vec<UptimeSummary>> {
 /// API-key requests get the public API payload (upstream openAPIRouter GET /api/monitors), sessions the full list.
 async fn list_h<A: Auth>(State(s): State<AppState>, mut parts: Parts) -> Response {
     if crate::public_api::is_api_request(&parts.headers) {
-        return crate::public_api::monitors(&s, &parts.headers).await;
+        return crate::public_api::monitors(&s, &mut parts).await;
     }
     if let Err(r) = A::from_request_parts(&mut parts, &s).await {
         return r.into_response();

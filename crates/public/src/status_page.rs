@@ -1,7 +1,7 @@
 //! Public status page routes (upstream status-page-router.js, model/status_page.js, api-router.js entry page).
 //! Unpublished pages answer like missing ones: 404 on the JSON, heartbeat, manifest and RSS routes, and an N/A
 //! badge (upstream's answer for a missing page). Upstream serves unpublished pages anyway.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -18,7 +18,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, PgPool, Row};
 
 use crate::badges::{DEFAULT_STYLE, DOWN_COLOR, UP_COLOR, Values, svg_response};
-use crate::{Fail, Params, heartbeat_from_row, latest_heartbeat, param, setting_is_true, tls_info};
+use crate::{Fail, Params, param, recent_heartbeats, setting_is_true, tls_infos};
 
 const NOT_FOUND: &str = "Status Page Not Found";
 
@@ -75,7 +75,7 @@ pub(crate) async fn slug_for_request(
     sqlx::query_scalar(
         "SELECT p.slug FROM status_page_domains d JOIN status_pages p ON p.id = d.status_page_id WHERE d.domain = $1",
     )
-    .bind(host)
+    .bind(host.to_lowercase())
     .fetch_optional(db)
     .await
 }
@@ -135,26 +135,28 @@ pub(crate) fn page_config(r: &PgRow) -> sqlx::Result<StatusPage> {
     })
 }
 
-async fn monitor_tags(db: &PgPool, monitor_id: i64) -> sqlx::Result<Vec<MonitorTag>> {
+/// Tags of each monitor in `ids`, in tag-assignment order, in one query.
+async fn monitor_tags(db: &PgPool, ids: &[i64]) -> sqlx::Result<HashMap<i64, Vec<MonitorTag>>> {
     let rows = sqlx::query(
         "SELECT mt.id, mt.monitor_id, mt.tag_id, t.name, t.color, mt.value
-         FROM monitor_tags mt JOIN tags t ON t.id = mt.tag_id WHERE mt.monitor_id = $1 ORDER BY mt.id",
+         FROM monitor_tags mt JOIN tags t ON t.id = mt.tag_id WHERE mt.monitor_id = ANY($1) ORDER BY mt.id",
     )
-    .bind(monitor_id)
+    .bind(ids)
     .fetch_all(db)
     .await?;
-    rows.iter()
-        .map(|r| {
-            Ok(MonitorTag {
-                id: r.try_get("id")?,
-                monitor_id: r.try_get("monitor_id")?,
-                tag_id: r.try_get("tag_id")?,
-                name: r.try_get("name")?,
-                color: r.try_get("color")?,
-                value: r.try_get("value")?,
-            })
-        })
-        .collect()
+    let mut map: HashMap<i64, Vec<MonitorTag>> = HashMap::new();
+    for r in &rows {
+        let tag = MonitorTag {
+            id: r.try_get("id")?,
+            monitor_id: r.try_get("monitor_id")?,
+            tag_id: r.try_get("tag_id")?,
+            name: r.try_get("name")?,
+            color: r.try_get("color")?,
+            value: r.try_get("value")?,
+        };
+        map.entry(tag.monitor_id).or_default().push(tag);
+    }
+    Ok(map)
 }
 
 /// Public groups with their monitors (upstream `Group.toPublicJSON` / `Monitor.toPublicJSON`).
@@ -169,19 +171,37 @@ async fn public_groups(
     .bind(page_id)
     .fetch_all(db)
     .await?;
+    let rows = sqlx::query(
+        "SELECT gm.group_id, m.id, m.name, m.url, m.type, gm.send_url, gm.custom_url
+         FROM status_page_group_monitors gm JOIN status_page_groups g ON g.id = gm.group_id
+         JOIN monitors m ON m.id = gm.monitor_id
+         WHERE g.public AND g.status_page_id = $1 ORDER BY gm.weight, gm.id",
+    )
+    .bind(page_id)
+    .fetch_all(db)
+    .await?;
+    let ids: Vec<i64> = rows
+        .iter()
+        .map(|r| r.try_get("id"))
+        .collect::<sqlx::Result<_>>()?;
+    let tags = if page.show_tags {
+        monitor_tags(db, &ids).await?
+    } else {
+        HashMap::new()
+    };
+    let tls = if page.show_certificate_expiry {
+        tls_infos(db, &ids).await?
+    } else {
+        HashMap::new()
+    };
     let mut out = Vec::with_capacity(groups.len());
     for g in &groups {
         let group_id: i64 = g.try_get("id")?;
-        let rows = sqlx::query(
-            "SELECT m.id, m.name, m.url, m.type, gm.send_url, gm.custom_url
-             FROM status_page_group_monitors gm JOIN monitors m ON m.id = gm.monitor_id
-             WHERE gm.group_id = $1 ORDER BY gm.weight, gm.id",
-        )
-        .bind(group_id)
-        .fetch_all(db)
-        .await?;
-        let mut monitors = Vec::with_capacity(rows.len());
+        let mut monitors = vec![];
         for r in &rows {
+            if r.try_get::<i64, _>("group_id")? != group_id {
+                continue;
+            }
             let monitor_id: i64 = r.try_get("id")?;
             let send_url: bool = r.try_get("send_url")?;
             let url = if send_url {
@@ -190,21 +210,13 @@ async fn public_groups(
             } else {
                 None
             };
-            let tags = if page.show_tags {
-                monitor_tags(db, monitor_id).await?
-            } else {
-                vec![]
-            };
+            let tags = tags.get(&monitor_id).cloned().unwrap_or_default();
             // upstream `getCertExpiry`: days only for a valid certificate with days left, else validCert false.
-            let cert_expiry_days = if page.show_certificate_expiry {
-                tls_info(db, monitor_id)
-                    .await?
-                    .filter(|t| t.valid)
-                    .and_then(|t| t.days_remaining)
-                    .filter(|d| *d != 0)
-            } else {
-                None
-            };
+            let cert_expiry_days = tls
+                .get(&monitor_id)
+                .filter(|t| t.valid)
+                .and_then(|t| t.days_remaining)
+                .filter(|d| *d != 0);
             monitors.push(StatusPageMonitor {
                 monitor_id,
                 name: r.try_get("name")?,
@@ -419,47 +431,39 @@ pub async fn heartbeats(
     let Some(row) = find_page(&state.db, &slug).await? else {
         return Ok(Json(out));
     };
-    for id in public_monitor_ids(&state.db, row.try_get("id")?).await? {
-        let rows = sqlx::query(
-            "SELECT id, monitor_id, status, msg, time, ping, duration, important, retries, down_count
-             FROM heartbeats WHERE monitor_id = $1 ORDER BY time DESC, id DESC LIMIT 100",
-        )
-        .bind(id)
-        .fetch_all(&state.db)
-        .await?;
+    let ids = public_monitor_ids(&state.db, row.try_get("id")?).await?;
+    let beats = recent_heartbeats(&state.db, &ids, 100).await?;
+    for s in ruptime_engine::uptime::summary_many(&state.db, &ids).await? {
+        let id = s.uptime.monitor_id;
         // Upstream toPublicJSON: only status, time and ping reach anonymous viewers; msg can hold response excerpts.
-        let mut list = rows
-            .iter()
-            .map(|r| {
-                heartbeat_from_row(r).map(|h| Heartbeat {
-                    monitor_id: h.monitor_id,
-                    status: h.status,
-                    time: h.time,
-                    ping: h.ping,
-                    ..Default::default()
-                })
+        let list = beats
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .map(|h| Heartbeat {
+                monitor_id: h.monitor_id,
+                status: h.status,
+                time: h.time,
+                ping: h.ping,
+                ..Default::default()
             })
-            .collect::<sqlx::Result<Vec<Heartbeat>>>()?;
-        list.reverse();
+            .collect();
         out.heartbeat_list.insert(id.to_string(), list);
-        out.uptime_list.insert(
-            format!("{id}_24"),
-            // upstream `get24Hour`
-            ruptime_engine::uptime::uptime_minutes(&state.db, id, 1440).await?,
-        );
+        // upstream `get24Hour`
+        out.uptime_list
+            .insert(format!("{id}_24"), s.uptime.uptime_24h);
     }
     Ok(Json(out))
 }
 
 /// Latest status of every public monitor that has a beat.
 async fn latest_statuses(db: &PgPool, page_id: i64) -> sqlx::Result<Vec<(i64, Heartbeat)>> {
-    let mut out = vec![];
-    for id in public_monitor_ids(db, page_id).await? {
-        if let Some(b) = latest_heartbeat(db, id).await? {
-            out.push((id, b));
-        }
-    }
-    Ok(out)
+    let ids = public_monitor_ids(db, page_id).await?;
+    let latest = recent_heartbeats(db, &ids, 1).await?;
+    Ok(ids
+        .into_iter()
+        .filter_map(|id| Some((id, latest.get(&id)?.last()?.clone())))
+        .collect())
 }
 
 /// GET /api/status-page/{slug}/badge: overall status badge.

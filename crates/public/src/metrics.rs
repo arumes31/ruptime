@@ -2,43 +2,37 @@
 //! Upstream keeps prom-client gauges in memory and updates them on every beat; here the values are read from the
 //! database per scrape (latest beat, monitor_tls_info, ruptime-engine uptime). Node process / HTTP metrics are omitted.
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use axum::extract::{ConnectInfo, State};
-use axum::http::{Extensions, HeaderMap, StatusCode, header};
+use axum::extract::State;
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use ruptime_state::AppState;
 use sqlx::{PgPool, Row};
 
 use crate::badge::js_num;
-use crate::{Fail, latest_heartbeat, setting_is_true, tls_info};
+use crate::{Fail, recent_heartbeats, setting_is_true, tls_infos};
 
 const CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 
-pub async fn metrics(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    extensions: Extensions,
-) -> Result<Response, Fail> {
+pub async fn metrics(State(state): State<AppState>, mut parts: Parts) -> Result<Response, Fail> {
     if !setting_is_true(&state.db, "prometheusApiEnabled").await? {
         return Ok((StatusCode::NOT_FOUND, "Not Found").into_response());
     }
     if !setting_is_true(&state.db, "disableAuth").await? {
-        // shortcut: without ConnectInfo (server not built with into_make_service_with_connect_info) all clients share one bucket.
-        let ip = extensions
-            .get::<ConnectInfo<SocketAddr>>()
-            .map(|c| c.0.ip());
+        // Same client address as the login limiter (X-Forwarded-For only with trustProxy).
+        let ip = ruptime_auth::client_ip(&state, &mut parts).await;
         // Count the attempt before checking so concurrent bad logins cannot overshoot the limit.
-        let window = FAILED_AUTH.try_attempt(ip, Instant::now());
+        let window = FAILED_AUTH.try_attempt(&ip, Instant::now());
         let ok = match window {
-            Some(w) => authorized(&state.db, &headers).await.then_some(w),
+            Some(w) => authorized(&state.db, &parts.headers).await.then_some(w),
             None => None,
         };
         if let Some(w) = ok {
-            FAILED_AUTH.succeeded(ip, w);
+            FAILED_AUTH.succeeded(&ip, w);
         } else {
             return Ok((
                 StatusCode::UNAUTHORIZED,
@@ -60,7 +54,7 @@ pub async fn metrics(
 struct FailedAuth(Mutex<(Attempts, Instant)>);
 
 /// Per IP: window start and attempts counted in it.
-type Attempts = HashMap<Option<IpAddr>, (Instant, u32)>;
+type Attempts = HashMap<String, (Instant, u32)>;
 
 const MAX_FAILURES: u32 = 60;
 const WINDOW: Duration = Duration::from_secs(60);
@@ -73,7 +67,7 @@ impl FailedAuth {
     }
 
     /// Records an attempt and returns its window start; `None` when the IP is at the limit (nothing recorded).
-    fn try_attempt(&self, ip: Option<IpAddr>, now: Instant) -> Option<Instant> {
+    fn try_attempt(&self, ip: &str, now: Instant) -> Option<Instant> {
         let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let (map, pruned) = &mut *guard;
         // Expired windows go once per window: an entry is scanned at most twice, so O(1) amortised.
@@ -81,7 +75,7 @@ impl FailedAuth {
             map.retain(|_, (start, _)| now.duration_since(*start) < WINDOW);
             *pruned = now;
         }
-        let entry = map.entry(ip).or_insert((now, 0));
+        let entry = map.entry(ip.to_string()).or_insert((now, 0));
         if now.duration_since(entry.0) >= WINDOW {
             *entry = (now, 0);
         }
@@ -93,9 +87,9 @@ impl FailedAuth {
     }
 
     /// A successful login does not count against the limit; only the window that counted it is refunded.
-    fn succeeded(&self, ip: Option<IpAddr>, window: Instant) {
+    fn succeeded(&self, ip: &str, window: Instant) {
         let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(entry) = guard.0.get_mut(&ip).filter(|e| e.0 == window) {
+        if let Some(entry) = guard.0.get_mut(ip).filter(|e| e.0 == window) {
             entry.1 = entry.1.saturating_sub(1);
         }
     }
@@ -253,24 +247,45 @@ async fn render(db: &PgPool) -> anyhow::Result<String> {
     )
     .fetch_all(db)
     .await?;
+    let ids: Vec<i64> = monitors
+        .iter()
+        .map(|m| m.try_get("id"))
+        .collect::<sqlx::Result<_>>()?;
+    let beats = recent_heartbeats(db, &ids, 1).await?;
+    // Series exist once a monitor has beaten, like upstream's per-beat gauge updates.
+    let ids: Vec<i64> = ids
+        .into_iter()
+        .filter(|id| beats.contains_key(id))
+        .collect();
+    let mut tags: HashMap<i64, Vec<(String, String)>> = HashMap::new();
+    for r in sqlx::query(
+        "SELECT mt.monitor_id, t.name, mt.value FROM monitor_tags mt JOIN tags t ON t.id = mt.tag_id WHERE mt.monitor_id = ANY($1) ORDER BY mt.id",
+    )
+    .bind(&ids)
+    .fetch_all(db)
+    .await?
+    {
+        tags.entry(r.try_get("monitor_id")?)
+            .or_default()
+            .push((r.try_get("name")?, r.try_get("value")?));
+    }
+    let tls = tls_infos(db, &ids).await?;
+    let summaries: HashMap<i64, ruptime_engine::uptime::Summary> =
+        ruptime_engine::uptime::summary_many(db, &ids)
+            .await?
+            .into_iter()
+            .map(|s| (s.uptime.monitor_id, s))
+            .collect();
     for m in &monitors {
         let id: i64 = m.try_get("id")?;
-        // Series exist once a monitor has beaten, like upstream's per-beat gauge updates.
-        let Some(beat) = latest_heartbeat(db, id).await? else {
+        let (Some(beat), Some(summary)) =
+            (beats.get(&id).and_then(|b| b.last()), summaries.get(&id))
+        else {
             continue;
         };
-        let tags: Vec<(String, String)> = sqlx::query(
-            "SELECT t.name, mt.value FROM monitor_tags mt JOIN tags t ON t.id = mt.tag_id WHERE mt.monitor_id = $1 ORDER BY mt.id",
-        )
-        .bind(id)
-        .fetch_all(db)
-        .await?
-        .iter()
-        .map(|r| Ok((r.try_get("name")?, r.try_get("value")?)))
-        .collect::<sqlx::Result<_>>()?;
         // prom-client prints a null label value as "null".
         let opt = |v: Option<String>| v.unwrap_or_else(|| "null".into());
-        let mut labels = tag_labels(&tags);
+        let mut labels = tag_labels(tags.get(&id).map_or(&[][..], Vec::as_slice));
         labels.extend([
             ("monitor_id".to_string(), id.to_string()),
             ("monitor_name".into(), m.try_get("name")?),
@@ -283,7 +298,7 @@ async fn render(db: &PgPool) -> anyhow::Result<String> {
             ),
         ]);
 
-        if let Some(tls) = tls_info(db, id).await? {
+        if let Some(tls) = tls.get(&id) {
             cert_valid.lines += &series(
                 cert_valid.name,
                 &labels,
@@ -295,14 +310,11 @@ async fn render(db: &PgPool) -> anyhow::Result<String> {
             }
         }
 
-        let summary = ruptime_engine::uptime::summary(db, id).await?;
         // upstream get30Day / get1Year: daily buckets.
-        let avg_30d = ruptime_engine::uptime::avg_ping_days(db, id, 30).await?;
-        let avg_1y = ruptime_engine::uptime::avg_ping_days(db, id, 365).await?;
         for (window, ping) in [
-            ("1d", summary.avg_ping_24h),
-            ("30d", avg_30d),
-            ("365d", avg_1y),
+            ("1d", summary.uptime.avg_ping_24h),
+            ("30d", summary.avg_ping_30d),
+            ("365d", summary.avg_ping_1y),
         ] {
             response_seconds.lines += &series(
                 response_seconds.name,
@@ -312,9 +324,9 @@ async fn render(db: &PgPool) -> anyhow::Result<String> {
             );
         }
         for (window, ratio) in [
-            ("1d", summary.uptime_24h),
-            ("30d", summary.uptime_30d),
-            ("365d", summary.uptime_1y),
+            ("1d", summary.uptime.uptime_24h),
+            ("30d", summary.uptime.uptime_30d),
+            ("365d", summary.uptime.uptime_1y),
         ] {
             uptime_ratio.lines +=
                 &series(uptime_ratio.name, &labels, Some(("window", window)), ratio);
@@ -357,7 +369,7 @@ mod tests {
     #[test]
     fn failed_auth_limit() {
         let limiter = FailedAuth::new();
-        let ip = Some(IpAddr::from([10, 0, 0, 1]));
+        let ip = "10.0.0.1";
         let t0 = Instant::now();
         for _ in 0..MAX_FAILURES {
             assert_eq!(limiter.try_attempt(ip, t0), Some(t0));
@@ -366,11 +378,7 @@ mod tests {
         limiter.succeeded(ip, t0);
         assert!(limiter.try_attempt(ip, t0).is_some());
         assert!(limiter.try_attempt(ip, t0).is_none());
-        assert!(
-            limiter
-                .try_attempt(Some(IpAddr::from([10, 0, 0, 2])), t0)
-                .is_some()
-        );
+        assert!(limiter.try_attempt("10.0.0.2", t0).is_some());
         let len = || limiter.0.lock().map(|g| g.0.len()).unwrap_or_default();
         assert_eq!(len(), 2);
         let t1 = t0 + WINDOW;

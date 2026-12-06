@@ -66,10 +66,12 @@ fn monitor_id(path: &HashMap<String, String>) -> Result<i64, Fail> {
         .ok_or_else(|| Fail("Invalid monitor ID".into()))
 }
 
-/// upstream `isMonitorPublic`: the monitor is in a public group of any status page.
+/// upstream `isMonitorPublic`: the monitor is in a public group of any published status page
+/// (unpublished pages answer like missing ones here, see status_page.rs).
 async fn is_monitor_public(db: &PgPool, id: i64) -> sqlx::Result<bool> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM status_page_group_monitors gm JOIN status_page_groups g ON g.id = gm.group_id
+         JOIN status_pages p ON p.id = g.status_page_id AND p.published
          WHERE gm.monitor_id = $1 AND g.public)",
     )
     .bind(id)

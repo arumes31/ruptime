@@ -17,8 +17,8 @@ sqlx = { workspace = true }
 tracing = { workspace = true }
 reqwest = { workspace = true }
 url = { workspace = true }
-croner = "3"
-chrono-tz = "0.10"
+croner = { workspace = true }
+chrono-tz = { workspace = true }
 psl = "2.1.269"
 
 [dev-dependencies]

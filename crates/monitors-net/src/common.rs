@@ -10,7 +10,7 @@ use ruptime_plugin::TlsInfo;
 use ruptime_plugin::ruptime_core::{CertInfo, Field, JsonMap, Monitor, Proxy};
 use serde_json::Value;
 
-pub const USER_AGENT: &str = concat!("ruptime/", env!("CARGO_PKG_VERSION"));
+pub use ruptime_plugin::notify_util::USER_AGENT;
 
 // ---------- config accessors (values may arrive as strings, numbers or bools) ----------
 
@@ -21,14 +21,7 @@ pub fn cfg_str<'a>(cfg: &'a JsonMap, key: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
-pub fn cfg_bool(cfg: &JsonMap, key: &str) -> bool {
-    match cfg.get(key) {
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|v| v != 0.0),
-        Some(Value::String(s)) => s == "true" || s == "1",
-        _ => false,
-    }
-}
+pub use ruptime_plugin::notify_util::cfg_flag as cfg_bool;
 
 pub fn cfg_num(cfg: &JsonMap, key: &str) -> Option<f64> {
     match cfg.get(key) {
@@ -399,6 +392,7 @@ pub fn reqwest_proxy(p: &Proxy) -> anyhow::Result<reqwest::Proxy> {
     };
     let mut proxy = reqwest::Proxy::all(format!("{scheme}://{}:{}", p.host, p.port))?;
     if p.auth {
+        // On Proxy::all this sets the URL userinfo, which reqwest also uses for SOCKS5 auth.
         proxy = proxy.basic_auth(
             p.username.as_deref().unwrap_or(""),
             p.password.as_deref().unwrap_or(""),

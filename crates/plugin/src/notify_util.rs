@@ -349,20 +349,25 @@ pub async fn send(req: RequestBuilder) -> anyhow::Result<Response> {
 /// Client for providers with an "ignore TLS errors" switch: no certificate check, and still through
 /// env `notification_proxy` / `NOTIFICATION_PROXY` like the engine's notification client.
 pub fn insecure_client() -> anyhow::Result<reqwest::Client> {
-    insecure_client_with(
-        std::env::var("notification_proxy")
-            .or_else(|_| std::env::var("NOTIFICATION_PROXY"))
-            .ok(),
+    insecure_client_with(notification_proxy())
+}
+
+/// Env `notification_proxy` / `NOTIFICATION_PROXY` (upstream `getAxiosConfigWithProxy`), with
+/// `socks://` as SOCKS5 with remote DNS like upstream's socks-proxy-agent.
+pub fn notification_proxy() -> Option<String> {
+    let p = std::env::var("notification_proxy")
+        .or_else(|_| std::env::var("NOTIFICATION_PROXY"))
+        .ok()?;
+    Some(
+        p.strip_prefix("socks://")
+            .map(|rest| format!("socks5h://{rest}"))
+            .unwrap_or(p),
     )
 }
 
 fn insecure_client_with(proxy: Option<String>) -> anyhow::Result<reqwest::Client> {
     let mut b = reqwest::Client::builder().danger_accept_invalid_certs(true);
     if let Some(p) = proxy {
-        let p = p
-            .strip_prefix("socks://")
-            .map(|rest| format!("socks5://{rest}"))
-            .unwrap_or(p);
         // an invalid proxy URL is ignored, as the engine does (it logs it once)
         if let Ok(p) = reqwest::Proxy::all(&p) {
             b = b.proxy(p);
@@ -415,18 +420,13 @@ pub fn cfg_opt(config: &JsonMap, key: &str) -> Option<String> {
     Some(cfg_str(config, key)).filter(|s| !s.is_empty())
 }
 
-/// Required config value; error names the key.
-pub fn cfg_req(config: &JsonMap, key: &str) -> anyhow::Result<String> {
-    cfg_opt(config, key).ok_or_else(|| anyhow::anyhow!("{key} is required"))
-}
-
 /// Template of a provider whose "use template" switch is on. A missing or empty one is an error, as
 /// upstream's `renderTemplate` fails on it, instead of an empty message being posted.
 pub fn cfg_template(config: &JsonMap, key: &str) -> anyhow::Result<String> {
     cfg_opt(config, key).ok_or_else(|| anyhow::anyhow!("The message template is empty"))
 }
 
-/// JavaScript truthiness of a config value.
+/// Notification rule: JavaScript truthiness, as upstream providers test `if (notification.x)` ("false" is true).
 pub fn cfg_bool(config: &JsonMap, key: &str) -> bool {
     match config.get(key) {
         None | Some(Value::Null) => false,
@@ -437,9 +437,38 @@ pub fn cfg_bool(config: &JsonMap, key: &str) -> bool {
     }
 }
 
+/// Monitor rule: stored flags (true, non-zero numbers, "true"/"1" as imported from upstream 0/1 columns);
+/// anything else, including "false"/"0"/""/null, is false.
+pub fn cfg_flag(config: &JsonMap, key: &str) -> bool {
+    match config.get(key) {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0),
+        Some(Value::String(s)) => matches!(s.trim(), "true" | "1"),
+        _ => false,
+    }
+}
+
+/// User-Agent ruptime sends on outgoing HTTP requests.
+pub const USER_AGENT: &str = concat!("ruptime/", env!("CARGO_PKG_VERSION"));
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cfg_flag_vs_cfg_bool() {
+        let c: JsonMap = serde_json::from_value(serde_json::json!({
+            "t": true, "one": 1, "s1": "1", "st": "true", "sf": "false", "s0": "0", "e": "", "n": null, "z": 0
+        }))
+        .unwrap();
+        for k in ["t", "one", "s1", "st"] {
+            assert!(cfg_flag(&c, k), "{k}");
+        }
+        for k in ["sf", "s0", "e", "n", "z", "missing"] {
+            assert!(!cfg_flag(&c, k), "{k}");
+        }
+        assert!(cfg_bool(&c, "sf"), "JS truthiness: \"false\" is truthy");
+    }
 
     fn ctx(monitor: Option<Monitor>, heartbeat: Option<Heartbeat>) -> NotifyContext {
         NotifyContext {

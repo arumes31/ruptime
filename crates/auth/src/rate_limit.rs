@@ -1,11 +1,14 @@
 //! Token-bucket rate limiters: per-IP login, 10 per minute (upstream better-auth.ts rateLimit: 10 requests / 60 s),
-//! and one global bucket for the public API, 60 per minute (upstream rate-limiter.js apiRateLimiter).
+//! and one global bucket for the public API, 60 per minute (upstream rate-limiter.js apiRateLimiter), behind
+//! a per-IP API bucket of 30 per minute (not in upstream) so one client cannot drain the global one.
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 const TOKENS: f64 = 10.0;
 const API_TOKENS: f64 = 60.0;
+/// Half the global bucket: a single client can never take all of it.
+const API_IP_TOKENS: f64 = 30.0;
 const INTERVAL: Duration = Duration::from_secs(60);
 const MAX_KEYS: usize = 10_000;
 
@@ -15,6 +18,7 @@ type Buckets = Mutex<HashMap<String, (f64, Instant)>>;
 
 static LOGIN: LazyLock<Buckets> = LazyLock::new(Default::default);
 static API: LazyLock<Buckets> = LazyLock::new(Default::default);
+static API_IP: LazyLock<Buckets> = LazyLock::new(Default::default);
 static DOCS: LazyLock<Buckets> = LazyLock::new(Default::default);
 
 /// Takes one token for `key`; false when the bucket is empty.
@@ -31,6 +35,14 @@ pub fn api_pass() -> bool {
         return false;
     };
     take(&mut map, "api", Instant::now(), API_TOKENS)
+}
+
+/// Public API, per client IP, checked before `api_pass` (requests it rejects take no global token).
+pub fn api_ip_pass(ip: &str) -> bool {
+    let Ok(mut map) = API_IP.lock() else {
+        return false;
+    };
+    take(&mut map, ip, Instant::now(), API_IP_TOKENS)
 }
 
 /// API documentation (`/api/openapi.json`, `/api/docs`): per IP, 60 per minute. Not in upstream; it bounds
@@ -63,6 +75,16 @@ fn take(map: &mut HashMap<String, (f64, Instant)>, key: &str, now: Instant, capa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn api_ip_bucket_is_per_client_and_below_the_shared_one() {
+        for _ in 0..30 {
+            assert!(api_ip_pass("198.51.100.7"));
+        }
+        assert!(!api_ip_pass("198.51.100.7"));
+        assert!(api_ip_pass("198.51.100.8"));
+        const { assert!(API_IP_TOKENS < API_TOKENS) };
+    }
 
     #[test]
     fn ten_per_minute_then_refills() {

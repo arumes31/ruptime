@@ -138,9 +138,6 @@ fn msk_iam_token(
             })
             .collect()
     }
-    fn hex(b: &[u8]) -> String {
-        b.iter().map(|x| format!("{x:02x}")).collect()
-    }
     fn mac(key: &[u8], data: &str) -> anyhow::Result<Vec<u8>> {
         let mut m = Hmac::<Sha256>::new_from_slice(key)?;
         m.update(data.as_bytes());
@@ -173,17 +170,17 @@ fn msk_iam_token(
     let query = join(&params);
     let canonical = format!(
         "GET\n/\n{query}\nhost:{host}\n\nhost\n{}",
-        hex(&Sha256::digest(b""))
+        hex::encode(Sha256::digest(b""))
     );
     let to_sign = format!(
         "AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{}",
-        hex(&Sha256::digest(canonical.as_bytes()))
+        hex::encode(Sha256::digest(canonical.as_bytes()))
     );
     let mut key = mac(format!("AWS4{secret}").as_bytes(), &date)?;
     for part in [region, "kafka-cluster", "aws4_request"] {
         key = mac(&key, part)?;
     }
-    let signature = hex(&mac(&key, &to_sign)?);
+    let signature = hex::encode(mac(&key, &to_sign)?);
     let url = format!(
         "https://{host}/?{url_query}&X-Amz-Signature={signature}&User-Agent={}",
         enc(&format!("ruptime/{}", env!("CARGO_PKG_VERSION")))

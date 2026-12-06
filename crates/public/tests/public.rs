@@ -654,6 +654,13 @@ async fn monitor_badges() {
     let r = get(&s, &format!("/api/badge/{hidden}/status")).await;
     assert!(r.body.contains("aria-label=\"N/A\""));
 
+    // A public group on an unpublished page does not make the monitor public.
+    let draft = monitor(&s.db, "http", true, None).await;
+    beat(&s.db, draft, 1, Some(1.0)).await;
+    page(&s.db, false, draft, hidden).await;
+    let r = get(&s, &format!("/api/badge/{draft}/status")).await;
+    assert!(r.body.contains("aria-label=\"N/A\""), "{}", r.body);
+
     let r = get(&s, "/api/badge/abc/status").await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
     assert_eq!(

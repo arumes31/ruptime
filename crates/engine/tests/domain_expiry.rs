@@ -1,5 +1,5 @@
 //! Domain expiry against Postgres (database `agent_domexp`) with a local RDAP bootstrap + server.
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
@@ -37,17 +37,25 @@ impl Notifier for Recorder {
 struct Rdap {
     expiry: Mutex<Option<DateTime<Utc>>>,
     hits: AtomicUsize,
+    fail: AtomicBool,
 }
 
-async fn rdap_domain(State(rdap): State<Arc<Rdap>>) -> axum::Json<serde_json::Value> {
+async fn rdap_domain(
+    State(rdap): State<Arc<Rdap>>,
+) -> Result<axum::Json<serde_json::Value>, axum::http::StatusCode> {
     rdap.hits.fetch_add(1, Ordering::SeqCst);
+    if rdap.fail.load(Ordering::SeqCst) {
+        return Err(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+    }
     let date = rdap
         .expiry
         .lock()
         .ok()
         .and_then(|e| *e)
         .map(|d| d.to_rfc3339());
-    axum::Json(json!({"events": [{"eventAction": "expiration", "eventDate": date}]}))
+    Ok(axum::Json(
+        json!({"events": [{"eventAction": "expiration", "eventDate": date}]}),
+    ))
 }
 
 fn sent(r: &Recorder) -> Vec<String> {
@@ -189,6 +197,20 @@ async fn caches_expiry_notifies_once_per_threshold_and_resets_on_renewal() -> an
     );
     assert_eq!(sent(&recorder).len(), 2);
 
+    // An RDAP error keeps the last known expiry (and records the error) instead of NULL for a day.
+    rdap.fail.store(true, Ordering::SeqCst);
+    expire_cache().await?;
+    handle(&state, &m, &bootstrap).await?;
+    rdap.fail.store(false, Ordering::SeqCst);
+    assert_eq!((hits(), sent(&recorder).len()), (5, 2));
+    let (expiry, error): (Option<DateTime<Utc>>, Option<String>) = sqlx::query_as(
+        "SELECT expiry, last_error FROM domain_expiry WHERE domain = 'ruptime-domexp.com'",
+    )
+    .fetch_one(&db)
+    .await?;
+    assert!(expiry.is_some_and(|e| (e - Utc::now()).num_days() == 10));
+    assert!(error.is_some_and(|e| e.contains("500")));
+
     // No expiry in the RDAP answer: stored as NULL, no notification, still cached for a day
     // (upstream "null expiry without sending NaN").
     if let Ok(mut e) = rdap.expiry.lock() {
@@ -197,7 +219,7 @@ async fn caches_expiry_notifies_once_per_threshold_and_resets_on_renewal() -> an
     expire_cache().await?;
     handle(&state, &m, &bootstrap).await?;
     handle(&state, &m, &bootstrap).await?;
-    assert_eq!((hits(), sent(&recorder).len()), (5, 2));
+    assert_eq!((hits(), sent(&recorder).len()), (6, 2));
     let expiry: Option<DateTime<Utc>> =
         sqlx::query_scalar("SELECT expiry FROM domain_expiry WHERE domain = 'ruptime-domexp.com'")
             .fetch_one(&db)
@@ -207,7 +229,7 @@ async fn caches_expiry_notifies_once_per_threshold_and_resets_on_renewal() -> an
     // A TLD without an RDAP service is skipped quietly.
     m.url = Some("https://ruptime-domexp.org".into());
     handle(&state, &m, &bootstrap).await?;
-    assert_eq!((hits(), sent(&recorder).len()), (5, 2));
+    assert_eq!((hits(), sent(&recorder).len()), (6, 2));
 
     // The api tests may share this database; leave no "recorder" notification behind.
     sqlx::query("DELETE FROM monitors WHERE id = $1")

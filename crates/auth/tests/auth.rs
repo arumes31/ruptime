@@ -209,6 +209,28 @@ async fn setup_login_me_logout() {
     let (_, _, st) = call(&app, "GET", "/api/auth/status", Some(&cookie), None).await;
     assert_eq!(st["logged_in"], true, "{st}");
 
+    // CSRF: a cookie-authenticated write from a sibling subdomain (same-site) is refused.
+    for (site, want) in [
+        ("same-site", StatusCode::FORBIDDEN),
+        ("cross-site", StatusCode::FORBIDDEN),
+        ("same-origin", StatusCode::NO_CONTENT),
+    ] {
+        let h = [("sec-fetch-site", site)];
+        let (s, _, _) = call_with(
+            &app,
+            "POST",
+            "/api/auth/logout-others",
+            Some(&cookie),
+            None,
+            &h,
+        )
+        .await;
+        assert_eq!(s, want, "{site}");
+    }
+    let h = [("sec-fetch-site", "same-site")];
+    let (s, _, _) = call_with(&app, "GET", "/api/auth/me", Some(&cookie), None, &h).await;
+    assert_eq!(s, StatusCode::OK, "reads stay allowed");
+
     let (s, c, _) = call(&app, "POST", "/api/auth/logout", Some(&cookie), None).await;
     assert_eq!(s, StatusCode::NO_CONTENT);
     assert!(c.expect("clears cookie").contains("Max-Age=0"));

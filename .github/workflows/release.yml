@@ -27,7 +27,8 @@ jobs:
           ref: ${{ env.TAG }}
       - name: Build server and UI
         run: |
-          rustup target add wasm32-unknown-unknown
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown  # tags older than rust-toolchain.toml
           mkdir -p "$RUNNER_TEMP/bin"
           curl -fsSL "https://github.com/trunk-rs/trunk/releases/download/v${TRUNK_VERSION}/trunk-x86_64-unknown-linux-gnu.tar.gz" | tar -xz -C "$RUNNER_TEMP/bin" trunk
           cargo build --release --locked -p ruptime-server

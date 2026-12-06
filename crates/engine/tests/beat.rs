@@ -491,6 +491,11 @@ async fn retention_clears_old_rows() -> anyhow::Result<()> {
         .fetch_one(db)
         .await?;
     assert_eq!(stats, 0);
+
+    // A huge period neither overflows nor fails the job.
+    ruptime_state::set_setting(db, "keepDataPeriodDays", &json!(1e15)).await?;
+    ruptime_engine::retention::clear_old_data(db).await?;
+    ruptime_state::set_setting(db, "keepDataPeriodDays", &json!(365)).await?;
     Ok(())
 }
 
@@ -717,6 +722,13 @@ async fn process_push_stores_retries_and_notifies() -> anyhow::Result<()> {
         anyhow::bail!("stored")
     };
     assert_eq!((b.status, b.retries, b.important), (Status::Down, 0, true));
+    // Push notifications are sent detached from the request, after the beat is stored.
+    for _ in 0..100 {
+        if !sent(&rec).is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
     assert_eq!(sent(&rec), vec!["[Site] [🔴 Down] bad".to_string()]);
     let (up, down): (i32, i32) =
         sqlx::query_as("SELECT up, down FROM stat_daily WHERE monitor_id = $1")

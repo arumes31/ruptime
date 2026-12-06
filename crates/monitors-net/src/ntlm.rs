@@ -159,10 +159,6 @@ pub fn authenticate(c: &Credentials<'_>, challenge_b64: &str) -> anyhow::Result<
 pub(crate) mod tests {
     use super::*;
 
-    fn hex(b: &[u8]) -> String {
-        b.iter().map(|x| format!("{x:02x}")).collect()
-    }
-
     /// Target info of the MS-NLMP 4.2.4 examples: NetBIOS domain "Domain", computer "Server".
     pub fn target_info() -> Vec<u8> {
         let mut t = vec![2, 0, 12, 0];
@@ -227,8 +223,11 @@ pub(crate) mod tests {
     fn spec_vectors() {
         let challenge = [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef];
         let (lm, nt) = responses(&CREDS, &challenge, &target_info(), [0; 8], [0xaa; 8]).unwrap();
-        assert_eq!(hex(&lm), "86c35097ac9cec102554764a57cccc19aaaaaaaaaaaaaaaa");
-        assert_eq!(hex(&nt[..16]), "68cd0ab851e51c96aabc927bebef6a1c");
+        assert_eq!(
+            hex::encode(&lm),
+            "86c35097ac9cec102554764a57cccc19aaaaaaaaaaaaaaaa"
+        );
+        assert_eq!(hex::encode(&nt[..16]), "68cd0ab851e51c96aabc927bebef6a1c");
     }
 
     #[test]
