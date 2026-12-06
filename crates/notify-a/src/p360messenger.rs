@@ -81,7 +81,13 @@ async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::R
         message = apply_template(&t, &ctx.msg, ctx.monitor.as_ref());
     }
     let recipients = split_list(&cfg_str(config, "Whatsapp360messengerRecipient"));
-    let groups = group_ids(config);
+    // Switching "send to groups" off drops the groups, as upstream's form does; configs without
+    // the switch (imported ones) keep theirs.
+    let groups = if config.get("Whatsapp360messengerEnableGroups") == Some(&Value::Bool(false)) {
+        vec![]
+    } else {
+        group_ids(config)
+    };
     if recipients.is_empty() && groups.is_empty() {
         anyhow::bail!("No recipient or group specified");
     }
@@ -132,11 +138,16 @@ impl Notifier for P360messenger {
             Field::text("Whatsapp360messengerRecipient", "Recipient phone number(s)")
                 .placeholder("447488888888, 447499999999")
                 .help("Enter one or more phone numbers in international format without a leading plus (e.g. 447488888888). Separate multiple numbers with commas."),
+            Field::bool("Whatsapp360messengerEnableGroups", "Enable sending to WhatsApp group(s)"),
             // shortcut: upstream loads the group list from the 360messenger API into a multi-select; here IDs are typed, comma separated
-            Field::text("Whatsapp360messengerGroupIds", "WhatsApp groups").help("Selected Group ID(s), comma separated"),
+            Field::text("Whatsapp360messengerGroupIds", "WhatsApp groups")
+                .help("Group ID(s), comma separated. The IDs of your WhatsApp groups are listed by the 360messenger API: GET https://api.360messenger.com/v2/groupChat/getGroupList with the header \"Authorization: Bearer <API key>\".")
+                .show_when("Whatsapp360messengerEnableGroups", &["true"]),
             Field::bool("Whatsapp360messengerUseTemplate", "Custom message template")
                 .help("Enable a custom message template instead of the default message."),
             Field::textarea("Whatsapp360messengerTemplate", "Message template")
+                .required()
+                .show_when("Whatsapp360messengerUseTemplate", &["true"])
                 .placeholder("ruptime Alert{% if monitorJSON %} - {{ monitorJSON['name'] }}{% endif %}\n{{ msg }}"),
         ]
     }
@@ -212,5 +223,18 @@ mod tests {
             .err()
             .map(|e| e.to_string());
         assert_eq!(e.as_deref(), Some("No recipient or group specified"));
+    }
+    #[tokio::test]
+    async fn groups_switch_off_drops_groups() {
+        let m = mock(200, "{}").await;
+        let c = cfg(
+            json!({"Whatsapp360messengerAuthToken": "k", "Whatsapp360messengerRecipient": "111",
+            "Whatsapp360messengerGroupIds": "g1,g2", "Whatsapp360messengerEnableGroups": false}),
+        );
+        assert_eq!(
+            send_to(&m.url, &c, &test_ctx()).await.ok().as_deref(),
+            Some("Sent Successfully. (Sent to 1 recipient(s))")
+        );
+        assert_eq!(m.requests().len(), 1);
     }
 }

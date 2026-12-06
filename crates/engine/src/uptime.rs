@@ -261,13 +261,28 @@ async fn load(
     for row in &rows {
         calc.insert(p, row.try_get("timestamp")?, row_bucket(row)?);
     }
-    let last = sqlx::query(AssertSqlSafe(format!(
-        "SELECT up, down, ping, ping_min, ping_max, extras FROM {table} WHERE monitor_id = $1 ORDER BY timestamp DESC LIMIT 1"
-    )))
-    .bind(monitor_id)
-    .fetch_optional(db)
-    .await?;
-    calc.series_mut(p).last = last.as_ref().map(row_bucket).transpose()?;
+    if !rows.is_empty() {
+        return Ok(calc);
+    }
+    // Empty window (e.g. paused for longer than the table is kept): the last known bucket, from
+    // this table or else from the coarser ones, which are kept longer.
+    let coarser = match p {
+        Period::Minute => &[Period::Minute, Period::Hour, Period::Day][..],
+        Period::Hour => &[Period::Hour, Period::Day],
+        Period::Day => &[Period::Day],
+    };
+    for table in coarser.iter().map(|c| c.table()) {
+        let last = sqlx::query(AssertSqlSafe(format!(
+            "SELECT up, down, ping, ping_min, ping_max, extras FROM {table} WHERE monitor_id = $1 ORDER BY timestamp DESC LIMIT 1"
+        )))
+        .bind(monitor_id)
+        .fetch_optional(db)
+        .await?;
+        if let Some(row) = &last {
+            calc.series_mut(p).last = Some(row_bucket(row)?);
+            break;
+        }
+    }
     Ok(calc)
 }
 
@@ -290,7 +305,8 @@ pub async fn summary(db: &PgPool, monitor_id: i64) -> anyhow::Result<UptimeSumma
         uptime_1y: year.uptime,
         avg_ping_24h: day.avg_ping,
         cert_expiry_days: tls.as_ref().and_then(|t| t.days_remaining),
-        cert_valid: tls.map(|t| t.valid),
+        cert_valid: tls.as_ref().map(|t| t.valid),
+        cert_chain: tls.map(|t| t.chain).unwrap_or_default(),
     })
 }
 
@@ -303,6 +319,32 @@ pub async fn uptime(db: &PgPool, monitor_id: i64, hours: i64) -> anyhow::Result<
 pub async fn avg_ping(db: &PgPool, monitor_id: i64, hours: i64) -> anyhow::Result<Option<f64>> {
     let (p, num) = tier(hours);
     Ok(data(db, monitor_id, p, num).await?.avg_ping)
+}
+
+/// Upstream `getData(minutes, "minute")`: minutely buckets; errors beyond 1440 ("The maximum
+/// number of minutes is 1440").
+pub async fn uptime_minutes(db: &PgPool, monitor_id: i64, minutes: i64) -> anyhow::Result<f64> {
+    Ok(data(db, monitor_id, Period::Minute, minutes).await?.uptime)
+}
+
+pub async fn avg_ping_minutes(
+    db: &PgPool,
+    monitor_id: i64,
+    minutes: i64,
+) -> anyhow::Result<Option<f64>> {
+    Ok(data(db, monitor_id, Period::Minute, minutes)
+        .await?
+        .avg_ping)
+}
+
+/// Upstream `getData(days, "day")`: daily buckets; errors beyond 365 ("The maximum number of
+/// days is 365").
+pub async fn uptime_days(db: &PgPool, monitor_id: i64, days: i64) -> anyhow::Result<f64> {
+    Ok(data(db, monitor_id, Period::Day, days).await?.uptime)
+}
+
+pub async fn avg_ping_days(db: &PgPool, monitor_id: i64, days: i64) -> anyhow::Result<Option<f64>> {
+    Ok(data(db, monitor_id, Period::Day, days).await?.avg_ping)
 }
 
 /// Buckets of the last `hours`, newest first (upstream order). `ping` is `None` for buckets without UP beats.

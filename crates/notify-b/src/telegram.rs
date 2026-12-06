@@ -1,8 +1,8 @@
 //! Notification provider `telegram`. Upstream: server/notification-providers/telegram.js
 use ruptime_plugin::async_trait::async_trait;
 use ruptime_plugin::notify_util::{
-    SENT, cfg_bool, cfg_str, ctx_heartbeat_json, ctx_monitor_json, post_json, render_template,
-    render_template_json,
+    SENT, cfg_bool, cfg_str, cfg_template, ctx_heartbeat_json, ctx_monitor_json, post_json,
+    render_template, render_template_json,
 };
 use ruptime_plugin::ruptime_core::{Field, JsonMap};
 use ruptime_plugin::{Notifier, NotifyContext};
@@ -78,8 +78,12 @@ impl Notifier for Telegram {
             Field::bool("telegramUseTemplate", "Use custom message template")
                 .help("If enabled, the message will be sent using a custom template."),
             Field::select("telegramTemplateParseMode", "Message Format", &[("plain", "Plain Text"), ("HTML", "HTML"), ("MarkdownV2", "MarkdownV2")])
-                .help("Telegram allows using different markup languages for messages, see Telegram https://core.telegram.org/bots/api#formatting-options for specifc details."),
+                .required()
+                .help("Telegram allows using different markup languages for messages, see Telegram https://core.telegram.org/bots/api#formatting-options for specifc details.")
+                .show_when("telegramUseTemplate", &["true"]),
             Field::textarea("telegramTemplate", "Message Template")
+                .required()
+                .show_when("telegramUseTemplate", &["true"])
                 .placeholder("ruptime Alert{% if monitorJSON %} - {{ monitorJSON['name'] }}{% endif %}\n{{ msg }}"),
             Field::bool("telegramSendSilently", "Send Silently")
                 .help("Sends the message silently. Users will receive a notification with no sound."),
@@ -122,7 +126,7 @@ impl Notifier for Telegram {
         }
         if cfg_bool(config, "telegramUseTemplate") {
             let mode = cfg_str(config, "telegramTemplateParseMode");
-            let template = cfg_str(config, "telegramTemplate");
+            let template = cfg_template(config, "telegramTemplate")?;
             let text = if mode == "MarkdownV2" {
                 render_markdown_v2(&template, ctx)?
             } else {

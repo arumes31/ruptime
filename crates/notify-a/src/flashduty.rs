@@ -97,7 +97,6 @@ impl Notifier for Flashduty {
     fn fields(&self) -> Vec<Field> {
         vec![
             Field::password("flashdutyIntegrationKey", "Push URL")
-                .required()
                 .placeholder("Copy from the alerting integration page"),
             Field::select(
                 "flashdutySeverity",

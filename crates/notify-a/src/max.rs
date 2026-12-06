@@ -38,9 +38,13 @@ impl Notifier for Max {
                     ("html", "HTML"),
                 ],
             )
+            .required()
             .default_value("plain")
-            .help("MAX messenger supports plain text, Markdown and HTML formatting."),
-            Field::textarea("maxTemplate", "Message Template"),
+            .help("MAX messenger supports plain text, Markdown and HTML formatting.")
+            .show_when("maxUseTemplate", &["true"]),
+            Field::textarea("maxTemplate", "Message Template")
+                .required()
+                .show_when("maxUseTemplate", &["true"]),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {

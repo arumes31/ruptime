@@ -236,10 +236,17 @@ impl Notifier for Amootsms {
                 .help("Enter one or more mobile numbers separated by commas."),
             Field::bool("amootUsePattern", "Use Pattern"),
             Field::number("amootPatternCodeId", "Pattern Code ID")
+                .required()
+                .show_when("amootUsePattern", &["true"])
                 .placeholder("1234")
                 .help("Enter the Pattern Code ID from your Amoot SMS panel. https://portal.amootsms.com/dev/PatternCode"),
-            Field::bool("amootUseOwnLine", "Use Own Line for Pattern"),
-            Field::text("amootLineNumber", "Line Number").default_value("public"),
+            Field::bool("amootUseOwnLine", "Use Own Line for Pattern")
+                .show_when("amootUsePattern", &["true"]),
+            // upstream hides it for a pattern without own line; one condition key cannot say that
+            Field::text("amootLineNumber", "Line Number")
+                .required()
+                .default_value("public")
+                .help("Used for normal messages, and for pattern messages when \"Use Own Line for Pattern\" is on."),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {

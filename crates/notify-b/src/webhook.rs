@@ -51,10 +51,15 @@ impl Notifier for Webhook {
                     ("custom", "Custom Body"),
                 ],
             )
-            .required(),
-            Field::textarea("webhookCustomBody", "Custom Body").placeholder(
-                "{\n    \"Title\": \"ruptime Alert{% if monitorJSON %} - {{ monitorJSON['name'] }}{% endif %}\",\n    \"Body\": \"{{ msg }}\"\n}",
-            ),
+            .required()
+            .show_when("httpMethod", &["post", ""]),
+            // shortcut: still shown for GET with a stale "custom" content type (one condition key only)
+            Field::textarea("webhookCustomBody", "Custom Body")
+                .required()
+                .placeholder(
+                    "{\n    \"Title\": \"ruptime Alert{% if monitorJSON %} - {{ monitorJSON['name'] }}{% endif %}\",\n    \"Body\": \"{{ msg }}\"\n}",
+                )
+                .show_when("webhookContentType", &["custom"]),
             Field::json("webhookAdditionalHeaders", "Additional Headers")
                 .help("Sets additional headers sent with the webhook. Each header should be defined as a JSON key/value.")
                 .placeholder("{\n    \"Authorization\": \"Authorization Token\"\n}"),
@@ -206,5 +211,41 @@ mod tests {
             .err()
             .map(|e| e.to_string());
         assert_eq!(e.as_deref(), Some("Additional Headers is not a valid JSON"));
+    }
+    #[tokio::test]
+    async fn monitor_secrets_never_leave() {
+        use ruptime_plugin::notify_util::SENSITIVE_MONITOR_KEYS;
+        let m = mock(200, "OK").await;
+        let mut ctx = ctx_down();
+        if let Some(mon) = ctx.monitor.as_mut() {
+            mon.push_token = Some("SECRET-push".into());
+            for k in SENSITIVE_MONITOR_KEYS {
+                mon.config.insert((*k).into(), json!(format!("SECRET-{k}")));
+            }
+        }
+        let url = format!("{}/hook", m.url);
+        let tpl: String = SENSITIVE_MONITOR_KEYS
+            .iter()
+            .map(|k| format!("{{{{ monitorJSON.{k} }}}}"))
+            .collect();
+        for c in [
+            json!({"webhookURL": url, "webhookContentType": "json"}),
+            json!({"webhookURL": url, "webhookContentType": "form-data"}),
+            json!({"webhookURL": url, "httpMethod": "get"}),
+            json!({"webhookURL": url, "webhookContentType": "custom",
+                "webhookCustomBody": format!("{tpl}|{{{{ monitorJSON }}}}|{{{{ monitorJSON.name }}}}")}),
+        ] {
+            let r = Webhook.send(&cfg(c), &ctx).await;
+            assert_eq!(r.map_err(|e| e.to_string()).as_deref(), Ok(SENT));
+        }
+        let r = m.reqs();
+        assert_eq!(r.len(), 4);
+        for req in &r {
+            let all = format!("{} {}", req.uri, req.text());
+            assert!(!all.contains("SECRET"), "{all}");
+        }
+        assert_eq!(r[0].json()["monitor"]["includeSensitiveData"], false);
+        assert!(r[0].json()["monitor"].get("pushToken").is_none());
+        assert!(r[3].text().ends_with("|My Site"), "{}", r[3].text());
     }
 }

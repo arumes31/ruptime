@@ -7,6 +7,25 @@ use serde_json::{Value, json};
 
 pub struct GoogleSheets;
 
+/// Upstream's "Quick Setup Guide" and Apps Script snippet (GoogleSheets.vue); the generic form has no copy button.
+const SETUP_HELP: &str = "Deploy a Google Apps Script as a web app and paste the URL here. Quick Setup Guide: \
+1. Open your Google Spreadsheet. 2. Go to Extensions → Apps Script. 3. Paste the script code (see below). \
+4. Click Deploy → New deployment → Web app. 5. Set 'Execute as: Me' and 'Who has access: Anyone'. \
+6. Copy the web app URL and paste it above.
+Google Apps Script Code:
+function doPost(e) {
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
+  var data = JSON.parse(e.postData.contents);
+  // Add header row if sheet is empty
+  if (sheet.getLastRow() === 0) {
+    sheet.appendRow(['Timestamp', 'Status', 'Monitor Name', 'URL', 'Message', 'Response Time', 'Status Code']);
+  }
+  // Add data row
+  sheet.appendRow([data.timestamp, data.status, data.monitorName, data.monitorUrl, data.message, data.responseTime, data.statusCode]);
+  return ContentService.createTextOutput(JSON.stringify({result: 'success'}))
+    .setMimeType(ContentService.MimeType.JSON);
+}";
+
 #[async_trait]
 impl Notifier for GoogleSheets {
     fn id(&self) -> &'static str {
@@ -19,7 +38,8 @@ impl Notifier for GoogleSheets {
         vec![
             Field::password("googleSheetsWebhookUrl", "Google Apps Script Webhook URL")
                 .required()
-                .placeholder("https://script.google.com/macros/s/YOUR_SCRIPT_ID/exec"),
+                .placeholder("https://script.google.com/macros/s/YOUR_SCRIPT_ID/exec")
+                .help(SETUP_HELP),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {

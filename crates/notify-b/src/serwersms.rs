@@ -42,10 +42,15 @@ impl Notifier for Serwersms {
             Field::text("serwersmsUsername", "API Username (incl. webapi_ prefix)").required(),
             Field::password("serwersmsPassword", "API Password").required(),
             Field::select("serwersmsRecipientType", "Recipient type", &[("phone", "Phone number"), ("group", "Group")]),
-            Field::text("serwersmsPhoneNumber", "Phone number"),
-            Field::text("serwersmsGroupId", "Group ID").help(
-                "ID or group IDs in the Customer Panel. These identifiers can be downloaded using action groups / index or by copying them from the editing group in the Customer Panel.",
-            ),
+            Field::text("serwersmsPhoneNumber", "Phone number")
+                .required()
+                .show_when("serwersmsRecipientType", &["phone", ""]),
+            Field::text("serwersmsGroupId", "Group ID")
+                .required()
+                .help(
+                    "ID or group IDs in the Customer Panel. These identifiers can be downloaded using action groups / index or by copying them from the editing group in the Customer Panel.",
+                )
+                .show_when("serwersmsRecipientType", &["group"]),
             Field::text("serwersmsSenderName", "SMS Sender Name (registered via customer portal)"),
         ]
     }

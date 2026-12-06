@@ -57,11 +57,8 @@ impl Notifier for Indigo {
             commands.push(json!({"id": "ruptime", "message": "indigo.actionGroup.execute", "objectId": action_group_id}));
         }
         // The Indigo Web Server on a LAN uses a self-signed certificate.
-        // shortcut: the TLS-ignoring client does not carry the shared client's proxy settings.
         let http = if nu::cfg_bool(config, "indigoIgnoreTlsError") {
-            reqwest::Client::builder()
-                .danger_accept_invalid_certs(true)
-                .build()?
+            nu::insecure_client()?
         } else {
             ctx.http.clone()
         };
@@ -195,5 +192,16 @@ mod tests {
             ),
             (12, 0, 0, -3)
         );
+    }
+    #[tokio::test]
+    async fn ignore_tls_error_still_sends() {
+        let m = mock(200, r#"{"success":true}"#).await;
+        let c = config(
+            &m.url,
+            json!({"indigoActionGroupId": "1", "indigoIgnoreTlsError": true}),
+        );
+        let r = Indigo.send(&c, &test_ctx()).await;
+        assert_eq!(r.ok().as_deref(), Some("Sent Successfully."));
+        assert_eq!(m.one().header("authorization"), "Bearer key");
     }
 }

@@ -32,9 +32,13 @@ impl Notifier for Plivo {
                 .placeholder("+15559876543")
                 .help("The destination phone number that receives the SMS or voice call (e.g. +15559876543)"),
             Field::select("plivoMessageType", "Message Type", &[("sms", "SMS"), ("call", "Voice Call")]).default_value("sms"),
-            Field::url("plivoAnswerUrl", "Answer URL").placeholder("https://example.com/answer.xml").help(
-                "URL that returns Plivo XML for the call. The alert text is appended as a ?message= query parameter, so your endpoint can return e.g. <Response><Speak>{message}</Speak></Response>.",
-            ),
+            Field::url("plivoAnswerUrl", "Answer URL")
+                .required()
+                .placeholder("https://example.com/answer.xml")
+                .help(
+                    "URL that returns Plivo XML for the call. The alert text is appended as a ?message= query parameter, so your endpoint can return e.g. <Response><Speak>{message}</Speak></Response>.",
+                )
+                .show_when("plivoMessageType", &["call"]),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {

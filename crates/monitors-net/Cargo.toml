@@ -9,7 +9,8 @@ ruptime-plugin = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true }
-reqwest = { workspace = true }
+# cookies: per-check cookie jar across redirects
+reqwest = { workspace = true, features = ["cookies"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }
@@ -31,6 +32,14 @@ tonic = { version = "0.14.9", default-features = false, features = ["transport",
 regex = "1.13.2"
 jsonata-core = { version = "2.3.0", default-features = false }
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+# certificate fingerprints
+sha2 = { workspace = true }
+# same verifier reqwest uses by default, wrapped to record the presented chain
+rustls-platform-verifier = "0.7.1"
+# NTLMv2 (http auth)
+hmac = { workspace = true }
+md4 = "0.11.0"
+md-5 = "0.11.0"
 
 [dev-dependencies]
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }

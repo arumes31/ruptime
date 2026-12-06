@@ -124,3 +124,53 @@ pub fn all() -> Vec<Arc<dyn Notifier>> {
         Arc::new(zoho_cliq::ZohoCliq),
     ]
 }
+
+#[cfg(test)]
+mod field_tests {
+    /// Every `show_when` names another field of the same provider, so no field can be hidden for good.
+    #[test]
+    fn show_when_keys_exist() {
+        for p in super::all() {
+            let fields = p.fields();
+            for f in &fields {
+                if let Some(c) = &f.show_when {
+                    assert!(
+                        fields.iter().any(|o| o.key == c.key && o.key != f.key),
+                        "{}: {} depends on unknown field {}",
+                        p.id(),
+                        f.key,
+                        c.key
+                    );
+                    assert!(!c.values.is_empty(), "{}: {}", p.id(), f.key);
+                }
+            }
+        }
+    }
+
+    fn field(provider: &str, key: &str) -> ruptime_plugin::ruptime_core::Field {
+        let p = super::all().into_iter().find(|p| p.id() == provider);
+        let f = p.and_then(|p| p.fields().into_iter().find(|f| f.key == key));
+        f.unwrap_or_else(|| panic!("{provider}.{key} missing"))
+    }
+
+    #[test]
+    fn conditional_fields_match_upstream_forms() {
+        use ruptime_plugin::ruptime_core::FieldKind;
+        let cond = |p: &str, k: &str| field(p, k).show_when.map(|c| (c.key, c.values));
+        // the content type is only asked (and required) for POST
+        assert_eq!(
+            cond("webhook", "webhookContentType"),
+            Some(("httpMethod".into(), vec!["post".to_string(), String::new()]))
+        );
+        assert_eq!(
+            cond("webhook", "webhookCustomBody"),
+            Some(("webhookContentType".into(), vec!["custom".to_string()]))
+        );
+        assert_eq!(
+            cond("telegram", "telegramTemplate"),
+            Some(("telegramUseTemplate".into(), vec!["true".to_string()]))
+        );
+        assert!(cond("SMSEagle", "smseagleRecipientTo").is_some());
+        assert_eq!(field("Splunk", "splunkRestURL").kind, FieldKind::Password);
+    }
+}

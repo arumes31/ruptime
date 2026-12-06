@@ -72,10 +72,11 @@ fn dkim_config(config: &JsonMap, domain: String) -> anyhow::Result<DkimConfig> {
                 .map_err(|e| anyhow::anyhow!("DKIM header {n}: {e}"))
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
+    // lettre signs with sha256 only (rsa-sha256); nodemailer's other `hashAlgo` values fall back to it
     if let Some(algo) = cfg_opt(config, "smtpDkimHashAlgo")
         && !algo.eq_ignore_ascii_case("sha256")
     {
-        anyhow::bail!("DKIM hash algorithm {algo} is not supported (only sha256)");
+        tracing::warn!("DKIM hash algorithm {algo} is not supported, signing with sha256");
     }
     Ok(DkimConfig::new(
         cfg_str(config, "smtpDkimKeySelector"),
@@ -107,13 +108,17 @@ impl Notifier for Smtp {
                 .default_value(false)
                 .help("Off: None / STARTTLS (25, 587). On: TLS (465)."),
             Field::bool("smtpIgnoreTLSError", "Ignore TLS Error"),
-            Field::bool("smtpIgnoreSTARTTLS", "Disable STARTTLS").help(
-                "Enable this option for SMTP servers that do not support STARTTLS. This will send emails over an unencrypted connection.",
-            ),
+            Field::bool("smtpIgnoreSTARTTLS", "Disable STARTTLS")
+                .help(
+                    "Enable this option for SMTP servers that do not support STARTTLS. This will send emails over an unencrypted connection.",
+                )
+                .show_when("smtpSecure", &["false", ""]),
             Field::text("smtpUsername", "Username"),
             Field::password("smtpPassword", "Password"),
             Field::text("smtpFrom", "From Email").required().placeholder("\"ruptime\" <example@ruptime.pet>"),
-            Field::text("smtpTo", "To Email").placeholder("example2@ruptime.pet, example3@ruptime.pet"),
+            Field::text("smtpTo", "To Email")
+                .placeholder("example2@ruptime.pet, example3@ruptime.pet")
+                .help("At least one of To Email, CC and BCC is required."),
             Field::text("smtpCC", "CC"),
             Field::text("smtpBCC", "BCC"),
             Field::text("customSubject", "Custom Subject").help("leave blank for default subject"),
@@ -165,13 +170,20 @@ impl Notifier for Smtp {
             .parse()
             .map_err(|e| anyhow::anyhow!("Invalid From Email address: {e}"))?;
         let mut builder = Message::builder().from(from).subject(subject);
-        if let Some(m) = mailboxes(&cfg_str(config, "smtpTo"), "To Email")? {
+        let to = mailboxes(&cfg_str(config, "smtpTo"), "To Email")?;
+        let cc = mailboxes(&cfg_str(config, "smtpCC"), "CC")?;
+        let bcc = mailboxes(&cfg_str(config, "smtpBCC"), "BCC")?;
+        // upstream's form requires one of the three; nodemailer rejects the mail with this text
+        if to.is_none() && cc.is_none() && bcc.is_none() {
+            anyhow::bail!("No recipients defined");
+        }
+        if let Some(m) = to {
             builder = builder.mailbox(header::To::from(m));
         }
-        if let Some(m) = mailboxes(&cfg_str(config, "smtpCC"), "CC")? {
+        if let Some(m) = cc {
             builder = builder.mailbox(header::Cc::from(m));
         }
-        if let Some(m) = mailboxes(&cfg_str(config, "smtpBCC"), "BCC")? {
+        if let Some(m) = bcc {
             builder = builder.mailbox(header::Bcc::from(m));
         }
         for (k, v) in headers {
@@ -444,5 +456,34 @@ iKsHud4CVUxQea4HhIm19KAcKcHktDZSAMqSt4LzZi18o1kApTQbELraIojg542J
         assert!(r[0].contains("DKIM-Signature:"), "{}", r[0]);
         assert!(r[0].contains("s=2017"), "{}", r[0]);
         assert!(!r[0].to_lowercase().contains("message-id:date"), "{}", r[0]);
+    }
+    #[tokio::test]
+    async fn unsupported_dkim_hash_falls_back_to_sha256() {
+        let (port, received) = smtp_server().await;
+        let c = notification(
+            port,
+            json!({"smtpDkimDomain": "example.com", "smtpDkimKeySelector": "2017",
+            "smtpDkimPrivateKey": TEST_KEY, "smtpDkimHashAlgo": "sha1"}),
+        );
+        let res = Smtp.send(&c, &ctx_msg("Test Message")).await;
+        assert_eq!(res.map_err(|e| e.to_string()).as_deref(), Ok(SENT));
+        let r = received.lock().map(|r| r.clone()).unwrap_or_default();
+        assert!(r[0].contains("a=rsa-sha256"), "{}", r[0]);
+    }
+
+    #[tokio::test]
+    async fn needs_a_recipient() {
+        let c = notification(1, json!({"smtpTo": " "}));
+        let e = Smtp.send(&c, &ctx_msg("Test Message")).await.err();
+        assert_eq!(
+            e.map(|e| e.to_string()).as_deref(),
+            Some("No recipients defined")
+        );
+        // BCC alone is enough
+        let (port, received) = smtp_server().await;
+        let c = notification(port, json!({"smtpTo": "", "smtpBCC": "b@example.com"}));
+        let res = Smtp.send(&c, &ctx_msg("Test Message")).await;
+        assert_eq!(res.map_err(|e| e.to_string()).as_deref(), Ok(SENT));
+        assert_eq!(received.lock().map(|r| r.len()).unwrap_or_default(), 1);
     }
 }

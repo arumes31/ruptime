@@ -61,11 +61,11 @@ pub(crate) async fn send_webhook(
             if !has_avatar && let Some(icon) = nu::icon_url(ctx) {
                 o.insert("avatar_url".into(), icon.into());
             }
-            if f.discord && channel_type == "createNewForumPost" {
-                o.insert(
-                    "thread_name".into(),
-                    config.get("postName").cloned().unwrap_or(Value::Null),
-                );
+            if f.discord
+                && channel_type == "createNewForumPost"
+                && let Some(name) = config.get("postName").filter(|v| !v.is_null())
+            {
+                o.insert("thread_name".into(), name.clone());
             }
             if with_prefix && let Some(p) = cfg_opt(config, &key("PrefixMessage")) {
                 o.insert("content".into(), p.into());
@@ -194,9 +194,11 @@ impl Notifier for Discord {
             Field::text("discordUsername", "Bot Display Name").placeholder("ruptime"),
             Field::text("discordPrefixMessage", "Prefix Custom Message").placeholder("Hello @everyone is…"),
             Field::select("discordMessageFormat", "Message Format", &format_options()).default_value("normal"),
-            Field::textarea("discordMessageTemplate", "Message Template").help(
-                "If enabled, the message will be sent using a custom template (LiquidJS). Leave blank to use the default ruptime format.",
-            ),
+            Field::textarea("discordMessageTemplate", "Message Template")
+                .help(
+                    "If enabled, the message will be sent using a custom template (LiquidJS). Leave blank to use the default ruptime format.",
+                )
+                .show_when("discordMessageFormat", &["custom"]),
             Field::select(
                 "discordChannelType",
                 "Select message type",
@@ -207,8 +209,11 @@ impl Notifier for Discord {
                 ],
             )
             .default_value("channel"),
-            Field::text("postName", "Forum post name"),
-            Field::text("threadId", "Thread / Forum post ID").placeholder("e.g. 1177566663751782411"),
+            Field::text("postName", "Forum post name")
+                .show_when("discordChannelType", &["createNewForumPost"]),
+            Field::text("threadId", "Thread / Forum post ID")
+                .placeholder("e.g. 1177566663751782411")
+                .show_when("discordChannelType", &["postToThread"]),
             Field::bool("disableUrl", "Disable URL in Notification").default_value(false),
             Field::bool("discordSuppressNotifications", "Suppress Notifications").default_value(false),
         ]
@@ -380,5 +385,18 @@ mod tests {
         // `{}` from the GET has no avatar -> the server's icon is set (none without a base URL)
         assert_eq!(p[2].json()["avatar_url"], "https://status.example/icon.png");
         assert!(p[1].json().get("avatar_url").is_none());
+    }
+    #[tokio::test]
+    async fn forum_post_without_name_has_no_thread_name() {
+        let m = mock(200, r#"{"avatar": "abc"}"#).await;
+        let c =
+            cfg(json!({"discordWebhookUrl": m.url, "discordChannelType": "createNewForumPost"}));
+        Discord.send(&c, &down_ctx()).await.ok();
+        Discord.send(&c, &test_ctx()).await.ok();
+        let p = posts(&m);
+        assert_eq!(p.len(), 2);
+        for r in p {
+            assert!(r.json().get("thread_name").is_none(), "{}", r.text());
+        }
     }
 }

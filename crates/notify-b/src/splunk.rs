@@ -70,7 +70,7 @@ impl Notifier for Splunk {
     }
     fn fields(&self) -> Vec<Field> {
         vec![
-            Field::text("splunkRestURL", "Splunk Rest URL").required(),
+            Field::password("splunkRestURL", "Splunk Rest URL").required(),
             Field::select(
                 "splunkSeverity",
                 "Severity",

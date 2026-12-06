@@ -183,7 +183,7 @@ async fn send_to(base: &str, config: &JsonMap, ctx: &NotifyContext) -> anyhow::R
     let mut body = match (&ctx.heartbeat, &ctx.monitor) {
         (Some(h), m) => json!({
             "name": m.as_ref().map(|m| m.name.clone()),
-            "time": h.time.format("%Y-%m-%d %H:%M:%S").to_string(),
+            "time": nu::heartbeat_json(h, ctx)["localDateTime"],
             "status": match h.status { Status::Down => json!("DOWN"), Status::Up => json!("UP"), s => json!(i16::from(s)) },
         }),
         (None, _) => json!({"name": "", "time": "", "status": ""}),
@@ -353,5 +353,19 @@ mod tests {
             "v1.2.3 a.com1 [Domain].a1"
         );
         assert_eq!(enc("a b!*'()~"), "a%20b%21%2A%27%28%29~");
+    }
+    #[tokio::test]
+    async fn time_is_local_to_the_server_timezone() {
+        let m = mock(200, r#"{"Message":"OK","Code":"OK"}"#).await;
+        let ctx = NotifyContext {
+            timezone: "Europe/Vienna".into(),
+            ..down_ctx()
+        };
+        send_to(&m.url, &config(), &ctx).await.ok();
+        let form = m.one().form();
+        let tp = form.iter().find(|(k, _)| k == "TemplateParam");
+        let tp: Value = serde_json::from_str(&tp.map(|(_, v)| v.clone()).unwrap_or_default())
+            .unwrap_or_default();
+        assert_eq!(tp["time"], "2023-11-14 23:13:20");
     }
 }

@@ -53,13 +53,60 @@ impl MonitorType for Fake {
                 msg: "Down".into(),
                 ..Default::default()
             }),
+            // What the engine put into the context.
+            Some("ctx") => Ok(CheckResult::up(
+                format!(
+                    "children={} paused={} data_dir={} proxy={}",
+                    ctx.children.len(),
+                    ctx.children_paused,
+                    ctx.data_dir,
+                    ctx.proxy.is_some()
+                ),
+                None,
+            )),
+            Some("body") => Ok(CheckResult {
+                response: Some("<html>fine</html>".into()),
+                ..CheckResult::up("ok", Some(10.0))
+            }),
+            Some("fail-body") => Err(ruptime_plugin::CheckFailure {
+                msg: "500 - Internal Server Error".into(),
+                response: Some("x".repeat(2000)),
+                tls: Some(tls_info("AA:01", 5)),
+            }
+            .into()),
             _ => anyhow::bail!("boom"),
         }
     }
 }
 
+/// A leaf expiring in `days` with an intermediate (3 days) and a root (1 day) above it.
+fn tls_info(fingerprint: &str, days: i64) -> ruptime_plugin::TlsInfo {
+    let cert = |kind: &str, cn: &str, days: i64| ruptime_core::CertInfo {
+        cert_type: kind.into(),
+        subject: Some(format!("CN={cn}")),
+        days_remaining: Some(days),
+        ..Default::default()
+    };
+    ruptime_plugin::TlsInfo {
+        valid: true,
+        days_remaining: Some(days),
+        subject: Some("CN=leaf.example".into()),
+        fingerprint256: Some(fingerprint.into()),
+        chain: vec![
+            cert("server", "leaf.example", days),
+            cert("intermediate CA", "R3", 3),
+            cert("root CA", "Root X1", 1),
+        ],
+        ..Default::default()
+    }
+}
+
+/// Messages, plus (heartbeat response, base URL) of every send.
 #[derive(Default)]
-struct Recorder(Mutex<Vec<String>>);
+struct Recorder(
+    Mutex<Vec<String>>,
+    Mutex<Vec<(Option<String>, Option<String>)>>,
+);
 
 #[async_trait]
 impl Notifier for Recorder {
@@ -74,6 +121,10 @@ impl Notifier for Recorder {
             .lock()
             .map_err(|e| anyhow::anyhow!("{e}"))?
             .push(ctx.msg.clone());
+        self.1.lock().map_err(|e| anyhow::anyhow!("{e}"))?.push((
+            ctx.heartbeat.as_ref().and_then(|h| h.response.clone()),
+            ctx.base_url.clone(),
+        ));
         Ok("sent".into())
     }
 }
@@ -102,12 +153,13 @@ async fn setup_db(name: &str) -> anyhow::Result<(AppState, Arc<Recorder>)> {
             host: "127.0.0.1".into(),
             port: 0,
             web_dir: ".".into(),
-            data_dir: ".".into(),
+            data_dir: "test-data".into(),
             cookie_secure: false,
         }),
         monitors: Arc::new(MonitorRegistry::from_types([
             Arc::new(Fake("fake")) as Arc<dyn MonitorType>,
             Arc::new(Fake("push")) as Arc<dyn MonitorType>,
+            Arc::new(Fake("group")) as Arc<dyn MonitorType>,
         ])),
         notifiers: Arc::new(NotifierRegistry::from_providers([
             recorder.clone() as Arc<dyn Notifier>
@@ -377,6 +429,17 @@ async fn failed_conditions_mean_down() -> anyhow::Result<()> {
     m.conditions = json!([{"type": "expression", "andOr": "and", "variable": "record", "operator": "contains", "value": "mx1"}]);
     beat_once(&state, &m, &mut ls).await?;
     assert_eq!(ls.prev.as_ref().map(|b| b.status), Some(Status::Up));
+    // The same arrays stored as JSON text are evaluated too.
+    m.conditions = json!(
+        r#"[{"type": "expression", "andOr": "and", "variable": "record", "operator": "contains", "value": "mx2"}]"#
+    );
+    beat_once(&state, &m, &mut ls).await?;
+    assert_eq!(ls.prev.as_ref().map(|b| b.status), Some(Status::Down));
+    m.conditions = json!(
+        r#"[{"type": "expression", "andOr": "and", "variable": "record", "operator": "contains", "value": "mx1"}]"#
+    );
+    beat_once(&state, &m, &mut ls).await?;
+    assert_eq!(ls.prev.as_ref().map(|b| b.status), Some(Status::Up));
     Ok(())
 }
 
@@ -473,10 +536,95 @@ async fn wait_for(db: &PgPool, id: i64, min: i64) -> anyhow::Result<i64> {
     anyhow::bail!("monitor {id} did not reach {min} beats")
 }
 
+/// The tests that run the whole engine share one database and must not overlap.
+static RUN_DB: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn fast_monitor(db: &PgPool, parent: Option<i64>, active: bool) -> anyhow::Result<i64> {
+    let m = monitor(db, "fake", 0, 0, false).await?;
+    sqlx::query("UPDATE monitors SET interval = 1, config = '{\"result\": \"up\"}', parent_id = $2, active = $3 WHERE id = $1")
+        .bind(m.id)
+        .bind(parent)
+        .bind(active)
+        .execute(db)
+        .await?;
+    Ok(m.id)
+}
+
+/// Pausing a group only clears the group's own `active`; the engine stops the subtree. Resuming
+/// restarts the descendants that are active themselves, and no others.
+#[tokio::test]
+async fn group_pause_and_resume_cover_the_subtree() -> anyhow::Result<()> {
+    let _guard = RUN_DB.lock().await;
+    let (state, _) = setup_db("agent_engine_run").await?;
+    let db = state.db.clone();
+    sqlx::query("DELETE FROM monitors").execute(&db).await?;
+    let group = fast_monitor(&db, None, true).await?;
+    let sub = fast_monitor(&db, Some(group), true).await?;
+    let child = fast_monitor(&db, Some(sub), true).await?;
+    let paused_child = fast_monitor(&db, Some(group), false).await?;
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let engine = tokio::spawn(ruptime_engine::run_staggered(state, rx, 0..=0));
+    let set_active = |id: i64, active: bool| {
+        sqlx::query("UPDATE monitors SET active = $2 WHERE id = $1")
+            .bind(id)
+            .bind(active)
+            .execute(&db)
+    };
+    let pause = std::time::Duration::from_millis(2500);
+
+    wait_for(&db, child, 1).await?;
+    set_active(group, false).await?;
+    tx.send(ruptime_state::EngineCmd::Stop(group))?;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let (g, s, c) = (
+        count(&db, group).await?,
+        count(&db, sub).await?,
+        count(&db, child).await?,
+    );
+    tokio::time::sleep(pause).await;
+    assert_eq!(
+        (
+            count(&db, group).await?,
+            count(&db, sub).await?,
+            count(&db, child).await?
+        ),
+        (g, s, c),
+        "the whole subtree stops with the group"
+    );
+
+    set_active(group, true).await?;
+    tx.send(ruptime_state::EngineCmd::Restart(group))?;
+    wait_for(&db, group, g + 1).await?;
+    wait_for(&db, sub, s + 1).await?;
+    wait_for(&db, child, c + 1).await?;
+    assert_eq!(
+        count(&db, paused_child).await?,
+        0,
+        "a child paused on its own stays paused"
+    );
+
+    // Pausing a nested group stops what is below it and nothing else.
+    set_active(sub, false).await?;
+    tx.send(ruptime_state::EngineCmd::Stop(sub))?;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let (g, c) = (count(&db, group).await?, count(&db, child).await?);
+    tokio::time::sleep(pause).await;
+    assert_eq!(count(&db, child).await?, c);
+    assert!(count(&db, group).await? > g);
+    // Restarting the outer group (an edit) does not wake what the inner pause covers.
+    tx.send(ruptime_state::EngineCmd::Restart(group))?;
+    tokio::time::sleep(pause).await;
+    assert_eq!(count(&db, child).await?, c);
+    assert_eq!(count(&db, paused_child).await?, 0);
+    engine.abort();
+    Ok(())
+}
+
 /// `run` starts active monitors, and Stop / Restart control their loops. Uses its own database
 /// because `run` starts every active monitor it finds.
 #[tokio::test]
 async fn run_starts_stops_and_restarts() -> anyhow::Result<()> {
+    let _guard = RUN_DB.lock().await;
     let (state, _) = setup_db("agent_engine_run").await?;
     let db = state.db.clone();
     sqlx::query("DELETE FROM monitors").execute(&db).await?;
@@ -487,7 +635,7 @@ async fn run_starts_stops_and_restarts() -> anyhow::Result<()> {
         .await?;
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let st = state.clone();
-    let engine = tokio::spawn(ruptime_engine::run(state, rx));
+    let engine = tokio::spawn(ruptime_engine::run_staggered(state, rx, 0..=0));
 
     wait_for(&db, m.id, 2).await?;
     tx.send(ruptime_state::EngineCmd::Stop(m.id))?;
@@ -586,5 +734,229 @@ async fn process_push_stores_retries_and_notifies() -> anyhow::Result<()> {
         .err()
         .map(|e| e.to_string());
     assert_eq!(err.as_deref(), Some("Monitor not found or not active."));
+    Ok(())
+}
+
+#[tokio::test]
+async fn context_has_paused_children_data_dir_and_only_active_proxies() -> anyhow::Result<()> {
+    let (state, _) = setup().await?;
+    let db = &state.db;
+    let mut group = monitor(db, "group", 0, 0, false).await?;
+    for active in [true, false, false] {
+        let child = monitor(db, "fake", 0, 0, false).await?;
+        sqlx::query("UPDATE monitors SET parent_id = $1, active = $2 WHERE id = $3")
+            .bind(group.id)
+            .bind(active)
+            .bind(child.id)
+            .execute(db)
+            .await?;
+    }
+    let proxy: i64 = sqlx::query_scalar(
+        "INSERT INTO proxies (protocol, host, port) VALUES ('http', 'proxy.local', 3128) RETURNING id",
+    )
+    .fetch_one(db)
+    .await?;
+    group.proxy_id = Some(proxy);
+    set(&mut group, "ctx");
+    let mut ls = LoopState::default();
+    beat_once(&state, &group, &mut ls).await?;
+    assert_eq!(
+        ls.prev.as_ref().map(|b| b.msg.as_str()),
+        Some("children=1 paused=2 data_dir=test-data proxy=true")
+    );
+    sqlx::query("UPDATE proxies SET active = false WHERE id = $1")
+        .bind(proxy)
+        .execute(db)
+        .await?;
+    beat_once(&state, &group, &mut ls).await?;
+    assert_eq!(
+        ls.prev.as_ref().map(|b| b.msg.as_str()),
+        Some("children=1 paused=2 data_dir=test-data proxy=false")
+    );
+    Ok(())
+}
+
+async fn stored_response(db: &PgPool, id: i64) -> anyhow::Result<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT response FROM heartbeats WHERE monitor_id = $1 ORDER BY id DESC LIMIT 1",
+    )
+    .bind(id)
+    .fetch_one(db)
+    .await?)
+}
+
+#[tokio::test]
+async fn responses_are_saved_truncated_and_reach_notifications() -> anyhow::Result<()> {
+    let (state, rec) = setup().await?;
+    let db = &state.db;
+    let mut m = monitor(db, "fake", 0, 0, false).await?;
+    let mut ls = LoopState::default();
+
+    // Success bodies are off by default.
+    set(&mut m, "body");
+    beat_once(&state, &m, &mut ls).await?;
+    assert_eq!(stored_response(db, m.id).await?, None);
+    m.config.insert("saveResponse".into(), json!(true));
+    beat_once(&state, &m, &mut ls).await?;
+    assert_eq!(
+        stored_response(db, m.id).await?.as_deref(),
+        Some("<html>fine</html>")
+    );
+
+    // Error bodies are on by default, cut at 1024 characters, and part of the notification's heartbeat.
+    set(&mut m, "fail-body");
+    beat_once(&state, &m, &mut ls).await?;
+    let expected = format!("{}... (truncated)", "x".repeat(1024));
+    assert_eq!(stored_response(db, m.id).await?, Some(expected.clone()));
+    assert_eq!(
+        ls.prev.as_ref().map(|b| b.msg.as_str()),
+        Some("500 - Internal Server Error")
+    );
+    let sends = rec.1.lock().map(|v| v.clone()).unwrap_or_default();
+    assert_eq!(sends.last().map(|s| s.0.clone()), Some(Some(expected)));
+
+    m.config.insert("saveErrorResponse".into(), json!(false));
+    beat_once(&state, &m, &mut ls).await?;
+    assert_eq!(stored_response(db, m.id).await?, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_check_refreshes_tls_and_notifies_per_certificate() -> anyhow::Result<()> {
+    let (state, rec) = setup().await?;
+    let db = &state.db;
+    let mut m = monitor(db, "fake", 0, 0, false).await?;
+    m.expiry_notification = true;
+    m.url = Some("https://leaf.example".into());
+    ruptime_state::set_setting(db, "tlsExpiryNotifyDays", &json!([7, 14, 21])).await?;
+    ruptime_state::set_setting(db, "primaryBaseURL", &json!("https://status.example")).await?;
+    // Upstream never looks at `active` of a notification.
+    sqlx::query("UPDATE notifications SET active = false WHERE id IN (SELECT notification_id FROM monitor_notifications WHERE monitor_id = $1)")
+        .bind(m.id)
+        .execute(db)
+        .await?;
+    set(&mut m, "fail-body");
+    let mut ls = LoopState::default();
+    beat_once(&state, &m, &mut ls).await?;
+
+    // TLS info of the failed check is stored, with fingerprint and chain.
+    let (fingerprint, chain): (Option<String>, Value) =
+        sqlx::query_as("SELECT fingerprint256, chain FROM monitor_tls_info WHERE monitor_id = $1")
+            .bind(m.id)
+            .fetch_one(db)
+            .await?;
+    assert_eq!(fingerprint.as_deref(), Some("AA:01"));
+    assert_eq!(chain.as_array().map(Vec::len), Some(3));
+    let summary = ruptime_engine::uptime::summary(db, m.id).await?;
+    assert_eq!(summary.cert_expiry_days, Some(5));
+    assert_eq!(summary.cert_chain.len(), 3);
+    assert_eq!(summary.cert_chain[1].cert_type, "intermediate CA");
+
+    // One notice for the 7-day threshold (the leaf reaches it first), none for the root; then DOWN.
+    assert_eq!(
+        sent(&rec),
+        vec![
+            "[Site][https://leaf.example] server certificate leaf.example will expire in 5 days"
+                .to_string(),
+            "[Site] [🔴 Down] 500 - Internal Server Error".to_string(),
+        ]
+    );
+    let sends = rec.1.lock().map(|v| v.clone()).unwrap_or_default();
+    assert!(
+        sends
+            .iter()
+            .all(|s| s.1.as_deref() == Some("https://status.example")),
+        "expiry sends carry the base URL too: {sends:?}"
+    );
+
+    // Same certificate: nothing new. A new fingerprint resets the history.
+    beat_once(&state, &m, &mut ls).await?;
+    assert_eq!(sent(&rec).len(), 2);
+    sqlx::query("UPDATE monitor_tls_info SET fingerprint256 = 'OLD' WHERE monitor_id = $1")
+        .bind(m.id)
+        .execute(db)
+        .await?;
+    beat_once(&state, &m, &mut ls).await?;
+    assert_eq!(sent(&rec).len(), 3);
+    assert!(sent(&rec)[2].contains("server certificate leaf.example"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn empty_window_falls_back_to_coarser_tables() -> anyhow::Result<()> {
+    use ruptime_engine::uptime;
+    let (state, _) = setup().await?;
+    let db = &state.db;
+    let m = monitor(db, "fake", 0, 0, false).await?;
+    assert_eq!(uptime::summary(db, m.id).await?.uptime_24h, 0.0);
+    // Paused for 3 days: retention removed the minutely rows, the hourly ones are still there.
+    let old = chrono::Utc::now().timestamp() - 3 * 86400;
+    sqlx::query(
+        "INSERT INTO stat_hourly (monitor_id, timestamp, up, down, ping) VALUES ($1, $2, 3, 1, 20)",
+    )
+    .bind(m.id)
+    .bind(old - old.rem_euclid(3600))
+    .execute(db)
+    .await?;
+    let s = uptime::summary(db, m.id).await?;
+    assert_eq!((s.uptime_24h, s.avg_ping_24h), (0.75, Some(20.0)));
+    assert_eq!(uptime::uptime_minutes(db, m.id, 30).await?, 0.75);
+    // Daily table is empty: the daily windows have nothing to fall back to.
+    assert_eq!(uptime::uptime_days(db, m.id, 7).await?, 0.0);
+
+    // Fresh data wins over the fallback.
+    uptime::record(db, m.id, Status::Up, Some(40.0), chrono::Utc::now()).await?;
+    assert_eq!(uptime::uptime_minutes(db, m.id, 30).await?, 1.0);
+    assert_eq!(uptime::avg_ping_minutes(db, m.id, 30).await?, Some(40.0));
+    assert_eq!(uptime::uptime_days(db, m.id, 7).await?, 1.0);
+    assert_eq!(uptime::avg_ping_days(db, m.id, 7).await?, Some(40.0));
+    // Upstream's limits and messages.
+    let err = |r: anyhow::Result<f64>| r.err().map(|e| e.to_string()).unwrap_or_default();
+    assert_eq!(
+        err(uptime::uptime_minutes(db, m.id, 1441).await),
+        "The maximum number of minutes is 1440"
+    );
+    assert_eq!(
+        err(uptime::uptime_days(db, m.id, 366).await),
+        "The maximum number of days is 365"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn push_with_unknown_status_goes_through_retries() -> anyhow::Result<()> {
+    use ruptime_engine::{PushOutcome, process_push_with};
+    let (state, _) = setup().await?;
+    let m = monitor(&state.db, "push", 1, 0, false).await?;
+    let push = |explicit| process_push_with(&state, m.id, Status::Down, explicit, "x".into(), None);
+    // `status=foo`: DOWN, but not an explicit down -> PENDING first.
+    let PushOutcome::Stored(b) = push(false).await? else {
+        anyhow::bail!("stored")
+    };
+    assert_eq!((b.status, b.retries), (Status::Pending, 1));
+    let PushOutcome::Stored(b) = push(false).await? else {
+        anyhow::bail!("stored")
+    };
+    assert_eq!(b.status, Status::Down);
+    Ok(())
+}
+
+#[tokio::test]
+async fn server_timezone_reads_the_setting() -> anyhow::Result<()> {
+    // Own database: the setting is global.
+    let (state, _) = setup_db("agent_domexp").await?;
+    if std::env::var("TZ").is_ok_and(|tz| tz.parse::<chrono_tz::Tz>().is_ok()) {
+        return Ok(()); // env wins; the order itself is unit-tested
+    }
+    ruptime_state::set_setting(&state.db, "serverTimezone", &json!("Europe/Vienna")).await?;
+    assert_eq!(
+        ruptime_engine::server_timezone(&state.db).await,
+        "Europe/Vienna"
+    );
+    ruptime_state::set_setting(&state.db, "serverTimezone", &json!("Not/AZone")).await?;
+    assert_eq!(ruptime_engine::server_timezone(&state.db).await, "UTC");
+    sqlx::query("DELETE FROM settings WHERE key = 'serverTimezone'")
+        .execute(&state.db)
+        .await?;
     Ok(())
 }

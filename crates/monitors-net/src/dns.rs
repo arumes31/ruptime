@@ -72,24 +72,29 @@ pub fn format_records(rtype: &str, data: &[&RData]) -> (String, Vec<Value>) {
     let joined = |items: Vec<String>| items.join(" | ");
     let msg = match rtype {
         "A" | "AAAA" | "PTR" | "TXT" => {
-            let items: Vec<String> = data
-                .iter()
-                .filter_map(|d| match d {
-                    RData::A(a) => Some(a.0.to_string()),
-                    RData::AAAA(a) => Some(a.0.to_string()),
-                    RData::PTR(p) => Some(name(&p.0)),
-                    // node returns TXT chunks as an array; joining shows them comma-separated
-                    RData::TXT(t) => Some(
-                        t.txt_data
+            let mut items = vec![];
+            for d in data {
+                let item = match d {
+                    RData::A(a) => a.0.to_string(),
+                    RData::AAAA(a) => a.0.to_string(),
+                    RData::PTR(p) => name(&p.0),
+                    RData::TXT(t) => {
+                        let chunks: Vec<String> = t
+                            .txt_data
                             .iter()
                             .map(|c| String::from_utf8_lossy(c).into_owned())
-                            .collect::<Vec<_>>()
-                            .join(","),
-                    ),
-                    _ => None,
-                })
-                .collect();
-            values = items.iter().cloned().map(Value::String).collect();
+                            .collect();
+                        // conditions see each chunk on its own (upstream `dnsRes.flat()`)
+                        values.extend(chunks.iter().cloned().map(Value::String));
+                        // node returns TXT chunks as an array; joining shows them comma-separated
+                        items.push(chunks.join(","));
+                        continue;
+                    }
+                    _ => continue,
+                };
+                values.push(Value::String(item.clone()));
+                items.push(item);
+            }
             format!("Records: {}", joined(items))
         }
         "CNAME" => {
@@ -459,7 +464,10 @@ mod tests {
         let txt = RData::TXT(TXT::from_bytes(vec![b"a", b"b"]));
         let (msg, values) = format_records("TXT", &[&txt]);
         assert_eq!(msg, "Records: a,b");
-        assert_eq!(values, vec![Value::String("a,b".into())]);
+        assert_eq!(
+            values,
+            vec![Value::String("a".into()), Value::String("b".into())]
+        );
     }
 
     #[tokio::test]

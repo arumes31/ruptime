@@ -1,7 +1,7 @@
 //! Notification provider `Teltonika`. Upstream: server/notification-providers/teltonika.js
 //! Only compatible with Teltonika RMS >= 7.14.0 devices.
 use ruptime_plugin::async_trait::async_trait;
-use ruptime_plugin::notify_util::{SENT, axios_error, cfg_bool, cfg_str, json_body, send};
+use ruptime_plugin::notify_util::{SENT, cfg_bool, cfg_str, insecure_client, json_body, send};
 use ruptime_plugin::ruptime_core::{Field, JsonMap};
 use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
@@ -54,12 +54,8 @@ impl Notifier for Teltonika {
         let head: Vec<u16> = ctx.msg.encode_utf16().take(159).collect();
         let message = String::from_utf16_lossy(&head);
 
-        // shortcut: self-signed devices need a dedicated client, which does not inherit ctx.http's proxy settings
         let http = if cfg_bool(config, "teltonikaUnsafeTls") {
-            reqwest::Client::builder()
-                .danger_accept_invalid_certs(true)
-                .build()
-                .map_err(|e| axios_error(&e))?
+            insecure_client()?
         } else {
             ctx.http.clone()
         };

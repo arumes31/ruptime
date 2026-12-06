@@ -27,7 +27,8 @@ impl Notifier for Matrix {
             Field::password("accessToken", "Access Token").required(),
             Field::bool("matrixUseTemplate", "Use custom message template"),
             Field::textarea("matrixTemplate", "Message Template")
-                .help("Liquid template; used when the custom template is enabled"),
+                .required()
+                .show_when("matrixUseTemplate", &["true"]),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
@@ -38,7 +39,7 @@ impl Notifier for Matrix {
         let txn_id = nu::encode_uri_component(&b64[..SIZE]);
         let room_id = nu::encode_uri_component(&cfg_str(config, "internalRoomId"));
         let body = if nu::cfg_bool(config, "matrixUseTemplate") {
-            nu::render_template(&cfg_str(config, "matrixTemplate"), ctx)?
+            nu::render_template(&nu::cfg_template(config, "matrixTemplate")?, ctx)?
         } else {
             ctx.msg.clone()
         };
@@ -91,5 +92,18 @@ mod tests {
             json!({"msgtype": "m.text", "body": "Test message"})
         );
         assert_eq!(r[1].json()["body"], "My Site is 🔴 Down");
+    }
+    #[tokio::test]
+    async fn empty_template_is_an_error() {
+        let m = mock(200, "{}").await;
+        let c = cfg(
+            json!({"homeserverUrl": m.url, "internalRoomId": "r", "accessToken": "t", "matrixUseTemplate": true}),
+        );
+        let e = Matrix.send(&c, &down_ctx()).await.err();
+        assert_eq!(
+            e.map(|e| e.to_string()).as_deref(),
+            Some("The message template is empty")
+        );
+        assert!(m.requests().is_empty());
     }
 }

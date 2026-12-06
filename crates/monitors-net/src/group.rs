@@ -23,7 +23,8 @@ impl MonitorType for Group {
             msg,
             ..Default::default()
         };
-        if ctx.children.is_empty() {
+        // paused children are skipped, not counted as missing (upstream filters them after the empty check)
+        if ctx.children.is_empty() && ctx.children_paused == 0 {
             return Ok(pending("Group empty".into()));
         }
         let label = |i: usize| {
@@ -85,6 +86,13 @@ mod tests {
         assert_eq!(
             (r.status, r.msg.as_str()),
             (Status::Pending, "Pending child monitors: c2")
+        );
+        let mut c = ctx("group", "", serde_json::json!({}));
+        c.children_paused = 2;
+        let r = Group.check(&c).await.unwrap();
+        assert_eq!(
+            (r.status, r.msg.as_str()),
+            (Status::Up, "All children up and running")
         );
         let e = run(&[Status::Down, Status::Pending, Status::Down])
             .await

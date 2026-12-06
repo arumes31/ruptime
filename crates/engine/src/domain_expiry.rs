@@ -1,6 +1,7 @@
 //! Domain expiry monitoring via RDAP (upstream `server/model/domain_expiry.js`): IANA bootstrap
 //! lookup, per-domain expiry cache in `domain_expiry`, threshold notifications deduplicated in
 //! `notification_sent_history` like certificate expiry.
+use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
@@ -196,38 +197,48 @@ async fn fetch_bootstrap(http: &reqwest::Client, url: &str) -> anyhow::Result<Va
 
 /// RDAP server for `suffix` from the bootstrap file at `url`: cached for a week, retried after a
 /// day when the download fails (meanwhile the previous or bundled copy is used).
+/// The cache lock is not held during the download; two callers may then both fetch, rarely.
 async fn rdap_server(http: &reqwest::Client, url: &str, suffix: &str) -> Option<String> {
-    let mut cache = BOOTSTRAP.lock().await;
-    let fresh = cache
-        .as_ref()
-        .is_some_and(|c| c.url == url && Instant::now() < c.refresh_at);
-    if !fresh {
-        tracing::info!("Updating RDAP DNS data from {url}");
-        let (data, retry) = match fetch_bootstrap(http, url).await {
-            Ok(data) => {
-                let services = data
-                    .get("services")
-                    .and_then(Value::as_array)
-                    .map_or(0, Vec::len);
-                tracing::info!("RDAP DNS data updated, services: {services}");
-                (data, Duration::from_secs(7 * 24 * 3600))
-            }
-            Err(e) => {
-                tracing::info!("Unable to update RDAP DNS data from source: {e:#}");
-                let previous = cache.take().filter(|c| c.url == url).map(|c| c.data);
-                let data = previous.unwrap_or_else(|| {
-                    serde_json::from_str(OFFLINE_RDAP_DNS).unwrap_or(Value::Null)
-                });
-                (data, Duration::from_secs(24 * 3600))
-            }
-        };
-        *cache = Some(Bootstrap {
-            url: url.to_string(),
-            data,
-            refresh_at: Instant::now() + retry,
-        });
-    }
-    let server = cache.as_ref().and_then(|c| find_server(&c.data, suffix));
+    let cached = {
+        let cache = BOOTSTRAP.lock().await;
+        cache
+            .as_ref()
+            .filter(|c| c.url == url && Instant::now() < c.refresh_at)
+            .map(|c| find_server(&c.data, suffix))
+    };
+    let server = match cached {
+        Some(server) => server,
+        None => {
+            tracing::info!("Updating RDAP DNS data from {url}");
+            let fetched = fetch_bootstrap(http, url).await;
+            let mut cache = BOOTSTRAP.lock().await;
+            let (data, retry) = match fetched {
+                Ok(data) => {
+                    let services = data
+                        .get("services")
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len);
+                    tracing::info!("RDAP DNS data updated, services: {services}");
+                    (data, Duration::from_secs(7 * 24 * 3600))
+                }
+                Err(e) => {
+                    tracing::info!("Unable to update RDAP DNS data from source: {e:#}");
+                    let previous = cache.take().filter(|c| c.url == url).map(|c| c.data);
+                    let data = previous.unwrap_or_else(|| {
+                        serde_json::from_str(OFFLINE_RDAP_DNS).unwrap_or(Value::Null)
+                    });
+                    (data, Duration::from_secs(24 * 3600))
+                }
+            };
+            let server = find_server(&data, suffix);
+            *cache = Some(Bootstrap {
+                url: url.to_string(),
+                data,
+                refresh_at: Instant::now() + retry,
+            });
+            server
+        }
+    };
     if server.is_none() {
         tracing::debug!("No RDAP server found for TLD {suffix}");
     }
@@ -379,6 +390,24 @@ pub async fn handle(state: &AppState, monitor: &Monitor, bootstrap: &str) -> any
             Ok(())
         }
     }
+}
+
+/// Run `handle` for the monitor in the background, one run per monitor at a time, so RDAP
+/// never sits between a check and its DOWN/UP notification.
+pub(crate) fn spawn(state: &AppState, monitor: &Monitor) {
+    static RUNNING: std::sync::Mutex<BTreeSet<i64>> = std::sync::Mutex::new(BTreeSet::new());
+    if !enabled(monitor) || !RUNNING.lock().is_ok_and(|mut r| r.insert(monitor.id)) {
+        return;
+    }
+    let (state, monitor) = (state.clone(), monitor.clone());
+    tokio::spawn(async move {
+        if let Err(e) = handle(&state, &monitor, IANA_RDAP_DNS).await {
+            tracing::warn!("monitor {}: domain expiry: {e:#}", monitor.id);
+        }
+        if let Ok(mut running) = RUNNING.lock() {
+            running.remove(&monitor.id);
+        }
+    });
 }
 
 #[cfg(test)]

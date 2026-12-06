@@ -19,14 +19,14 @@ pub fn keyword_fields() -> Vec<Field> {
     ]
 }
 
-/// Upstream keyword evaluation: `Ok(msg)` when UP, `Err(msg)` when DOWN.
+/// Upstream keyword evaluation over `data`, searched verbatim: `Ok(msg)` when UP, `Err(msg)`
+/// when DOWN.
 pub fn evaluate(
     status_msg: &str,
-    body: &str,
+    data: &str,
     keyword: &str,
     invert: bool,
 ) -> Result<String, String> {
-    let data = common::keyword_haystack(body);
     let found = data.contains(keyword);
     if found != invert {
         Ok(format!(
@@ -37,7 +37,7 @@ pub fn evaluate(
         Err(format!(
             "{status_msg}, but keyword is {} in [{}]",
             if found { "present" } else { "not" },
-            common::keyword_excerpt(&data)
+            common::keyword_excerpt(data)
         ))
     }
 }
@@ -61,17 +61,16 @@ impl MonitorType for Keyword {
     async fn check(&self, ctx: &CheckContext) -> anyhow::Result<CheckResult> {
         let cfg = &ctx.monitor.config;
         let r = http::request(ctx).await?;
-        let msg = evaluate(
+        match evaluate(
             &r.msg,
-            &r.body,
+            // axios has parsed a JSON body, so upstream searches its compact form
+            &common::keyword_haystack(&r.body),
             cfg_str(cfg, "keyword").unwrap_or(""),
             cfg_bool(cfg, "invertKeyword"),
-        )
-        .map_err(anyhow::Error::msg)?;
-        Ok(CheckResult {
-            tls: r.tls,
-            ..CheckResult::up(msg, Some(r.ping))
-        })
+        ) {
+            Ok(msg) => Ok(r.up(msg)),
+            Err(msg) => Err(r.fail(msg)),
+        }
     }
 }
 
@@ -112,10 +111,10 @@ mod tests {
                 "a".repeat(47)
             ))
         );
-        // JSON bodies are searched in their compact form
+        // the data is searched as given (globalping raw output)
         assert_eq!(
-            evaluate("200 - OK", "{ \"a\" : 1 }", "\"a\":1", false),
-            Ok("200 - OK, keyword is found".into())
+            evaluate("200 - OK", "{ \"a\" : 1 }", "\"a\":1", true),
+            Ok("200 - OK, keyword not found".into())
         );
     }
 
@@ -132,5 +131,29 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.to_string(), "200 - OK, but keyword is not in [Welcome]");
+
+        // JSON bodies are searched in their compact form
+        let url = serve(|_| response("200 OK", "{ \"a\" : 1 }")).await;
+        let r = Keyword
+            .check(&ctx("keyword", &url, json!({"keyword": "\"a\":1"})))
+            .await
+            .unwrap();
+        assert_eq!(r.msg, "200 - OK, keyword is found");
+    }
+
+    #[tokio::test]
+    async fn mismatch_carries_the_saved_response() {
+        use ruptime_plugin::CheckFailure;
+        let url = serve(|_| response("200 OK", "<h1>Welcome</h1>")).await;
+        // upstream stores a success body only with both options on, and keeps it on a mismatch
+        let cfg = json!({"keyword": "Missing", "saveResponse": true});
+        let err = Keyword.check(&ctx("keyword", &url, cfg)).await.unwrap_err();
+        let failure = err.downcast_ref::<CheckFailure>().unwrap();
+        assert_eq!(failure.response.as_deref(), Some("<h1>Welcome</h1>"));
+        let err = Keyword
+            .check(&ctx("keyword", &url, json!({"keyword": "Missing"})))
+            .await
+            .unwrap_err();
+        assert_eq!(err.downcast_ref::<CheckFailure>().unwrap().response, None);
     }
 }

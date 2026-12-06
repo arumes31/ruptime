@@ -7,7 +7,7 @@ use std::time::Duration;
 use base64::Engine;
 use chrono::{DateTime, Utc};
 use ruptime_plugin::TlsInfo;
-use ruptime_plugin::ruptime_core::{Field, JsonMap, Monitor, Proxy};
+use ruptime_plugin::ruptime_core::{CertInfo, Field, JsonMap, Monitor, Proxy};
 use serde_json::Value;
 
 pub const USER_AGENT: &str = concat!("ruptime/", env!("CARGO_PKG_VERSION"));
@@ -198,8 +198,8 @@ pub fn headers_field() -> Field {
 pub fn auth_fields(methods: &[(&str, &str)]) -> Vec<Field> {
     let mut f = vec![
         Field::select("authMethod", "Authentication Method", methods).default_value(""),
-        Field::text("basic_auth_user", "Username").show_when("authMethod", &["basic"]),
-        Field::password("basic_auth_pass", "Password").show_when("authMethod", &["basic"]),
+        Field::text("basic_auth_user", "Username").show_when("authMethod", &["basic", "ntlm"]),
+        Field::password("basic_auth_pass", "Password").show_when("authMethod", &["basic", "ntlm"]),
         Field::password("bearer_token", "Bearer Token").show_when("authMethod", &["bearer"]),
         Field::select(
             "oauth_auth_method",
@@ -218,6 +218,12 @@ pub fn auth_fields(methods: &[(&str, &str)]) -> Vec<Field> {
         Field::text("oauth_scopes", "OAuth Scope").show_when("authMethod", &["oauth2-cc"]),
         Field::text("oauth_audience", "OAuth Audience").show_when("authMethod", &["oauth2-cc"]),
     ];
+    if methods.iter().any(|(v, _)| *v == "ntlm") {
+        f.extend([
+            Field::text("authDomain", "Domain").show_when("authMethod", &["ntlm"]),
+            Field::text("authWorkstation", "Workstation").show_when("authMethod", &["ntlm"]),
+        ]);
+    }
     if methods.iter().any(|(v, _)| *v == "mtls") {
         f.extend([
             Field::textarea("tlsCert", "Cert")
@@ -239,6 +245,7 @@ pub const HTTP_AUTH_METHODS: &[(&str, &str)] = &[
     ("basic", "HTTP Basic Auth"),
     ("bearer", "Bearer Token"),
     ("oauth2-cc", "OAuth2: Client Credentials"),
+    ("ntlm", "NTLM"),
     ("mtls", "mTLS"),
 ];
 
@@ -400,24 +407,6 @@ pub fn reqwest_proxy(p: &Proxy) -> anyhow::Result<reqwest::Proxy> {
     Ok(proxy)
 }
 
-/// mTLS client identity and extra CA from the monitor's PEM settings.
-pub fn apply_mtls(
-    mut b: reqwest::ClientBuilder,
-    cfg: &JsonMap,
-) -> anyhow::Result<reqwest::ClientBuilder> {
-    if let (Some(cert), Some(key)) = (cfg_str(cfg, "tlsCert"), cfg_str(cfg, "tlsKey")) {
-        b = b.identity(reqwest::Identity::from_pem(
-            format!("{cert}\n{key}").as_bytes(),
-        )?);
-    }
-    if let Some(ca) = cfg_str(cfg, "tlsCa") {
-        for c in reqwest::Certificate::from_pem_bundle(ca.as_bytes())? {
-            b = b.add_root_certificate(c);
-        }
-    }
-    Ok(b)
-}
-
 /// Bind to the unspecified address of a family to force IPv4/IPv6 (`ipFamily`).
 pub fn apply_ip_family(b: reqwest::ClientBuilder, cfg: &JsonMap) -> reqwest::ClientBuilder {
     match cfg_str(cfg, "ipFamily") {
@@ -458,8 +447,8 @@ pub fn tls_client_config() -> anyhow::Result<rustls::ClientConfig> {
 
 /// Client config honouring `ignore_tls` and the mTLS PEM settings (`tlsCert`, `tlsKey`, `tlsCa`).
 pub fn tls_config_for(cfg: &JsonMap, ignore_tls: bool) -> anyhow::Result<rustls::ClientConfig> {
+    use rustls::pki_types::CertificateDer;
     use rustls::pki_types::pem::PemObject;
-    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
     let mut roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
@@ -477,6 +466,16 @@ pub fn tls_config_for(cfg: &JsonMap, ignore_tls: bool) -> anyhow::Result<rustls:
     } else {
         builder.with_root_certificates(roots)
     };
+    with_client_auth(builder, cfg)
+}
+
+/// Client certificate from the mTLS PEM settings (`tlsCert`, `tlsKey`), if both are set.
+fn with_client_auth(
+    builder: rustls::ConfigBuilder<rustls::ClientConfig, rustls::client::WantsClientCert>,
+    cfg: &JsonMap,
+) -> anyhow::Result<rustls::ClientConfig> {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
     Ok(match (cfg_str(cfg, "tlsCert"), cfg_str(cfg, "tlsKey")) {
         (Some(cert), Some(key)) => {
             let chain =
@@ -485,6 +484,116 @@ pub fn tls_config_for(cfg: &JsonMap, ignore_tls: bool) -> anyhow::Result<rustls:
         }
         _ => builder.with_no_client_auth(),
     })
+}
+
+/// What `ChainRecorder` saw in the handshake with the monitored host.
+#[derive(Debug)]
+struct SeenChain {
+    /// DER certificates as presented, leaf first.
+    certs: Vec<Vec<u8>>,
+    verified: bool,
+}
+
+/// Certificate verifier for the http check: verifies with the platform verifier (what reqwest
+/// uses by default), remembers the chain `host` presented and whether it verified, and lets an
+/// invalid chain through only when `ignore_tls` is on.
+#[derive(Debug)]
+pub struct ChainRecorder {
+    inner: rustls_platform_verifier::Verifier,
+    host: String,
+    ignore_tls: bool,
+    seen: Mutex<Option<SeenChain>>,
+}
+
+impl ChainRecorder {
+    /// TLS info of the first handshake with the host; `None` when there was none.
+    pub fn tls_info(&self, now: DateTime<Utc>) -> Option<TlsInfo> {
+        let seen = self.seen.lock().ok()?;
+        let seen = seen.as_ref()?;
+        tls_info_from_chain(&seen.certs, seen.verified, now)
+    }
+}
+
+impl rustls::client::danger::ServerCertVerifier for ChainRecorder {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        server_name: &rustls::pki_types::ServerName<'_>,
+        ocsp: &[u8],
+        now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        let res = self
+            .inner
+            .verify_server_cert(end_entity, intermediates, server_name, ocsp, now);
+        // other names are an https proxy or a redirect target; upstream reads the first socket
+        if server_name.to_str().eq_ignore_ascii_case(&self.host)
+            && let Ok(mut seen) = self.seen.lock()
+            && seen.is_none()
+        {
+            *seen = Some(SeenChain {
+                certs: std::iter::once(end_entity)
+                    .chain(intermediates)
+                    .map(|c| c.to_vec())
+                    .collect(),
+                verified: res.is_ok(),
+            });
+        }
+        if self.ignore_tls {
+            Ok(rustls::client::danger::ServerCertVerified::assertion())
+        } else {
+            res
+        }
+    }
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
+}
+
+/// rustls config for the http check of `host` plus the recorder that reports its certificate
+/// chain. `cfg` supplies the mTLS PEM settings (pass an empty map when mTLS is off).
+pub fn recording_tls_config(
+    cfg: &JsonMap,
+    host: &str,
+    ignore_tls: bool,
+) -> anyhow::Result<(rustls::ClientConfig, std::sync::Arc<ChainRecorder>)> {
+    use rustls::pki_types::CertificateDer;
+    use rustls::pki_types::pem::PemObject;
+    let extra_roots = match cfg_str(cfg, "tlsCa") {
+        Some(ca) => CertificateDer::pem_slice_iter(ca.as_bytes()).collect::<Result<Vec<_>, _>>()?,
+        None => vec![],
+    };
+    let recorder = std::sync::Arc::new(ChainRecorder {
+        inner: rustls_platform_verifier::Verifier::new_with_extra_roots(extra_roots, provider())?,
+        // rustls names an IPv6 host without the URL's brackets
+        host: host.trim_matches(['[', ']']).to_string(),
+        ignore_tls,
+        seen: Mutex::new(None),
+    });
+    let builder = rustls::ClientConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()?
+        .dangerous()
+        .with_custom_certificate_verifier(recorder.clone());
+    let mut config = with_client_auth(builder, cfg)?;
+    // a resumed session skips certificate verification, so the recorder would see nothing
+    config.resumption = rustls::client::Resumption::disabled();
+    Ok((config, recorder))
 }
 
 /// Accepts any server certificate (the monitor's "ignore TLS errors" option); signatures are
@@ -534,17 +643,82 @@ impl rustls::client::danger::ServerCertVerifier for NoVerify {
     }
 }
 
-/// Certificate info from a DER peer certificate; `valid` is decided by the caller.
-pub fn tls_info_from_der(der: &[u8], valid: bool, now: DateTime<Utc>) -> Option<TlsInfo> {
+/// One certificate of a chain. `position` is its index in the presented chain (0 = leaf).
+fn cert_info(der: &[u8], position: usize, now: DateTime<Utc>) -> Option<CertInfo> {
+    use sha2::Digest;
+    use x509_parser::extensions::GeneralName;
     let (_, cert) = x509_parser::parse_x509_certificate(der).ok()?;
-    let valid_to = DateTime::<Utc>::from_timestamp(cert.validity().not_after.timestamp(), 0)?;
-    Some(TlsInfo {
-        valid,
+    let time = |t: x509_parser::time::ASN1Time| DateTime::<Utc>::from_timestamp(t.timestamp(), 0);
+    let valid_to = time(cert.validity().not_after)?;
+    let (subject, issuer) = (cert.subject().to_string(), cert.issuer().to_string());
+    // upstream `parseCertificateInfo`: the end of a chain is "self-signed" (leaf) or "root CA"
+    let cert_type = match (position == 0, subject == issuer) {
+        (true, true) => "self-signed",
+        (true, false) => "server",
+        (false, true) => "root CA",
+        (false, false) => "intermediate CA",
+    };
+    let subject_alt_names = cert
+        .subject_alternative_name()
+        .ok()
+        .flatten()
+        .map(|san| {
+            san.value
+                .general_names
+                .iter()
+                .filter_map(|n| match n {
+                    GeneralName::DNSName(d) => Some((*d).to_string()),
+                    GeneralName::IPAddress(ip) => match <[u8; 4]>::try_from(*ip) {
+                        Ok(v4) => Some(std::net::Ipv4Addr::from(v4).to_string()),
+                        Err(_) => <[u8; 16]>::try_from(*ip)
+                            .ok()
+                            .map(|v6| std::net::Ipv6Addr::from(v6).to_string()),
+                    },
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(CertInfo {
+        subject: Some(subject),
+        issuer: Some(issuer),
+        valid_from: time(cert.validity().not_before),
         valid_to: Some(valid_to),
         // dayjs diff(..., "day") truncates toward zero
         days_remaining: Some((valid_to - now).num_seconds() / 86_400),
-        subject: Some(cert.subject().to_string()),
-        issuer: Some(cert.issuer().to_string()),
+        fingerprint256: Some(
+            sha2::Sha256::digest(der)
+                .iter()
+                .map(|b| format!("{b:02X}"))
+                .collect::<Vec<_>>()
+                .join(":"),
+        ),
+        cert_type: cert_type.into(),
+        subject_alt_names,
+    })
+}
+
+/// TLS info from the DER certificates a server presented (leaf first); `valid` is decided by the
+/// caller. `None` when the leaf cannot be parsed.
+pub fn tls_info_from_chain(
+    chain: &[impl AsRef<[u8]>],
+    valid: bool,
+    now: DateTime<Utc>,
+) -> Option<TlsInfo> {
+    let chain: Vec<CertInfo> = chain
+        .iter()
+        .enumerate()
+        .map_while(|(i, der)| cert_info(der.as_ref(), i, now))
+        .collect();
+    let leaf = chain.first()?.clone();
+    Some(TlsInfo {
+        valid,
+        valid_to: leaf.valid_to,
+        days_remaining: leaf.days_remaining,
+        subject: leaf.subject,
+        issuer: leaf.issuer,
+        fingerprint256: leaf.fingerprint256,
+        chain,
     })
 }
 

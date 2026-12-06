@@ -26,8 +26,12 @@ impl Notifier for Bale {
     }
     fn fields(&self) -> Vec<Field> {
         vec![
-            Field::password("baleBotToken", "Bot Token").required(),
-            Field::text("baleChatID", "Chat ID").required(),
+            Field::password("baleBotToken", "Bot Token")
+                .required()
+                .help("You can get a token from https://ble.ir/BotFather."),
+            Field::text("baleChatID", "Chat ID").required().help(
+                "Support Direct Chat / Group / Channel's Chat ID. You can get your chat ID by sending a message to the bot and going to this URL to view the chat_id: https://tapi.bale.ai/bot<YOUR BOT TOKEN HERE>/getUpdates (use chat.id of the last message or channel_post in the result).",
+            ),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {

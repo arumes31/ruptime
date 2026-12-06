@@ -25,7 +25,9 @@ impl Notifier for Evolution {
             Field::text("evolutionRecipient", "Phone Number / Contact ID / Group ID").required(),
             Field::bool("evolutionUseCustomMessage", "Custom Message (optional)")
                 .help("Leave empty to use the default message."),
-            Field::textarea("evolutionCustomMessage", "Custom Message"),
+            Field::textarea("evolutionCustomMessage", "Custom Message")
+                .required()
+                .show_when("evolutionUseCustomMessage", &["true"]),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {

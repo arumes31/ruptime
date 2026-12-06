@@ -108,7 +108,9 @@ impl Notifier for GoogleChat {
                 "googleChatUseTemplate",
                 "Template plain text instead of using cards",
             ),
-            Field::textarea("googleChatTemplate", "Message Template"),
+            Field::textarea("googleChatTemplate", "Message Template")
+                .required()
+                .show_when("googleChatUseTemplate", &["true"]),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {

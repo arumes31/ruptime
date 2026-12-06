@@ -36,9 +36,13 @@ impl Notifier for Vkteams {
                 "Message Format",
                 &[("plain", "Plain Text"), ("MarkdownV2", "MarkdownV2"), ("HTML", "HTML")],
             )
+            .required()
             .default_value("plain")
-            .help("For message styling, VKTeams supports plain text, MarkdownV2, and HTML formatting."),
-            Field::textarea("vkteamsTemplate", "Message Template"),
+            .help("For message styling, VKTeams supports plain text, MarkdownV2, and HTML formatting.")
+            .show_when("vkteamsUseTemplate", &["true"]),
+            Field::textarea("vkteamsTemplate", "Message Template")
+                .required()
+                .show_when("vkteamsUseTemplate", &["true"]),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {

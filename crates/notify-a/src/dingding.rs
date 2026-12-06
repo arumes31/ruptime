@@ -59,8 +59,16 @@ impl Notifier for Dingding {
             )
             .required()
             .default_value("nobody"),
-            Field::json("mobileList", "Mobile list").placeholder("Enter a list of mobile").default_value(json!([])),
-            Field::json("userList", "User ID list").placeholder("Enter a list of userId").default_value(json!([])),
+            Field::json("mobileList", "Mobile list")
+                .required()
+                .placeholder("Enter a list of mobile")
+                .default_value(json!([]))
+                .show_when("mentioning", &["specify-mobiles"]),
+            Field::json("userList", "User ID list")
+                .required()
+                .placeholder("Enter a list of userId")
+                .default_value(json!([]))
+                .show_when("mentioning", &["specify-users"]),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {

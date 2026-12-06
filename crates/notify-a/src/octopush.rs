@@ -79,13 +79,20 @@ async fn send_to(
 ) -> anyhow::Result<String> {
     match cfg_str(config, "octopushVersion").as_str() {
         "2" | "" => {
-            let data = json!({
+            let mut data = json!({
                 "recipients": [{"phone_number": config.get("octopushPhoneNumber")}],
                 "text": ascii(&ctx.msg),
-                "type": config.get("octopushSMSType"),
                 "purpose": "alert",
-                "sender": config.get("octopushSenderName"),
             });
+            // unset values are left out (JSON.stringify drops undefined)
+            for (k, key) in [
+                ("type", "octopushSMSType"),
+                ("sender", "octopushSenderName"),
+            ] {
+                if let Some(v) = config.get(key).filter(|v| !v.is_null()) {
+                    data[k] = v.clone();
+                }
+            }
             let req = ctx
                 .http
                 .post(url_v2)
@@ -209,5 +216,17 @@ mod tests {
                 && q.contains(&("sms_type".into(), "XXX".into()))
         );
         assert_eq!(e.as_deref(), Some(r#"Octopush error {"error_code":"101"}"#));
+    }
+    #[tokio::test]
+    async fn v2_omits_unset_type_and_sender() {
+        let m = mock(200, "{}").await;
+        let c = cfg(
+            json!({"octopushAPIKey": "k", "octopushLogin": "l", "octopushPhoneNumber": "+33600000000"}),
+        );
+        send_to(&m.url, "", &c, &test_ctx()).await.ok();
+        assert_eq!(
+            m.one().json(),
+            json!({"recipients": [{"phone_number": "+33600000000"}], "text": "Test message", "purpose": "alert"})
+        );
     }
 }

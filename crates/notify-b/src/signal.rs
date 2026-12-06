@@ -1,7 +1,9 @@
 //! Notification provider `signal`. Upstream: server/notification-providers/signal.js
 //! Posts to a signal-cli REST API (`/v2/send`), like upstream; no local process is spawned.
 use ruptime_plugin::async_trait::async_trait;
-use ruptime_plugin::notify_util::{SENT, cfg_bool, cfg_str, post_json, render_template};
+use ruptime_plugin::notify_util::{
+    SENT, cfg_bool, cfg_str, cfg_template, post_json, render_template,
+};
 use ruptime_plugin::ruptime_core::{Field, JsonMap};
 use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::{Value, json};
@@ -31,12 +33,14 @@ impl Notifier for Signal {
                 "If enabled, the message will be sent using a custom template. You can use Liquid templating to customize the notification format.",
             ),
             Field::textarea("signalTemplate", "Message Template")
+                .required()
+                .show_when("signalUseTemplate", &["true"])
                 .placeholder("Signal Alert{% if monitorJSON %} - {{ monitorJSON['name'] }}{% endif %}\n\n{{ msg }}"),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
         let message = if cfg_bool(config, "signalUseTemplate") {
-            render_template(&cfg_str(config, "signalTemplate"), ctx)?
+            render_template(&cfg_template(config, "signalTemplate")?, ctx)?
         } else {
             ctx.msg.clone()
         };
@@ -94,5 +98,18 @@ mod tests {
         );
         Signal.send(&c, &ctx_down()).await.ok();
         assert_eq!(m.one().json()["message"], "🔴 Down My Site");
+    }
+    #[tokio::test]
+    async fn empty_template_is_an_error() {
+        let m = mock(201, "").await;
+        let c = cfg(
+            json!({"signalURL": m.url, "signalNumber": "+491", "signalRecipients": "g", "signalUseTemplate": true}),
+        );
+        let e = Signal.send(&c, &ctx_down()).await.err();
+        assert_eq!(
+            e.map(|e| e.to_string()).as_deref(),
+            Some("The message template is empty")
+        );
+        assert!(m.reqs().is_empty());
     }
 }

@@ -41,7 +41,12 @@ impl Notifier for Squadcast {
             let mut tags = JsonMap::new();
             tags.insert("AlertAddress".into(), json!(extract_address(Some(m))));
             for t in &m.tags {
-                tags.insert(t.name.clone(), json!({"value": t.value, "color": t.color}));
+                let mut tag = json!({"value": t.value});
+                // a tag without colour (null upstream) carries no `color`
+                if !t.color.is_empty() {
+                    tag["color"] = json!(t.color);
+                }
+                tags.insert(t.name.clone(), tag);
             }
             data.insert("tags".into(), Value::Object(tags));
         }
@@ -107,5 +112,20 @@ mod tests {
             (u["message"].as_str(), u["status"].as_str()),
             (Some("My Site is UP"), Some("resolve"))
         );
+    }
+    #[tokio::test]
+    async fn tag_without_color_has_no_color_key() {
+        let m = mock(200, "{}").await;
+        let c = cfg(json!({"squadcastWebhookURL": m.url}));
+        let mut ctx = ctx_down();
+        if let Some(mon) = ctx.monitor.as_mut() {
+            mon.tags = vec![MonitorTag {
+                name: "env".into(),
+                value: "prod".into(),
+                ..Default::default()
+            }];
+        }
+        Squadcast.send(&c, &ctx).await.ok();
+        assert_eq!(m.one().json()["tags"]["env"], json!({"value": "prod"}));
     }
 }

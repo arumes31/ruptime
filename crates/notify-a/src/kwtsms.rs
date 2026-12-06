@@ -32,27 +32,21 @@ fn parse_numbers(value: &str) -> Vec<String> {
     out
 }
 
-/// Characters upstream strips with `\p{Extended_Pictographic}`, `\p{Emoji_Modifier}`, `\p{Regional_Indicator}`,
-/// `\p{Variation_Selector}`, `\p{Cf}` and U+20E3.
-/// shortcut: hand-written ranges cover the emoji blocks and common format chars, not every Unicode property member;
-/// switch to a Unicode-property regex if SMS texts show leftovers.
-fn is_stripped(c: char) -> bool {
-    matches!(c as u32,
-        0x00A9 | 0x00AE | 0x203C | 0x2049 | 0x2122 | 0x2139 | 0x2194..=0x21AA | 0x231A..=0x23FF | 0x24C2
-        | 0x25AA..=0x25FE | 0x2600..=0x27BF | 0x2934 | 0x2935 | 0x2B05..=0x2B55 | 0x3030 | 0x303D | 0x3297 | 0x3299
-        | 0x1F000..=0x1FAFF | 0x1FC00..=0x1FFFD
-        // variation selectors
-        | 0xFE00..=0xFE0F | 0xE0100..=0xE01EF
-        // Cf (format) characters
-        | 0x00AD | 0x0600..=0x0605 | 0x061C | 0x06DD | 0x070F | 0x0890 | 0x0891 | 0x08E2 | 0x180E
-        | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2064 | 0x2066..=0x206F | 0xFEFF | 0xFFF9..=0xFFFB
-        | 0x110BD | 0x110CD | 0x1D173..=0x1D17A | 0xE0001 | 0xE0020..=0xE007F
-        | 0x20E3)
+/// Characters upstream strips, by Unicode property.
+fn stripped() -> &'static regex::Regex {
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        #[expect(clippy::expect_used, reason = "constant pattern, covered by tests")]
+        regex::Regex::new(
+            r"[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\p{Variation_Selector}\p{Cf}\x{20E3}]",
+        )
+        .expect("valid pattern")
+    });
+    &RE
 }
 
 /// Remove emoji and invisible characters (emoji would switch the SMS to 70-char Unicode pages).
 fn clean_message(msg: &str) -> String {
-    let s: String = msg.chars().filter(|c| !is_stripped(*c)).collect();
+    let s = stripped().replace_all(msg, "");
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
@@ -252,5 +246,15 @@ mod tests {
     #[test]
     fn clean_message_collapses_whitespace() {
         assert_eq!(clean_message("  [✅ Up]   a\u{200B}b  "), "[Up] ab");
+    }
+    #[test]
+    fn clean_message_strips_by_unicode_property() {
+        // emoji (with modifier, ZWJ, variation selector, keycap, flag) and format characters go
+        assert_eq!(
+            clean_message("a🔴b👍🏽c👨\u{200D}👩d❤\u{FE0F}e1\u{20E3}f🇦🇹g©h\u{00AD}i"),
+            "abcde1fghi"
+        );
+        // symbols that are not Extended_Pictographic stay
+        assert_eq!(clean_message("✓ ⏎ → € ± № x"), "✓ ⏎ → € ± № x");
     }
 }

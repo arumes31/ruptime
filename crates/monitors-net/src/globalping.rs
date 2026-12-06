@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use ruptime_plugin::async_trait::async_trait;
-use ruptime_plugin::ruptime_core::{Field, Monitor};
+use ruptime_plugin::ruptime_core::{CertInfo, Field, Monitor};
 use ruptime_plugin::{CheckContext, CheckResult, MonitorType, TlsInfo};
 use serde_json::{Map, Value, json};
 
@@ -82,6 +82,22 @@ pub fn format_too_many_requests(has_token: bool) -> String {
     }
 }
 
+/// Target host of ping/dns: the type's own `hostname` field, else the common column (monitors
+/// saved before the field existed).
+fn target_host(m: &Monitor) -> anyhow::Result<&str> {
+    match cfg_str(&m.config, "hostname").map(str::trim) {
+        Some(h) if !h.is_empty() => Ok(h),
+        _ => common::hostname(m),
+    }
+}
+
+/// Port from the type's own `port` field, else the common column.
+fn target_port(m: &Monitor) -> Option<i64> {
+    cfg_num(&m.config, "port")
+        .map(|p| p as i64)
+        .or(m.port.map(i64::from))
+}
+
 fn ip_version(m: &Monitor, opts: &mut Map<String, Value>) {
     match cfg_str(&m.config, "ipFamily") {
         Some("ipv4") => opts.insert("ipVersion".into(), json!(4)),
@@ -103,7 +119,11 @@ fn base(kind: &str, target: &str, m: &Monitor, measurement: Map<String, Value>) 
 
 pub fn ping_options(m: &Monitor) -> anyhow::Result<Value> {
     let cfg = &m.config;
-    let protocol = cfg_str(cfg, "protocol").unwrap_or("ICMP");
+    // the form keeps one `protocol` key for all subtypes; a value left from another one means the default
+    let protocol = match cfg_str(cfg, "protocol") {
+        Some("TCP") => "TCP",
+        _ => "ICMP",
+    };
     let mut o = Map::new();
     o.insert(
         "packets".into(),
@@ -111,18 +131,19 @@ pub fn ping_options(m: &Monitor) -> anyhow::Result<Value> {
     );
     o.insert("protocol".into(), json!(protocol));
     if protocol == "TCP"
-        && let Some(p) = m.port
+        && let Some(p) = target_port(m)
     {
         o.insert("port".into(), json!(p));
     }
     ip_version(m, &mut o);
-    Ok(base("ping", common::hostname(m)?, m, o))
+    Ok(base("ping", target_host(m)?, m, o))
 }
 
 /// `auth_header` is computed by the caller (oauth needs I/O).
 pub fn http_options(m: &Monitor, auth_header: Option<String>) -> anyhow::Result<(Value, String)> {
     let cfg = &m.config;
-    let mut url = url::Url::parse(m.url.as_deref().unwrap_or(""))?;
+    let raw_url = cfg_str(cfg, "url").or(m.url.as_deref()).unwrap_or("");
+    let mut url = url::Url::parse(raw_url)?;
     let protocol = if cfg_str(cfg, "protocol") == Some("HTTP2") {
         "HTTP2".to_string()
     } else {
@@ -174,16 +195,17 @@ pub fn dns_options(m: &Monitor) -> anyhow::Result<Value> {
         "query".into(),
         json!({ "type": cfg_str(cfg, "dns_resolve_type").unwrap_or("A") }),
     );
-    o.insert("port".into(), json!(m.port.unwrap_or(53)));
-    o.insert(
-        "protocol".into(),
-        json!(cfg_str(cfg, "protocol").unwrap_or("UDP")),
-    );
+    o.insert("port".into(), json!(target_port(m).unwrap_or(53)));
+    let protocol = match cfg_str(cfg, "protocol") {
+        Some("TCP") => "TCP",
+        _ => "UDP",
+    };
+    o.insert("protocol".into(), json!(protocol));
     ip_version(m, &mut o);
     if let Some(r) = cfg_str(cfg, "dns_resolve_server") {
         o.insert("resolver".into(), json!(r));
     }
-    Ok(base("dns", common::hostname(m)?, m, o))
+    Ok(base("dns", target_host(m)?, m, o))
 }
 
 fn first_result(measurement: &Value) -> anyhow::Result<(&Value, &Value)> {
@@ -242,13 +264,38 @@ fn tls_info(
             .map(common::js_display)
             .or_else(|| (!v.is_null()).then(|| common::js_display(v)))
     };
-    Ok(Some(TlsInfo {
-        valid: authorized,
+    let time = |v: &Value| {
+        v.as_str()
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map(|d| d.with_timezone(&Utc))
+    };
+    // the API reports the leaf only
+    let leaf = CertInfo {
+        subject: name(&tls["subject"]),
+        issuer: name(&tls["issuer"]),
+        valid_from: time(&tls["createdAt"]),
         valid_to,
         days_remaining: valid_to
             .map(|t| ((t - now).num_milliseconds() as f64 / 86_400_000.0).round() as i64),
-        subject: name(&tls["subject"]),
-        issuer: name(&tls["issuer"]),
+        fingerprint256: tls["fingerprint256"].as_str().map(String::from),
+        cert_type: "server".into(),
+        subject_alt_names: tls["subject"]["alt"]
+            .as_str()
+            .map(|alt| {
+                alt.split(", ")
+                    .map(|n| n.replace("DNS:", "").replace("IP Address:", ""))
+                    .collect()
+            })
+            .unwrap_or_default(),
+    };
+    Ok(Some(TlsInfo {
+        valid: authorized,
+        valid_to,
+        days_remaining: leaf.days_remaining,
+        subject: leaf.subject.clone(),
+        issuer: leaf.issuer.clone(),
+        fingerprint256: leaf.fingerprint256.clone(),
+        chain: vec![leaf],
     }))
 }
 
@@ -309,7 +356,12 @@ pub async fn process_http(
     })
 }
 
-pub fn process_dns(m: &Monitor, measurement: &Value) -> anyhow::Result<CheckResult> {
+/// `last_result` is the previous `dns_last_result` (`CheckContext.state`).
+pub fn process_dns(
+    m: &Monitor,
+    measurement: &Value,
+    last_result: Option<&str>,
+) -> anyhow::Result<CheckResult> {
     let cfg = &m.config;
     let (probe, result) = first_result(measurement)?;
     if result["status"] == "failed" {
@@ -331,6 +383,8 @@ pub fn process_dns(m: &Monitor, measurement: &Value) -> anyhow::Result<CheckResu
         }
         None => true,
     };
+    // upstream writes dns_last_result when it changed, before the match verdict
+    let state = (last_result != Some(msg.as_str())).then(|| Value::String(msg.clone()));
     let ping = result
         .pointer("/timings/total")
         .and_then(Value::as_f64)
@@ -344,7 +398,10 @@ pub fn process_dns(m: &Monitor, measurement: &Value) -> anyhow::Result<CheckResu
     if !matched {
         anyhow::bail!(format_response(probe, &format!("No record matched. {msg}")));
     }
-    Ok(CheckResult::up(format_response(probe, &msg), Some(ping)))
+    Ok(CheckResult {
+        state,
+        ..CheckResult::up(format_response(probe, &msg), Some(ping))
+    })
 }
 
 async fn create(
@@ -425,7 +482,9 @@ impl MonitorType for Globalping {
         "Globalping"
     }
     fn common(&self) -> &'static [&'static str] {
-        &["url", "hostname", "port"]
+        // url/hostname/port depend on the subtype, so they are fields of this type (below) and
+        // the common columns are only read for monitors saved before that
+        &[]
     }
     fn fields(&self) -> Vec<Field> {
         let dns_types: Vec<(&str, &str)> = [
@@ -439,22 +498,40 @@ impl MonitorType for Globalping {
             Field::select("subtype", "Monitor Subtype", &[("ping", "Ping"), ("http", "HTTP(s)"), ("dns", "DNS")])
                 .required()
                 .default_value("ping"),
+            Field::text("hostname", "Hostname")
+                .required()
+                .help("The public IP or hostname of the target")
+                .show_when("subtype", &["ping", "dns"]),
+            Field::url("url", "URL")
+                .required()
+                .help("The public IP or hostname of the target")
+                .show_when("subtype", &["http"]),
+            Field::number("port", "Port")
+                .help("ping: used with the TCP protocol (default 80); dns: resolver port (default 53)")
+                .show_when("subtype", &["ping", "dns"]),
             Field::text("location", "Location")
                 .required()
                 .default_value("world")
                 .help("Probe location, e.g. a country, city, ASN or cloud region; combine filters with +, e.g. amazon+germany."),
             common::ip_family_field(),
-            Field::select(
-                "protocol",
-                "Protocol",
-                &[("ICMP", "ICMP (ping)"), ("TCP", "TCP (ping, dns)"), ("UDP", "UDP (dns)"), ("", "Auto Select (http)"), ("HTTP2", "HTTP2 (http)")],
-            ),
+            // one key, offered per subtype as upstream
+            Field::select("protocol", "Protocol", &[("ICMP", "ICMP"), ("TCP", "TCP")])
+                .required()
+                .default_value("ICMP")
+                .show_when("subtype", &["ping"]),
+            Field::select("protocol", "Protocol", &[("", "Auto Select"), ("HTTP2", "HTTP2")])
+                .show_when("subtype", &["http"]),
+            Field::select("protocol", "Protocol", &[("UDP", "UDP"), ("TCP", "TCP")])
+                .required()
+                .show_when("subtype", &["dns"]),
             Field::number("ping_count", "Max Packets").default_value(3).show_when("subtype", &["ping"]),
             Field::text("dns_resolve_server", "Resolver Server(s)").show_when("subtype", &["http", "dns"]),
             Field::select("dns_resolve_type", "Resource Record Type", &dns_types).default_value("A").show_when("subtype", &["dns"]),
             Field::text("keyword", "Keyword").help("dns: record value match (regex); http: keyword in the response"),
             Field::bool("invertKeyword", "Invert Keyword").default_value(false).show_when("subtype", &["http"]),
-            common::http_method_field().show_when("subtype", &["http"]),
+            Field::select("method", "Method", &[("HEAD", "HEAD"), ("GET", "GET"), ("OPTIONS", "OPTIONS")])
+                .default_value("GET")
+                .show_when("subtype", &["http"]),
             common::headers_field().show_when("subtype", &["http"]),
             Field::bool("cacheBust", "Cache Buster").default_value(false).show_when("subtype", &["http"]),
         ];
@@ -495,7 +572,7 @@ impl MonitorType for Globalping {
         })??;
         match subtype {
             "http" => process_http(m, &protocol, &measurement, ctx.now).await,
-            "dns" => process_dns(m, &measurement),
+            "dns" => process_dns(m, &measurement, ctx.state.as_ref().and_then(Value::as_str)),
             _ => process_ping(&measurement),
         }
     }
@@ -630,18 +707,119 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn http_keyword_is_searched_in_the_raw_output() {
+        let mut m = monitor(json!({"keyword": "\"a\" : 1"}));
+        m.accepted_statuscodes = vec!["200-299".into()];
+        let measurement = json!({"results": [{"probe": probe(), "result": {"status": "finished", "statusCode": 200,
+            "statusCodeName": "OK", "rawOutput": "{ \"a\" : 1 }", "timings": {"total": 5}}}]});
+        let r = process_http(&m, "HTTPS", &measurement, Utc::now())
+            .await
+            .unwrap();
+        assert!(r.msg.ends_with("200 - OK, keyword is found"), "{}", r.msg);
+    }
+
+    #[tokio::test]
+    async fn http_tls_info() {
+        let mut m = monitor(json!({}));
+        m.accepted_statuscodes = vec!["200-299".into()];
+        let measurement = json!({"results": [{"probe": probe(), "result": {"status": "finished", "statusCode": 200,
+            "statusCodeName": "OK", "rawOutput": "", "timings": {"total": 5},
+            "tls": {"authorized": true, "createdAt": "2026-01-01T00:00:00.000Z", "expiresAt": "2036-01-01T00:00:00.000Z",
+                    "subject": {"CN": "example.com", "alt": "DNS:example.com, DNS:www.example.com"},
+                    "issuer": {"CN": "Test CA"}, "fingerprint256": "AA:BB"}}}]});
+        let tls = process_http(&m, "HTTPS", &measurement, Utc::now())
+            .await
+            .unwrap()
+            .tls
+            .unwrap();
+        assert!(tls.valid);
+        assert_eq!(tls.fingerprint256.as_deref(), Some("AA:BB"));
+        assert_eq!(tls.chain.len(), 1);
+        assert_eq!(
+            tls.chain[0].subject_alt_names,
+            ["example.com", "www.example.com"]
+        );
+        assert!(tls.chain[0].valid_from.is_some());
+    }
+
+    #[test]
+    fn target_fields_with_fallback_to_the_common_columns() {
+        // new monitors: the type's own fields
+        let m = monitor(json!({"hostname": "example.org", "port": 5353, "protocol": "TCP"}));
+        let dns = dns_options(&m).unwrap();
+        assert_eq!(dns["target"], "example.org");
+        assert_eq!(dns["measurementOptions"]["port"], 5353);
+        assert_eq!(dns["measurementOptions"]["protocol"], "TCP");
+        let ping = ping_options(&m).unwrap();
+        assert_eq!(ping["target"], "example.org");
+        assert_eq!(ping["measurementOptions"]["port"], 5353);
+        let m = monitor(json!({"url": "http://example.org/x"}));
+        let (http, protocol) = http_options(&m, None).unwrap();
+        assert_eq!(http["target"], "example.org");
+        assert_eq!(protocol, "HTTP");
+
+        // monitors saved before: the common columns
+        let mut m = monitor(json!({"protocol": "UDP"}));
+        m.hostname = Some("old.example".into());
+        m.port = Some(54);
+        let dns = dns_options(&m).unwrap();
+        assert_eq!(dns["target"], "old.example");
+        assert_eq!(dns["measurementOptions"]["port"], 54);
+        // a protocol left over from another subtype falls back to the subtype's default
+        assert_eq!(
+            ping_options(&m).unwrap()["measurementOptions"]["protocol"],
+            "ICMP"
+        );
+        assert!(ping_options(&monitor(json!({}))).is_err());
+    }
+
+    #[test]
+    fn form_fields_depend_on_the_subtype() {
+        assert!(Globalping.common().is_empty());
+        let fields = Globalping.fields();
+        let shown_for = |key: &str| -> Vec<Vec<String>> {
+            fields
+                .iter()
+                .filter(|f| f.key == key)
+                .map(|f| {
+                    f.show_when
+                        .as_ref()
+                        .map(|c| c.values.clone())
+                        .unwrap_or_default()
+                })
+                .collect()
+        };
+        assert_eq!(shown_for("hostname"), [["ping", "dns"]]);
+        assert_eq!(shown_for("url"), [["http"]]);
+        assert_eq!(shown_for("protocol"), [["ping"], ["http"], ["dns"]]);
+        let method = fields.iter().find(|f| f.key == "method").unwrap();
+        let json = serde_json::to_value(method).unwrap();
+        let options: Vec<&str> = json["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["value"].as_str().unwrap())
+            .collect();
+        assert_eq!(options, ["HEAD", "GET", "OPTIONS"]);
+    }
+
     #[test]
     fn dns_results() {
         let m = monitor(json!({"keyword": "^93\\."}));
         let measurement = json!({"results": [{"probe": probe(), "result": {"status": "finished",
             "answers": [{"value": "93.184.216.34"}], "timings": {"total": 25}}}]});
-        let r = process_dns(&m, &measurement).unwrap();
+        let r = process_dns(&m, &measurement, None).unwrap();
         assert_eq!(
             r.msg,
             "Ashburn (VA), US, NA, Amazon.com (AS14618), (aws-us-east-1) : 93.184.216.34"
         );
+        // dns_last_result is stored when it changed
+        assert_eq!(r.state, Some(json!("93.184.216.34")));
+        let r = process_dns(&m, &measurement, Some("93.184.216.34")).unwrap();
+        assert_eq!(r.state, None);
         let m = monitor(json!({"keyword": "^1\\."}));
-        let err = process_dns(&m, &measurement).unwrap_err();
+        let err = process_dns(&m, &measurement, None).unwrap_err();
         assert_eq!(
             err.to_string(),
             "Ashburn (VA), US, NA, Amazon.com (AS14618), (aws-us-east-1) : No record matched. 93.184.216.34"

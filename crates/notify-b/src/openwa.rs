@@ -51,6 +51,8 @@ impl Notifier for Openwa {
             Field::bool("openwaUseCustomMessage", "Custom Message (optional)")
                 .help("Leave empty to use the default message."),
             Field::textarea("openwaCustomMessage", "Custom Message (optional)")
+                .required()
+                .show_when("openwaUseCustomMessage", &["true"])
                 .placeholder("[{{ name }}] [{{ status }}]\n{{ msg }}"),
         ]
     }

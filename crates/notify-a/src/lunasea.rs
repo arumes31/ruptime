@@ -66,8 +66,8 @@ impl Notifier for Lunasea {
             )
             .required()
             .default_value("device"),
-            Field::text("lunaseaDevice", "Device ID").help("Used when Target is Device ID"),
-            Field::text("lunaseaUserID", "User ID").help("Used when Target is User ID"),
+            Field::text("lunaseaDevice", "Device ID").show_when("lunaseaTarget", &["device", ""]),
+            Field::text("lunaseaUserID", "User ID").show_when("lunaseaTarget", &["user"]),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {

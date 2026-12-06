@@ -14,6 +14,7 @@ pub mod json_query;
 mod jsonata;
 pub mod keyword;
 pub mod manual;
+mod ntlm;
 pub mod ntp;
 pub mod ping;
 pub mod port;

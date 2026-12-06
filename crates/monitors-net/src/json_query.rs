@@ -69,12 +69,11 @@ impl MonitorType for JsonQuery {
     }
     async fn check(&self, ctx: &CheckContext) -> anyhow::Result<CheckResult> {
         let r = http::request(ctx).await?;
-        let data = serde_json::from_str(&r.body).unwrap_or(Value::String(r.body));
-        let msg = check_query(data, &ctx.monitor.config).await?;
-        Ok(CheckResult {
-            tls: r.tls,
-            ..CheckResult::up(msg, Some(r.ping))
-        })
+        let data = serde_json::from_str(&r.body).unwrap_or_else(|_| Value::String(r.body.clone()));
+        match check_query(data, &ctx.monitor.config).await {
+            Ok(msg) => Ok(r.up(msg)),
+            Err(e) => Err(r.fail(e.to_string())),
+        }
     }
 }
 

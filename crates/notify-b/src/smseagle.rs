@@ -14,6 +14,10 @@ const MSG_TYPES: &[(&str, &str)] = &[
     ("smseagle-tts-advanced", "Text-to-speech Advanced call"),
 ];
 
+/// `smseagleApiType` values of each form variant; a config without the key is APIv1.
+const V1: &[&str] = &["smseagle-apiv1", ""];
+const V2: &[&str] = &["smseagle-apiv2"];
+
 /// JS `String(value)`: missing values become "undefined".
 fn js_string(v: Option<&Value>) -> String {
     match v {
@@ -241,28 +245,42 @@ impl Notifier for Smseagle {
                 ],
             )
             .default_value("smseagle-to")
-            .help("APIv1 only"),
+            .show_when("smseagleApiType", V1),
             Field::text(
                 "smseagleRecipient",
                 "Recipient(s) (multiple must be separated with comma)",
             )
-            .help("APIv1 only"),
+            .required()
+            .show_when("smseagleApiType", V1),
             Field::text("smseagleRecipientTo", "Phone number(s)")
-                .help("APIv2 only. Multiple must be separated with comma"),
+                .help("Multiple must be separated with comma")
+                .show_when("smseagleApiType", V2),
             Field::text("smseagleRecipientGroup", "Phonebook group ID(s)")
-                .help("APIv2 only. Multiple must be separated with comma"),
+                .help("Multiple must be separated with comma")
+                .show_when("smseagleApiType", V2),
             Field::text("smseagleRecipientContact", "Phonebook contact ID(s)")
-                .help("APIv2 only. Multiple must be separated with comma"),
+                .help("Multiple must be separated with comma")
+                .show_when("smseagleApiType", V2),
             Field::number(
                 "smseaglePriority",
                 "Message priority (0-9, highest priority = 9)",
             )
             .placeholder("0"),
             Field::bool("smseagleEncoding", "Send as Unicode (default=GSM-7)"),
+            // upstream's APIv1 form also hides priority/encoding for calls and the message type for
+            // phonebook recipients; those depend on two fields, which one condition key cannot say
             Field::select("smseagleMsgType", "Message type", MSG_TYPES)
                 .default_value("smseagle-sms"),
-            Field::number("smseagleDuration", "Duration (in seconds)").placeholder("10"),
-            Field::number("smseagleTtsModel", "Text-to-speech model ID").placeholder("1"),
+            Field::number("smseagleDuration", "Duration (in seconds)")
+                .placeholder("10")
+                .show_when(
+                    "smseagleMsgType",
+                    &["smseagle-ring", "smseagle-tts", "smseagle-tts-advanced"],
+                ),
+            Field::number("smseagleTtsModel", "Text-to-speech model ID")
+                .required()
+                .placeholder("1")
+                .show_when("smseagleMsgType", &["smseagle-tts-advanced"]),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {

@@ -8,7 +8,9 @@
 use std::fmt::Write as _;
 
 use liquid::ObjectView;
-use liquid::model::{DisplayCow, KString, KStringCow, State, Value as LValue, ValueView};
+use liquid::model::{
+    ArrayView, DisplayCow, KString, KStringCow, State, Value as LValue, ValueView,
+};
 use reqwest::{RequestBuilder, Response};
 use ruptime_core::{Heartbeat, JsonMap, Monitor, Status};
 use serde_json::{Value, json};
@@ -66,10 +68,65 @@ fn extract_address_json(m: &Value) -> String {
     }
 }
 
-/// Upstream `monitorJSON` shape: type-specific config keys at top level plus the common columns
-/// under upstream's names (`maxretries`, `retryInterval`, `ignoreTls`, ...).
+/// Keys upstream's `monitor.toJSON(preloadData, false)` leaves out (server/model/monitor.js). Every
+/// secret field of the ruptime monitor types is among them.
+pub const SENSITIVE_MONITOR_KEYS: &[&str] = &[
+    "headers",
+    "body",
+    "grpcBody",
+    "grpcMetadata",
+    "basic_auth_user",
+    "basic_auth_pass",
+    "oauth_client_id",
+    "oauth_client_secret",
+    "oauth_token_url",
+    "oauth_scopes",
+    "oauth_audience",
+    "oauth_auth_method",
+    "bearer_token",
+    "gamedigToken",
+    "pushToken",
+    "databaseConnectionString",
+    "radiusUsername",
+    "radiusPassword",
+    "radiusSecret",
+    "mqttUsername",
+    "mqttPassword",
+    "mqttWebsocketPath",
+    "authWorkstation",
+    "authDomain",
+    "tlsCa",
+    "tlsCert",
+    "tlsKey",
+    "kafkaProducerSaslOptions",
+    "rabbitmqUsername",
+    "rabbitmqPassword",
+    "sshUsername",
+    "sshPassword",
+    "sshPrivateKey",
+    "sshPassphrase",
+];
+
+/// Group part of a monitor's path ("Group / Sub"), `None` for a top-level monitor. Only the
+/// trailing " / <name>" is cut off, so a " / " inside the monitor name stays intact.
+pub fn group_path(m: &Monitor) -> Option<&str> {
+    m.path_name
+        .as_deref()?
+        .strip_suffix(m.name.as_str())?
+        .strip_suffix(" / ")
+        .filter(|g| !g.is_empty())
+}
+
+/// Upstream `monitorJSON` shape (`monitor.toJSON(preloadData, false)`): type-specific config keys at
+/// top level plus the common columns under upstream's names (`maxretries`, `retryInterval`,
+/// `ignoreTls`, ...), without the sensitive keys.
 pub fn monitor_json(m: &Monitor) -> Value {
     let mut o = m.config.clone();
+    // shortcut: ancestors come from the joined path, so a group named "A / B" becomes two elements.
+    let mut path: Vec<&str> = group_path(m)
+        .map(|g| g.split(" / ").collect())
+        .unwrap_or_default();
+    path.push(&m.name);
     let tags: Vec<Value> = m
         .tags
         .iter()
@@ -96,14 +153,17 @@ pub fn monitor_json(m: &Monitor) -> Value {
         "upsideDown": m.upside_down,
         "accepted_statuscodes": m.accepted_statuscodes,
         "proxyId": m.proxy_id,
-        "pushToken": m.push_token,
         "notificationIDList": m.notification_ids,
         "tags": tags,
-        "path": m.path_name.as_deref().map(|p| p.split(" / ").collect::<Vec<_>>()),
+        "path": path,
         "pathName": m.path_name.clone().unwrap_or_else(|| m.name.clone()),
+        "includeSensitiveData": false,
     });
     if let Value::Object(c) = common {
         o.extend(c);
+    }
+    for k in SENSITIVE_MONITOR_KEYS {
+        o.remove(*k);
     }
     Value::Object(o)
 }
@@ -127,6 +187,7 @@ pub fn heartbeat_json(h: &Heartbeat, ctx: &NotifyContext) -> Value {
         "important": h.important,
         "duration": h.duration,
         "retries": h.retries,
+        "response": h.response,
         "down_count": h.down_count,
         "timezone": tz.name(),
         "timezoneOffset": local.format("%:z").to_string(),
@@ -229,12 +290,15 @@ pub fn render_template_json(
     Ok(tpl.render(&globals)?)
 }
 
-/// Lenient liquid value: objects (and nil) answer every key, missing ones with nil, like LiquidJS.
-/// shortcut: objects inside arrays stay strict; wrap arrays too if templates need `list[0].missing`.
+/// Lenient liquid value: objects (and nil) answer every key and arrays every index, missing ones
+/// with nil, like LiquidJS.
+/// shortcut: a missing key is still an error on a scalar (`name.x`) and on a `for` loop variable
+/// (liquid copies loop items into its own strict values); needs a custom `for` tag to lift.
 #[derive(Debug)]
 enum Lax {
     Nil,
     Val(LValue),
+    Arr(Vec<Lax>),
     Obj(Vec<(KString, Lax)>),
 }
 
@@ -244,6 +308,11 @@ impl Lax {
     fn from_json(v: Value) -> anyhow::Result<Lax> {
         Ok(match v {
             Value::Null => Lax::Nil,
+            Value::Array(a) => Lax::Arr(
+                a.into_iter()
+                    .map(Lax::from_json)
+                    .collect::<anyhow::Result<_>>()?,
+            ),
             Value::Object(m) => Lax::Obj(
                 m.into_iter()
                     .map(|(k, v)| Ok((KString::from(k), Lax::from_json(v)?)))
@@ -274,6 +343,7 @@ impl ValueView for Lax {
         match self {
             Lax::Nil => "nil",
             Lax::Val(v) => v.type_name(),
+            Lax::Arr(_) => "array",
             Lax::Obj(_) => "object",
         }
     }
@@ -281,6 +351,10 @@ impl ValueView for Lax {
         match self {
             Lax::Nil => LValue::Nil.query_state(state),
             Lax::Val(v) => v.query_state(state),
+            Lax::Arr(a) => match state {
+                State::Truthy => true,
+                State::DefaultValue | State::Empty | State::Blank => a.is_empty(),
+            },
             Lax::Obj(o) => match state {
                 State::Truthy => true,
                 State::DefaultValue | State::Empty | State::Blank => o.is_empty(),
@@ -297,6 +371,7 @@ impl ValueView for Lax {
         match self {
             Lax::Nil => LValue::Nil,
             Lax::Val(v) => v.clone(),
+            Lax::Arr(a) => LValue::Array(a.iter().map(ValueView::to_value).collect()),
             Lax::Obj(o) => {
                 LValue::Object(o.iter().map(|(k, v)| (k.clone(), v.to_value())).collect())
             }
@@ -308,15 +383,16 @@ impl ValueView for Lax {
             _ => None,
         }
     }
-    fn as_array(&self) -> Option<&dyn liquid::model::ArrayView> {
+    fn as_array(&self) -> Option<&dyn ArrayView> {
         match self {
             Lax::Val(v) => v.as_array(),
+            Lax::Arr(_) => Some(self),
             _ => None,
         }
     }
     fn as_object(&self) -> Option<&dyn ObjectView> {
         match self {
-            Lax::Val(_) => None,
+            Lax::Val(_) | Lax::Arr(_) => None,
             _ => Some(self),
         }
     }
@@ -324,8 +400,44 @@ impl ValueView for Lax {
         match self {
             Lax::Nil => true,
             Lax::Val(v) => v.is_nil(),
-            Lax::Obj(_) => false,
+            Lax::Arr(_) | Lax::Obj(_) => false,
         }
+    }
+}
+
+impl ArrayView for Lax {
+    fn as_value(&self) -> &dyn ValueView {
+        self
+    }
+    fn size(&self) -> i64 {
+        self.items().len() as i64
+    }
+    fn values<'k>(&'k self) -> Box<dyn Iterator<Item = &'k dyn ValueView> + 'k> {
+        Box::new(self.items().iter().map(|v| v as &dyn ValueView))
+    }
+    fn contains_key(&self, _index: i64) -> bool {
+        true
+    }
+    fn get(&self, index: i64) -> Option<&dyn ValueView> {
+        let items = self.items();
+        // negative indexes count from the end
+        let i = if index < 0 {
+            index + items.len() as i64
+        } else {
+            index
+        };
+        Some(
+            usize::try_from(i)
+                .ok()
+                .and_then(|i| items.get(i))
+                .unwrap_or(&NIL),
+        )
+    }
+    fn first(&self) -> Option<&dyn ValueView> {
+        ArrayView::get(self, 0)
+    }
+    fn last(&self) -> Option<&dyn ValueView> {
+        ArrayView::get(self, -1)
     }
 }
 
@@ -369,6 +481,12 @@ impl Lax {
     fn entries(&self) -> &[(KString, Lax)] {
         match self {
             Lax::Obj(o) => o,
+            _ => &[],
+        }
+    }
+    fn items(&self) -> &[Lax] {
+        match self {
+            Lax::Arr(a) => a,
             _ => &[],
         }
     }
@@ -436,6 +554,31 @@ pub async fn send(req: RequestBuilder) -> anyhow::Result<Response> {
     Err(http_status_error(status, &body))
 }
 
+/// Client for providers with an "ignore TLS errors" switch: no certificate check, and still through
+/// env `notification_proxy` / `NOTIFICATION_PROXY` like the engine's notification client.
+pub fn insecure_client() -> anyhow::Result<reqwest::Client> {
+    insecure_client_with(
+        std::env::var("notification_proxy")
+            .or_else(|_| std::env::var("NOTIFICATION_PROXY"))
+            .ok(),
+    )
+}
+
+fn insecure_client_with(proxy: Option<String>) -> anyhow::Result<reqwest::Client> {
+    let mut b = reqwest::Client::builder().danger_accept_invalid_certs(true);
+    if let Some(p) = proxy {
+        let p = p
+            .strip_prefix("socks://")
+            .map(|rest| format!("socks5://{rest}"))
+            .unwrap_or(p);
+        // an invalid proxy URL is ignored, as the engine does (it logs it once)
+        if let Ok(p) = reqwest::Proxy::all(&p) {
+            b = b.proxy(p);
+        }
+    }
+    Ok(b.build()?)
+}
+
 /// `axios.post(url, body)` with a JSON body.
 pub async fn post_json(
     http: &reqwest::Client,
@@ -483,6 +626,12 @@ pub fn cfg_opt(config: &JsonMap, key: &str) -> Option<String> {
 /// Required config value; error names the key.
 pub fn cfg_req(config: &JsonMap, key: &str) -> anyhow::Result<String> {
     cfg_opt(config, key).ok_or_else(|| anyhow::anyhow!("{key} is required"))
+}
+
+/// Template of a provider whose "use template" switch is on. A missing or empty one is an error, as
+/// upstream's `renderTemplate` fails on it, instead of an empty message being posted.
+pub fn cfg_template(config: &JsonMap, key: &str) -> anyhow::Result<String> {
+    cfg_opt(config, key).ok_or_else(|| anyhow::anyhow!("The message template is empty"))
 }
 
 /// JavaScript truthiness of a config value.
@@ -638,6 +787,117 @@ mod tests {
     }
 
     #[test]
+    fn path_never_splits_the_monitor_name() {
+        let m = |name: &str, path: Option<&str>| Monitor {
+            name: name.into(),
+            path_name: path.map(Into::into),
+            ..Default::default()
+        };
+        let top = m("a / b", Some("a / b"));
+        assert_eq!(group_path(&top), None);
+        assert_eq!(monitor_json(&top)["path"], json!(["a / b"]));
+        let nested = m("a / b", Some("G / S / a / b"));
+        assert_eq!(group_path(&nested), Some("G / S"));
+        assert_eq!(monitor_json(&nested)["path"], json!(["G", "S", "a / b"]));
+        assert_eq!(group_path(&m("x", None)), None);
+        assert_eq!(monitor_json(&m("x", None))["path"], json!(["x"]));
+        // a path that does not end in the name is not guessed at
+        assert_eq!(group_path(&m("x", Some("G / y"))), None);
+    }
+
+    #[test]
+    fn monitor_json_omits_sensitive_data() {
+        let mut m = Monitor {
+            name: "Site".into(),
+            push_token: Some("SECRET-push".into()),
+            ..Default::default()
+        };
+        for k in SENSITIVE_MONITOR_KEYS {
+            m.config.insert((*k).into(), json!(format!("SECRET-{k}")));
+        }
+        m.config.insert("keyword".into(), json!("visible"));
+        let v = monitor_json(&m);
+        assert!(!v.to_string().contains("SECRET"), "{v}");
+        assert_eq!(v["includeSensitiveData"], false);
+        assert_eq!(v["keyword"], "visible");
+        let c = ctx(Some(m), None);
+        let tpl: String = SENSITIVE_MONITOR_KEYS
+            .iter()
+            .map(|k| format!("[{{{{ monitorJSON.{k} }}}}]"))
+            .collect();
+        let out = render_template(&format!("{tpl}{{{{ monitorJSON }}}}"), &c);
+        let out = out.unwrap_or_else(|e| e.to_string());
+        assert!(
+            out.starts_with(&"[]".repeat(SENSITIVE_MONITOR_KEYS.len())),
+            "{out}"
+        );
+        assert!(!out.contains("SECRET"), "{out}");
+    }
+
+    #[test]
+    fn heartbeat_json_has_response() {
+        let h = Heartbeat {
+            response: Some("body".into()),
+            ..Default::default()
+        };
+        assert_eq!(heartbeat_json(&h, &ctx(None, None))["response"], "body");
+        let none = heartbeat_json(&Heartbeat::default(), &ctx(None, None));
+        assert_eq!(none["response"], Value::Null);
+    }
+
+    #[test]
+    fn template_arrays_are_lenient() {
+        let out = render_template_json(
+            "[{{ monitorJSON.tags[0].name }}][{{ monitorJSON.tags[0].missing }}][{{ monitorJSON.tags[5].name }}]\
+             [{{ monitorJSON.tags.first.name }}][{{ monitorJSON.tags.size }}]\
+             {% for t in monitorJSON.tags %}{{ t.name }},{% endfor %}",
+            "m",
+            json!({"name": "N", "tags": [{"name": "a"}, {"name": "b"}]}),
+            Value::Null,
+        );
+        assert_eq!(
+            out.map_err(|e| e.to_string()),
+            Ok("[a][][][a][2]a,b,".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn insecure_client_uses_the_notification_proxy() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await;
+        let Ok(listener) = listener else {
+            panic!("bind failed");
+        };
+        let addr = listener.local_addr().map(|a| a.to_string());
+        let addr = addr.unwrap_or_default();
+        let seen = tokio::spawn(async move {
+            let Ok((mut s, _)) = listener.accept().await else {
+                return String::new();
+            };
+            let mut buf = vec![0u8; 2048];
+            let n = s.read(&mut buf).await.unwrap_or(0);
+            let _ = s
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok")
+                .await;
+            String::from_utf8_lossy(&buf[..n]).into_owned()
+        });
+        let client = insecure_client_with(Some(format!("http://{addr}")));
+        let Ok(client) = client else {
+            panic!("client");
+        };
+        let body = match client.get("http://target.invalid/x").send().await {
+            Ok(r) => r.text().await.unwrap_or_default(),
+            Err(e) => e.to_string(),
+        };
+        assert_eq!(body, "ok");
+        let req = seen.await.unwrap_or_default();
+        assert!(req.starts_with("GET http://target.invalid/x"), "{req}");
+        // an invalid proxy is ignored rather than failing the send
+        assert!(insecure_client_with(Some("::not a url::".into())).is_ok());
+        assert!(insecure_client_with(None).is_ok());
+    }
+
+    #[test]
     fn uri_component() {
         assert_eq!(
             encode_uri_component("a@b.c d/é(x)"),
@@ -651,6 +911,14 @@ mod tests {
             .unwrap_or_default();
         assert_eq!(cfg_str(&c, "n"), "5");
         assert_eq!(cfg_opt(&c, "b"), None);
+        assert_eq!(cfg_template(&c, "a").ok().as_deref(), Some("x"));
+        assert_eq!(
+            cfg_template(&c, "b")
+                .err()
+                .map(|e| e.to_string())
+                .as_deref(),
+            Some("The message template is empty")
+        );
         assert!(
             cfg_bool(&c, "t") && cfg_bool(&c, "a") && !cfg_bool(&c, "b") && !cfg_bool(&c, "zz")
         );

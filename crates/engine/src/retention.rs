@@ -11,9 +11,7 @@ const DEFAULT_KEEP_PERIOD: i64 = 365;
 
 pub(crate) async fn run(state: AppState) {
     loop {
-        let tz = crate::maintenance::server_timezone(&state.db)
-            .await
-            .unwrap_or(chrono_tz::Tz::UTC);
+        let tz = crate::server_tz(&state.db).await;
         let wait = crate::next_run("14 03 * * *", tz).unwrap_or(Duration::from_secs(24 * 3600));
         tokio::time::sleep(wait).await;
         if let Err(e) = clear_old_data(&state.db).await {

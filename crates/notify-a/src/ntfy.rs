@@ -41,17 +41,24 @@ impl Notifier for Ntfy {
                 &[("none", "None"), ("usernamePassword", "Username and Password"), ("accessToken", "Access Token")],
             )
             .default_value("none"),
-            Field::text("ntfyusername", "Username"),
-            Field::password("ntfypassword", "Password"),
-            Field::password("ntfyaccesstoken", "Access Token"),
+            Field::text("ntfyusername", "Username")
+                .show_when("ntfyAuthenticationMethod", &["usernamePassword"]),
+            Field::password("ntfypassword", "Password")
+                .show_when("ntfyAuthenticationMethod", &["usernamePassword"]),
+            Field::password("ntfyaccesstoken", "Access Token")
+                .show_when("ntfyAuthenticationMethod", &["accessToken"]),
             Field::text("ntfyIcon", "Icon URL"),
             Field::text("ntfyCall", "Phone Call").placeholder("yes or +12223334444").help(
                 "Make a phone call when alert fires. Set to 'yes' to use your first verified number, or enter a specific phone number (e.g. +12223334444). Requires ntfy Pro and a verified phone number.",
             ),
             Field::bool("ntfyUseTemplate", "Customize notification templates")
                 .help("Enable this to customize notification titles and messages using LiquidJS templating"),
-            Field::text("ntfyCustomTitle", "Custom Title Template").help("Leave blank to use the default ruptime format"),
-            Field::textarea("ntfyCustomMessage", "Custom Message Template").help("Leave blank to use the default ruptime format"),
+            Field::text("ntfyCustomTitle", "Custom Title Template")
+                .help("Leave blank to use the default ruptime format")
+                .show_when("ntfyUseTemplate", &["true"]),
+            Field::textarea("ntfyCustomMessage", "Custom Message Template")
+                .help("Leave blank to use the default ruptime format")
+                .show_when("ntfyUseTemplate", &["true"]),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {

@@ -1,7 +1,8 @@
 //! Notification provider `slack`. Upstream: server/notification-providers/slack.js
 use ruptime_plugin::async_trait::async_trait;
 use ruptime_plugin::notify_util::{
-    SENT, cfg_bool, cfg_str, extract_address, is_up, post_json, render_template,
+    self as nu, SENT, cfg_bool, cfg_str, cfg_template, extract_address, is_up, post_json,
+    render_template,
 };
 use ruptime_plugin::ruptime_core::{Field, JsonMap};
 use ruptime_plugin::{Notifier, NotifyContext};
@@ -73,14 +74,11 @@ fn actions(ctx: &NotifyContext) -> Vec<Value> {
 
 /// Upstream `monitorJSON.path.slice(0, -1).join(" / ")`: the parent groups, "" for top-level monitors.
 fn group_path(ctx: &NotifyContext) -> String {
-    let path = ctx
-        .monitor
+    ctx.monitor
         .as_ref()
-        .and_then(|m| m.path_name.as_deref())
-        .unwrap_or_default();
-    path.rsplit_once(" / ")
-        .map(|(groups, _)| groups.to_string())
+        .and_then(nu::group_path)
         .unwrap_or_default()
+        .to_string()
 }
 
 /// Upstream `buildBlocks`.
@@ -124,9 +122,12 @@ impl Notifier for Slack {
             Field::bool("slackUseTemplate", "Use custom message template").help(
                 "If enabled, the message will be sent using a custom template. You can use Liquid templating to include monitor group information via monitorJSON.path or monitorJSON.pathName.",
             ),
-            Field::textarea("slackTemplate", "Message Template").placeholder(
-                "ruptime Alert{% if monitorJSON %} - {{ monitorJSON['name'] }}{% endif %}\n{{ msg }}",
-            ),
+            Field::textarea("slackTemplate", "Message Template")
+                .required()
+                .placeholder(
+                    "ruptime Alert{% if monitorJSON %} - {{ monitorJSON['name'] }}{% endif %}\n{{ msg }}",
+                )
+                .show_when("slackUseTemplate", &["true"]),
             Field::bool("slackchannelnotify", "Notify Channel").help(
                 "Notify channel will trigger a desktop or mobile notification for all members of the channel, whether their availability is set to active or away.",
             ),
@@ -144,7 +145,7 @@ impl Notifier for Slack {
         }
         if cfg_bool(config, "slackUseTemplate") {
             let rendered = render_template(
-                &cfg_str(config, "slackTemplate"),
+                &cfg_template(config, "slackTemplate")?,
                 &NotifyContext { msg, ..ctx.clone() },
             )?;
             post_json(&ctx.http, &url, &Value::Object(base(config, &rendered))).await?;
@@ -293,5 +294,36 @@ mod tests {
             m.one().json()["text"],
             "My Site: [My Site] [🔴 Down] connection refused"
         );
+    }
+    #[tokio::test]
+    async fn empty_template_is_an_error() {
+        let m = mock(200, "ok").await;
+        let c = cfg(json!({"slackwebhookURL": m.url, "slackUseTemplate": true}));
+        let e = Slack.send(&c, &ctx_down()).await.err();
+        assert_eq!(
+            e.map(|e| e.to_string()).as_deref(),
+            Some("The message template is empty")
+        );
+        assert!(m.reqs().is_empty());
+    }
+
+    #[tokio::test]
+    async fn group_path_keeps_separator_inside_the_monitor_name() {
+        let m = mock(200, "ok").await;
+        let c = cfg(json!({"slackwebhookURL": m.url}));
+        let mut ctx = ctx_down();
+        if let Some(mon) = ctx.monitor.as_mut() {
+            mon.name = "API / v2".into();
+            mon.path_name = Some("API / v2".into());
+        }
+        Slack.send(&c, &ctx).await.ok();
+        if let Some(mon) = ctx.monitor.as_mut() {
+            mon.path_name = Some("Prod / API / v2".into());
+        }
+        Slack.send(&c, &ctx).await.ok();
+        let r = m.reqs();
+        let text = |i: usize| r[i].json()["text"].as_str().unwrap_or_default().to_string();
+        assert!(text(0).starts_with("API / v2\n"), "{}", text(0));
+        assert!(text(1).starts_with("_Prod_\nAPI / v2\n"), "{}", text(1));
     }
 }

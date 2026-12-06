@@ -22,9 +22,11 @@ impl Notifier for Fluxer {
             Field::text("fluxerUsername", "Bot Display Name").placeholder("ruptime"),
             Field::text("fluxerPrefixMessage", "Prefix Custom Message").placeholder("Hello @everyone is…"),
             Field::select("fluxerMessageFormat", "Message Format", &format_options()).default_value("normal"),
-            Field::textarea("fluxerMessageTemplate", "Message Template").help(
-                "If enabled, the message will be sent using a custom template (LiquidJS). Leave blank to use the default ruptime format.",
-            ),
+            Field::textarea("fluxerMessageTemplate", "Message Template")
+                .help(
+                    "If enabled, the message will be sent using a custom template (LiquidJS). Leave blank to use the default ruptime format.",
+                )
+                .show_when("fluxerMessageFormat", &["custom"]),
         ]
     }
     async fn send(&self, config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {

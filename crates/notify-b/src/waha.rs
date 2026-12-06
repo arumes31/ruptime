@@ -1,6 +1,6 @@
 //! Notification provider `waha`. Upstream: server/notification-providers/waha.js
 use ruptime_plugin::async_trait::async_trait;
-use ruptime_plugin::notify_util::{SENT, cfg_str, send};
+use ruptime_plugin::notify_util::{SENT, cfg_opt, cfg_str, send};
 use ruptime_plugin::ruptime_core::{Field, JsonMap};
 use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::json;
@@ -49,12 +49,15 @@ impl Notifier for Waha {
             "chatId": config.get("wahaChatId"),
             "text": ctx.msg,
         });
-        let req = ctx
+        let mut req = ctx
             .http
             .post(url)
             .header("Accept", "application/json")
-            .header("X-Api-Key", cfg_str(config, "wahaApiKey"))
             .json(&data);
+        // axios drops a header whose value is undefined
+        if let Some(key) = cfg_opt(config, "wahaApiKey") {
+            req = req.header("X-Api-Key", key);
+        }
         send(req).await?;
         Ok(SENT.into())
     }
@@ -86,5 +89,12 @@ mod tests {
             r.json(),
             json!({"session": "default", "chatId": "1@c.us", "text": "[My Site] [✅ Up] 200 - OK"})
         );
+    }
+    #[tokio::test]
+    async fn no_api_key_header_without_key() {
+        let m = mock(201, "{}").await;
+        let c = cfg(json!({"wahaApiUrl": m.url, "wahaSession": "default", "wahaChatId": "1@c.us"}));
+        Waha.send(&c, &ctx_up()).await.ok();
+        assert!(!m.one().headers.contains_key("x-api-key"));
     }
 }

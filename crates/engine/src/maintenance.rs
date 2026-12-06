@@ -3,33 +3,12 @@
 //! is running when the latest start at or before `now` is less than `duration` ago.
 use std::str::FromStr;
 
-use chrono::{DateTime, Duration, NaiveTime, Utc};
+use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
 use chrono_tz::Tz;
 use croner::Cron;
-use ruptime_core::Maintenance;
+use ruptime_core::{Maintenance, MaintenanceTimeslot};
 use serde_json::Value;
 use sqlx::{PgPool, Row};
-
-/// Server timezone without database access: `TZ` env, else UTC (upstream `getTimezone` order).
-fn env_timezone() -> Tz {
-    std::env::var("TZ")
-        .ok()
-        .and_then(|tz| tz.parse().ok())
-        .unwrap_or(Tz::UTC)
-}
-
-/// Server timezone: `TZ` env, then the `serverTimezone` setting, else UTC.
-pub(crate) async fn server_timezone(db: &PgPool) -> anyhow::Result<Tz> {
-    if let Some(tz) = std::env::var("TZ").ok().and_then(|tz| tz.parse().ok()) {
-        return Ok(tz);
-    }
-    let setting = ruptime_state::get_setting(db, "serverTimezone").await?;
-    Ok(setting
-        .as_ref()
-        .and_then(Value::as_str)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(Tz::UTC))
-}
 
 /// Upstream `getTimezone`: the maintenance timezone unless empty or SAME_AS_SERVER.
 fn timezone(m: &Maintenance, server: Tz) -> Tz {
@@ -102,31 +81,77 @@ pub fn validate_cron(pattern: &str) -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
-/// Whether a window of the schedule is running at `now` (upstream `getRunningTimeslot`).
-fn running(m: &Maintenance, now: DateTime<Utc>, tz: Tz) -> Option<bool> {
+/// Day gate of `recurring-interval`: every `interval_day` days counted from the start date, or
+/// from the creation date when there is none. `None` = every day.
+fn interval_gate(m: &Maintenance, tz: Tz) -> Option<(NaiveDate, i64)> {
+    if m.strategy != "recurring-interval" {
+        return None;
+    }
+    let anchor = m.start_date.or(m.created_at)?;
+    Some((
+        anchor.with_timezone(&tz).date_naive(),
+        i64::from(m.interval_day.unwrap_or(1).max(1)),
+    ))
+}
+
+/// The windows around `now`: start of the latest one that began at or before `now`, start of
+/// the next one, and the window length in seconds. `None` when the schedule is unusable.
+#[expect(
+    clippy::type_complexity,
+    reason = "one private helper, a struct would only rename the tuple"
+)]
+fn windows(
+    m: &Maintenance,
+    now: DateTime<Utc>,
+    tz: Tz,
+) -> Option<(Option<DateTime<Utc>>, Option<DateTime<Utc>>, i64)> {
     let (pattern, duration) = schedule(m)?;
     let cron = Cron::from_str(&pattern).ok()?;
     let local_now = now.with_timezone(&tz);
-    let mut start = cron.find_previous_occurrence(&local_now, true).ok()?;
-    if m.strategy == "recurring-interval" {
-        // Croner's startAt + interval_day gate, anchored on the start date (no last_start_date column).
-        let interval = i64::from(m.interval_day.unwrap_or(1).max(1));
-        let anchor = m.start_date.map(|d| d.with_timezone(&tz).date_naive());
-        loop {
-            match anchor {
-                Some(a) if start.date_naive() < a => return Some(false),
-                Some(a) if (start.date_naive() - a).num_days() % interval != 0 => {
-                    start = cron.find_previous_occurrence(&start, false).ok()?;
-                }
-                _ => break,
+    let gate = interval_gate(m, tz);
+    // A gated pattern fires once a day, so `interval` steps always reach a matching day.
+    let steps = gate.map_or(1, |(_, interval)| interval + 1);
+
+    let mut previous = None;
+    let mut at = cron.find_previous_occurrence(&local_now, true).ok();
+    for _ in 0..steps {
+        let Some(start) = at else { break };
+        match gate.map(|(anchor, interval)| ((start.date_naive() - anchor).num_days(), interval)) {
+            Some((days, _)) if days < 0 => break,
+            Some((days, interval)) if days % interval != 0 => {
+                at = cron.find_previous_occurrence(&start, false).ok();
+            }
+            _ => {
+                previous = Some(start.with_timezone(&Utc));
+                break;
             }
         }
     }
-    let start = start.with_timezone(&Utc);
-    Some(now >= start && now < start + Duration::seconds(duration))
+
+    let mut next = None;
+    let mut from = local_now;
+    for _ in 0..=steps {
+        let Ok(start) = cron.find_next_occurrence(&from, false) else {
+            break;
+        };
+        match gate.map(|(anchor, interval)| ((start.date_naive() - anchor).num_days(), interval)) {
+            // Before the anchor day: continue from there.
+            Some((days, _)) if days < 0 => from = start + Duration::days(-days - 1),
+            Some((days, interval)) if days % interval != 0 => from = start,
+            _ => {
+                next = Some(start.with_timezone(&Utc));
+                break;
+            }
+        }
+    }
+    Some((previous, next, duration))
 }
 
-/// Status with an explicit server timezone (for SAME_AS_SERVER).
+fn parse_tz(server_tz: &str) -> Tz {
+    server_tz.parse().unwrap_or(Tz::UTC)
+}
+
+/// Status with the server timezone already parsed.
 pub(crate) fn status_in(m: &Maintenance, now: DateTime<Utc>, server_tz: Tz) -> String {
     if !m.active {
         return "inactive".into();
@@ -143,17 +168,56 @@ pub(crate) fn status_in(m: &Maintenance, now: DateTime<Utc>, server_tz: Tz) -> S
     if m.strategy == "single" {
         return "under-maintenance".into();
     }
-    match running(m, now, timezone(m, server_tz)) {
-        Some(true) => "under-maintenance".into(),
-        Some(false) => "scheduled".into(),
+    match windows(m, now, timezone(m, server_tz)) {
+        Some((Some(start), _, duration)) if now < start + Duration::seconds(duration) => {
+            "under-maintenance".into()
+        }
+        Some(_) => "scheduled".into(),
         None => "unknown".into(),
     }
 }
 
 /// under-maintenance | scheduled | ended | inactive | unknown
-/// `SAME_AS_SERVER` resolves through the `TZ` env var here; the engine also reads the `serverTimezone` setting.
-pub fn status(m: &Maintenance, now: DateTime<Utc>) -> String {
-    status_in(m, now, env_timezone())
+/// `server_tz` (IANA name, see `crate::server_timezone`) is what `SAME_AS_SERVER` resolves to.
+pub fn status(m: &Maintenance, now: DateTime<Utc>, server_tz: &str) -> String {
+    status_in(m, now, parse_tz(server_tz))
+}
+
+/// Upstream `timeslotList`: nothing for manual, the date range for single, else the running
+/// window (if any) followed by the next one. Inactive schedules have none (upstream: no job).
+pub fn timeslots(m: &Maintenance, now: DateTime<Utc>, server_tz: &str) -> Vec<MaintenanceTimeslot> {
+    if m.strategy == "single" {
+        return vec![MaintenanceTimeslot {
+            start_date: m.start_date,
+            end_date: m.end_date,
+        }];
+    }
+    if !m.active || m.strategy == "manual" {
+        return vec![];
+    }
+    let Some((previous, next, duration)) = windows(m, now, timezone(m, parse_tz(server_tz))) else {
+        return vec![];
+    };
+    let duration = Duration::seconds(duration);
+    previous
+        .filter(|start| now < *start + duration)
+        .into_iter()
+        .chain(next)
+        .map(|start| MaintenanceTimeslot {
+            start_date: Some(start),
+            end_date: Some(start + duration),
+        })
+        .collect()
+}
+
+/// Fill the computed fields: `status`, `timeslots`, `timezone_offset` (of the effective timezone
+/// at `now`, e.g. "+01:00") and `duration_minutes` (length of one recurring/cron window).
+pub fn describe(m: &mut Maintenance, now: DateTime<Utc>, server_tz: &str) {
+    let tz = timezone(m, parse_tz(server_tz));
+    m.status = status(m, now, server_tz);
+    m.timeslots = timeslots(m, now, server_tz);
+    m.timezone_offset = Some(now.with_timezone(&tz).format("%:z").to_string());
+    m.duration_minutes = schedule(m).map(|(_, seconds)| seconds / 60);
 }
 
 fn json_vec<T: serde::de::DeserializeOwned>(v: Value) -> Vec<T> {
@@ -163,7 +227,7 @@ fn json_vec<T: serde::de::DeserializeOwned>(v: Value) -> Vec<T> {
 async fn linked(db: &PgPool, monitor_id: i64) -> anyhow::Result<Vec<Maintenance>> {
     let rows = sqlx::query(
         "SELECT m.id, m.title, m.description, m.strategy, m.active, m.start_date, m.end_date, m.start_time, m.end_time,
-                m.weekdays, m.days_of_month, m.interval_day, m.cron, m.duration, m.timezone
+                m.weekdays, m.days_of_month, m.interval_day, m.cron, m.duration, m.timezone, m.created_at
          FROM maintenance m JOIN monitor_maintenance mm ON mm.maintenance_id = m.id WHERE mm.monitor_id = $1",
     )
     .bind(monitor_id)
@@ -187,6 +251,7 @@ async fn linked(db: &PgPool, monitor_id: i64) -> anyhow::Result<Vec<Maintenance>
                 cron: r.try_get("cron")?,
                 duration: r.try_get("duration")?,
                 timezone: r.try_get("timezone")?,
+                created_at: r.try_get("created_at")?,
                 monitor_ids: vec![monitor_id],
                 ..Default::default()
             })
@@ -196,7 +261,7 @@ async fn linked(db: &PgPool, monitor_id: i64) -> anyhow::Result<Vec<Maintenance>
 
 /// Upstream `Monitor.isUnderMaintenance`: own windows, then the parent group's (recursively).
 pub async fn is_under_maintenance(db: &PgPool, monitor_id: i64) -> anyhow::Result<bool> {
-    let tz = server_timezone(db).await?;
+    let tz = crate::server_tz(db).await;
     let now = Utc::now();
     let mut id = Some(monitor_id);
     let mut seen = Vec::new();
@@ -350,16 +415,140 @@ mod tests {
         assert_eq!(st(&x, "2024-01-04T13:30:00Z"), "scheduled");
     }
 
-    /// Without a start date there is no anchor (upstream uses last_start_date, which the DTO lacks):
-    /// the window then opens every day.
+    /// Without a start date the creation date anchors the interval; with neither it is daily.
     #[test]
-    fn recurring_interval_without_start_date_runs_daily() {
+    fn recurring_interval_without_start_date_is_anchored_on_creation() {
         let mut x = m("recurring-interval");
         x.start_time = Some("12:00".into());
         x.end_time = Some("13:00".into());
         x.interval_day = Some(3);
         assert_eq!(st(&x, "2024-01-01T12:30:00Z"), "under-maintenance");
         assert_eq!(st(&x, "2024-01-02T12:30:00Z"), "under-maintenance");
+        x.created_at = Some(at("2024-01-01T18:00:00Z"));
+        assert_eq!(st(&x, "2024-01-01T12:30:00Z"), "under-maintenance");
+        assert_eq!(st(&x, "2024-01-02T12:30:00Z"), "scheduled");
+        assert_eq!(st(&x, "2024-01-03T12:30:00Z"), "scheduled");
+        assert_eq!(st(&x, "2024-01-04T12:30:00Z"), "under-maintenance");
+        assert_eq!(
+            slots(&x, "2024-01-02T12:30:00Z", "UTC"),
+            vec![("2024-01-04T12:00:00Z".into(), "2024-01-04T13:00:00Z".into())]
+        );
+        // The anchor day is taken in the maintenance timezone.
+        x.created_at = Some(at("2023-12-31T23:30:00Z"));
+        x.timezone = Some("Europe/Vienna".into()); // created 2024-01-01 00:30 local
+        assert_eq!(st(&x, "2024-01-01T11:30:00Z"), "under-maintenance");
+        assert_eq!(st(&x, "2024-01-02T11:30:00Z"), "scheduled");
+    }
+
+    fn slots(m: &Maintenance, now: &str, server_tz: &str) -> Vec<(String, String)> {
+        let fmt = |d: Option<DateTime<Utc>>| {
+            d.map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+                .unwrap_or_default()
+        };
+        timeslots(m, at(now), server_tz)
+            .into_iter()
+            .map(|s| (fmt(s.start_date), fmt(s.end_date)))
+            .collect()
+    }
+
+    #[test]
+    fn timeslots_running_and_next() {
+        let mut x = m("cron");
+        x.cron = Some("30 3 * * *".into());
+        x.duration = Some(60);
+        let day = |d: u32| {
+            (
+                format!("2024-01-{d:02}T03:30:00Z"),
+                format!("2024-01-{d:02}T04:30:00Z"),
+            )
+        };
+        assert_eq!(slots(&x, "2024-01-01T03:00:00Z", "UTC"), vec![day(1)]);
+        assert_eq!(
+            slots(&x, "2024-01-01T04:00:00Z", "UTC"),
+            vec![day(1), day(2)]
+        );
+        assert_eq!(slots(&x, "2024-01-01T05:00:00Z", "UTC"), vec![day(2)]);
+        x.active = false;
+        assert!(slots(&x, "2024-01-01T04:00:00Z", "UTC").is_empty());
+
+        assert!(slots(&m("manual"), "2024-01-01T04:00:00Z", "UTC").is_empty());
+        let mut single = m("single");
+        single.start_date = Some(at("2024-01-02T00:00:00Z"));
+        single.end_date = Some(at("2024-01-03T00:00:00Z"));
+        assert_eq!(
+            slots(&single, "2024-01-01T00:00:00Z", "UTC"),
+            vec![("2024-01-02T00:00:00Z".into(), "2024-01-03T00:00:00Z".into())]
+        );
+    }
+
+    #[test]
+    fn describe_fills_computed_fields_with_the_server_timezone() {
+        let mut x = m("recurring-weekday");
+        x.timezone = Some("SAME_AS_SERVER".into());
+        x.start_time = Some("09:00".into());
+        x.end_time = Some("10:30".into());
+        x.weekdays = vec![1]; // 2024-01-01 is a Monday; 09:00 Vienna = 08:00 UTC
+        describe(&mut x, at("2024-01-01T08:15:00Z"), "Europe/Vienna");
+        assert_eq!(x.status, "under-maintenance");
+        assert_eq!(x.timezone_offset.as_deref(), Some("+01:00"));
+        assert_eq!(x.duration_minutes, Some(90));
+        assert_eq!(x.timeslots.len(), 2);
+        assert_eq!(x.timeslots[0].start_date, Some(at("2024-01-01T08:00:00Z")));
+        assert_eq!(x.timeslots[1].start_date, Some(at("2024-01-08T08:00:00Z")));
+        assert_eq!(status(&x, at("2024-01-01T08:15:00Z"), "UTC"), "scheduled");
+        // Summer time, and an unknown server zone falls back to UTC.
+        describe(&mut x, at("2024-07-01T12:00:00Z"), "Europe/Vienna");
+        assert_eq!(x.timezone_offset.as_deref(), Some("+02:00"));
+        describe(&mut x, at("2024-07-01T12:00:00Z"), "Nowhere/Land");
+        assert_eq!(x.timezone_offset.as_deref(), Some("+00:00"));
+        let mut manual = m("manual");
+        describe(&mut manual, at("2024-07-01T12:00:00Z"), "UTC");
+        assert_eq!(manual.duration_minutes, None);
+    }
+
+    /// Europe/Vienna 2024-03-31: 02:00 -> 03:00, so 02:30 does not exist that night.
+    #[test]
+    fn dst_window_in_a_skipped_hour() {
+        let mut x = m("recurring-interval");
+        x.timezone = Some("Europe/Vienna".into());
+        x.start_time = Some("02:30".into());
+        x.end_time = Some("03:30".into());
+        x.interval_day = Some(1);
+        // The day before: 02:30 CET = 01:30 UTC.
+        assert_eq!(st(&x, "2024-03-30T01:45:00Z"), "under-maintenance");
+        // The window still happens once that night, an hour long, when the clock jumps.
+        assert_eq!(st(&x, "2024-03-31T00:59:00Z"), "scheduled");
+        assert_eq!(st(&x, "2024-03-31T01:10:00Z"), "under-maintenance");
+        assert_eq!(st(&x, "2024-03-31T01:59:00Z"), "under-maintenance");
+        assert_eq!(st(&x, "2024-03-31T02:05:00Z"), "scheduled");
+        assert_eq!(
+            slots(&x, "2024-03-30T12:00:00Z", "UTC"),
+            vec![("2024-03-31T01:00:00Z".into(), "2024-03-31T02:00:00Z".into())]
+        );
+        // The day after: 02:30 CEST = 00:30 UTC.
+        assert_eq!(st(&x, "2024-04-01T00:45:00Z"), "under-maintenance");
+    }
+
+    /// Europe/Vienna 2024-10-27: 03:00 -> 02:00, so 02:30 happens twice (00:30 and 01:30 UTC).
+    #[test]
+    fn dst_window_in_a_repeated_hour() {
+        let mut x = m("recurring-interval");
+        x.timezone = Some("Europe/Vienna".into());
+        x.start_time = Some("02:30".into());
+        x.end_time = Some("02:50".into());
+        x.interval_day = Some(1);
+        // Runs once, at the first 02:30.
+        assert_eq!(st(&x, "2024-10-27T00:35:00Z"), "under-maintenance");
+        assert_eq!(st(&x, "2024-10-27T00:55:00Z"), "scheduled");
+        assert_eq!(st(&x, "2024-10-27T01:35:00Z"), "scheduled");
+        assert_eq!(
+            slots(&x, "2024-10-27T00:55:00Z", "UTC"),
+            vec![("2024-10-28T01:30:00Z".into(), "2024-10-28T01:50:00Z".into())]
+        );
+        assert_eq!(
+            slots(&x, "2024-10-26T12:00:00Z", "UTC"),
+            vec![("2024-10-27T00:30:00Z".into(), "2024-10-27T00:50:00Z".into())]
+        );
     }
 
     #[test]
