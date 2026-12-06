@@ -394,7 +394,8 @@ pub async fn handle(state: &AppState, monitor: &Monitor, bootstrap: &str) -> any
     }
 }
 
-/// Start of the last `handle` run per monitor (entries removed by [`forget`] when it stops).
+/// Start of the last `handle` run per monitor. Kept across restarts, so an edit during a run cannot start a
+/// second one that sends the same threshold twice; one small entry per monitor that ever ran.
 static LAST_RUN: std::sync::Mutex<BTreeMap<i64, Instant>> = std::sync::Mutex::new(BTreeMap::new());
 /// The answer changes daily: run at most hourly per monitor instead of on every beat.
 const RUN_EVERY: Duration = Duration::from_secs(3600);
@@ -409,13 +410,6 @@ fn claim(last: &mut BTreeMap<i64, Instant>, id: i64, now: Instant) -> bool {
     }
     last.insert(id, now);
     true
-}
-
-/// Drop the monitor's last-run entry (monitor stopped or restarted: the next beat checks again).
-pub(crate) fn forget(id: i64) {
-    if let Ok(mut last) = LAST_RUN.lock() {
-        last.remove(&id);
-    }
 }
 
 /// Run `handle` for the monitor in the background, at most once an hour per monitor (so also one

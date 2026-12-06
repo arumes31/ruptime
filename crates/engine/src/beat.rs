@@ -407,8 +407,24 @@ fn spawn_notification(
     monitor: &Monitor,
     beat: Heartbeat,
 ) -> tokio::task::JoinHandle<()> {
+    // Sends of one monitor go out in store order: each waits for the previous one to finish (or be dropped),
+    // so a slow DOWN cannot arrive after the UP of a push that came in right behind it.
+    static LAST: OnceLock<Mutex<HashMap<i64, tokio::sync::oneshot::Receiver<()>>>> =
+        OnceLock::new();
+    let (done, wait) = tokio::sync::oneshot::channel::<()>();
+    let prev = LAST
+        .get_or_init(Default::default)
+        .lock()
+        .ok()
+        .and_then(|mut m| m.insert(monitor.id, wait));
     let (state, monitor) = (state.clone(), monitor.clone());
-    tokio::spawn(async move { send_notification(&state, first, &monitor, &beat).await })
+    tokio::spawn(async move {
+        if let Some(prev) = prev {
+            let _ = prev.await;
+        }
+        send_notification(&state, first, &monitor, &beat).await;
+        drop(done);
+    })
 }
 
 /// A failed check: DOWN with `msg`, plus what the type reported in a `CheckFailure`.

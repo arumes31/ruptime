@@ -170,8 +170,8 @@ New core fields (see `crates/core/src/lib.rs`): `Heartbeat.response`, `Proxy.act
   setting).
 - api, public REST API (upstream `requireApiKey`; errors `{ok:false,msg}`; order: `apiEnabled` 403 "The API is
   disabled" → shared 60/min limiter 429 "Too frequently, try again later." → 401 "Missing API key" / "Invalid API key";
-  the key is the last word of `Authorization`, cookies never count). Deliberate difference: a per-IP 30/min bucket
-  (same 429) is checked before the shared one, so one client sending junk keys cannot drain it for everyone:
+  the key is the last word of `Authorization`, cookies never count). Deliberate difference: an IP with 30 failed key checks
+  in the last minute gets the same 429 before the shared bucket, so junk keys cannot drain it for everyone:
   - `GET /api/info` (API key only) → `{ok, info:{primaryBaseURL, serverTimezone, serverTimezoneOffset, version,
     latestVersion, isContainer, dbType:"postgres", runtime:{platform, arch}}}`.
   - `GET /api/monitors` with `Authorization` and no session cookie → `{ok, monitors:[{id, name, type, active, parent,

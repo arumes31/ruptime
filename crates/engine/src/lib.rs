@@ -104,7 +104,6 @@ fn stop(tasks: &mut HashMap<i64, JoinHandle<()>>, id: i64) {
         t.abort();
     }
     beat::set_next_beat(id, None);
-    domain_expiry::forget(id);
 }
 
 /// `run` with the boot delay between monitor starts given in milliseconds (tests pass `0..=0`).

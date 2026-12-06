@@ -66,11 +66,14 @@ pub(crate) async fn require_api_key(s: &AppState, parts: &mut Parts) -> Result<i
         )));
     }
     let Some(key) = read_api_key(&parts.headers) else {
+        ruptime_auth::api_key_failed(&ip);
         return Err(Box::new(fail(StatusCode::UNAUTHORIZED, "Missing API key")));
     };
-    ruptime_auth::verify_api_key(&s.db, key)
-        .await
-        .ok_or_else(|| Box::new(fail(StatusCode::UNAUTHORIZED, "Invalid API key")))
+    let user = ruptime_auth::verify_api_key(&s.db, key).await;
+    if user.is_none() {
+        ruptime_auth::api_key_failed(&ip);
+    }
+    user.ok_or_else(|| Box::new(fail(StatusCode::UNAUTHORIZED, "Invalid API key")))
 }
 
 /// Upstream hasApiAccess: a dashboard session or a valid API key.
