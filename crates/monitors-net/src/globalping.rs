@@ -527,18 +527,33 @@ impl MonitorType for Globalping {
             Field::number("ping_count", "Max Packets").default_value(3).show_when("subtype", &["ping"]),
             Field::text("dns_resolve_server", "Resolver Server(s)").show_when("subtype", &["http", "dns"]),
             Field::select("dns_resolve_type", "Resource Record Type", &dns_types).default_value("A").show_when("subtype", &["dns"]),
-            Field::text("keyword", "Keyword").help("dns: record value match (regex); http: keyword in the response"),
-            Field::bool("invertKeyword", "Invert Keyword").default_value(false).show_when("subtype", &["http"]),
+            // one key, two variants: the DNS record match and the HTTP keyword
+            Field::text("keyword", "Record value match")
+                .help("Enter a regex to match the record value")
+                .show_when("subtype", &["dns"]),
             Field::select("method", "Method", &[("HEAD", "HEAD"), ("GET", "GET"), ("OPTIONS", "OPTIONS")])
                 .default_value("GET")
                 .show_when("subtype", &["http"]),
             common::headers_field().show_when("subtype", &["http"]),
             Field::bool("cacheBust", "Cache Buster").default_value(false).show_when("subtype", &["http"]),
+            // form-only like upstream: the check runs the keyword / JSON query whenever those are set
+            Field::select("responsecheck", "Check for", &[("", "None"), ("keyword", "Keyword"), ("json-query", "Json Query Expression")])
+                .default_value("")
+                .show_when("subtype", &["http"]),
+            Field::text("keyword", "Keyword")
+                .help("Search keyword in plain HTML or JSON response. The search is case-sensitive.")
+                .show_when("responsecheck", &["keyword"])
+                .and_when("subtype", &["http"]),
+            Field::bool("invertKeyword", "Invert Keyword")
+                .default_value(false)
+                .help("Look for the keyword to be absent rather than present.")
+                .show_when("responsecheck", &["keyword"])
+                .and_when("subtype", &["http"]),
         ];
         f.extend(json_query::json_query_fields().into_iter().map(|mut x| {
             x.required = false;
-            x.help = Some("JSON query check when an expected value is set".into());
-            x.show_when("subtype", &["http"])
+            x.show_when("responsecheck", &["json-query"])
+                .and_when("subtype", &["http"])
         }));
         // upstream nests the auth block in `subtype === 'http'`
         f.extend(
@@ -802,6 +817,26 @@ mod tests {
         assert_eq!(shown_for("url"), [["http"]]);
         assert_eq!(shown_for("protocol"), [["ping"], ["http"], ["dns"]]);
         assert_eq!(shown_for("authMethod"), [["http"]]);
+        assert_eq!(shown_for("responsecheck"), [["http"]]);
+        // keyword: DNS record match, or the HTTP keyword when "Check for" is Keyword
+        assert_eq!(shown_for("keyword"), [["dns"], ["keyword"]]);
+        let and_when = |key: &str| -> Vec<Vec<(String, Vec<String>)>> {
+            fields
+                .iter()
+                .filter(|f| f.key == key)
+                .map(|f| {
+                    f.and_when
+                        .iter()
+                        .map(|c| (c.key.clone(), c.values.clone()))
+                        .collect()
+                })
+                .collect()
+        };
+        let http = ("subtype".to_string(), vec!["http".to_string()]);
+        assert_eq!(and_when("keyword"), [vec![], vec![http.clone()]]);
+        assert_eq!(shown_for("invertKeyword"), [["keyword"]]);
+        assert_eq!(and_when("expectedValue"), [vec![http]]);
+        assert_eq!(shown_for("expectedValue"), [["json-query"]]);
         let user = fields.iter().find(|f| f.key == "basic_auth_user").unwrap();
         assert_eq!(shown_for("basic_auth_user"), [["basic", "ntlm"]]);
         assert_eq!(user.and_when[0].key, "subtype");
