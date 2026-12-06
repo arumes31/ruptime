@@ -1,17 +1,47 @@
 [package]
-name = "kuma-monitors-net"
+name = "ruptime-monitors-net"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
-kuma-plugin = { workspace = true }
+ruptime-plugin = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true }
-reqwest = { workspace = true }
-serde = { workspace = true }
+# cookies: per-check cookie jar across redirects
+reqwest = { workspace = true, features = ["cookies"] }
 serde_json = { workspace = true }
 chrono = { workspace = true }
 url = { workspace = true }
 tracing = { workspace = true }
+base64.workspace = true
+rand.workspace = true
+futures.workspace = true
+hickory-resolver = "0.26.4"
+tokio-tungstenite = { workspace = true }
+x509-parser = "0.18.1"
+tokio-rustls = "0.26.6"
+webpki-roots = { workspace = true }
+async-snmp = "0.19.0"
+prost = "0.14.6"
+prost-reflect = { version = "0.16.5", features = ["serde"] }
+protox = "0.10.0"
+tonic = { version = "0.14.9", default-features = false, features = ["transport", "codegen", "tls-aws-lc", "tls-webpki-roots"] }
+regex = { workspace = true }
+jsonata-core = { workspace = true }
+rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
+# certificate fingerprints
+sha2 = { workspace = true }
+# same verifier reqwest uses by default, wrapped to record the presented chain
+rustls-platform-verifier = "0.7.1"
+# NTLMv2 (http auth)
+hmac = { workspace = true }
+md4 = "0.11.0"
+md-5 = "0.11.0"
+
+[dev-dependencies]
+rcgen = { workspace = true }
+hex = { workspace = true }
+# router: tonic test server for the grpc-keyword tests
+tonic = { version = "0.14.9", default-features = false, features = ["router"] }

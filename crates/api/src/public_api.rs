@@ -1,0 +1,843 @@
+//! Public REST API and MCP endpoint, authenticated with an API key (upstream server/routers/api-router.js
+//! openAPIRouter, server/auth.ts requireApiKey, server/routers/mcp-router.ts).
+use std::collections::{HashMap, HashSet};
+
+use axum::extract::State;
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{any, get};
+use axum::{Json, Router};
+use chrono::Utc;
+use ruptime_state::AppState;
+use serde_json::{Value, json};
+
+use crate::Auth;
+use crate::system::{origin_allowed, server_info};
+
+pub(crate) fn routes<A: Auth>() -> Router<AppState> {
+    Router::new()
+        .route("/api/info", get(info_h))
+        .route("/api/openapi.json", get(openapi_h::<A>))
+        .route("/api/docs", get(docs_h::<A>))
+        .route("/mcp", any(mcp_h))
+}
+
+/// `{ok: false, msg}` with a status, upstream's API error body.
+fn fail(status: StatusCode, msg: &str) -> Response {
+    (status, Json(json!({ "ok": false, "msg": msg }))).into_response()
+}
+
+fn internal(msg: &str, e: impl std::fmt::Display) -> Response {
+    tracing::error!(target: "api", "{msg}: {e}");
+    fail(StatusCode::INTERNAL_SERVER_ERROR, msg)
+}
+
+/// An API call rather than a dashboard one: an Authorization header and no session cookie.
+pub(crate) fn is_api_request(headers: &HeaderMap) -> bool {
+    headers.contains_key(header::AUTHORIZATION) && !ruptime_auth::has_session_cookie(headers)
+}
+
+/// Upstream readApiKey: the last word of the Authorization header.
+fn read_api_key(headers: &HeaderMap) -> Option<&str> {
+    let v = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    v.trim().split(' ').next_back().filter(|k| !k.is_empty())
+}
+
+async fn api_enabled(s: &AppState) -> Result<bool, Box<Response>> {
+    ruptime_state::get_setting(&s.db, "apiEnabled")
+        .await
+        .map(|v| v == Some(Value::Bool(true)))
+        .map_err(|e| Box::new(internal("Internal server error", e)))
+}
+
+/// Upstream requireApiKey: API enabled, rate limit (rejected requests count too), then a valid API key.
+/// Never accepts a session cookie.
+/// A per-IP bucket comes first, so one client sending junk keys cannot drain the shared one.
+pub(crate) async fn require_api_key(s: &AppState, parts: &mut Parts) -> Result<i64, Box<Response>> {
+    if !api_enabled(s).await? {
+        return Err(Box::new(fail(StatusCode::FORBIDDEN, "The API is disabled")));
+    }
+    let ip = ruptime_auth::client_ip(s, parts).await;
+    if !ruptime_auth::api_ip_pass(&ip) || !ruptime_auth::api_pass() {
+        return Err(Box::new(fail(
+            StatusCode::TOO_MANY_REQUESTS,
+            ruptime_auth::RATE_LIMIT_MESSAGE,
+        )));
+    }
+    let Some(key) = read_api_key(&parts.headers) else {
+        ruptime_auth::api_key_failed(&ip);
+        return Err(Box::new(fail(StatusCode::UNAUTHORIZED, "Missing API key")));
+    };
+    let user = ruptime_auth::verify_api_key(&s.db, key).await;
+    if user.is_none() {
+        ruptime_auth::api_key_failed(&ip);
+    }
+    user.ok_or_else(|| Box::new(fail(StatusCode::UNAUTHORIZED, "Invalid API key")))
+}
+
+/// Upstream hasApiAccess: a dashboard session or a valid API key.
+async fn has_api_access<A: Auth>(s: &AppState, parts: &mut Parts) -> bool {
+    if A::from_request_parts(parts, s).await.is_ok() {
+        return true;
+    }
+    match read_api_key(&parts.headers) {
+        Some(key) => ruptime_auth::verify_api_key(&s.db, key).await.is_some(),
+        None => false,
+    }
+}
+
+// ---------- payloads (shared by REST and MCP) ----------
+
+/// Upstream getInfo().
+async fn info(s: &AppState) -> anyhow::Result<Value> {
+    let i = server_info(s).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    let offset = i
+        .server_timezone
+        .parse::<chrono_tz::Tz>()
+        .map(|tz| Utc::now().with_timezone(&tz).format("%:z").to_string())
+        .unwrap_or_else(|_| "+00:00".into());
+    Ok(json!({
+        "primaryBaseURL": i.primary_base_url,
+        "serverTimezone": i.server_timezone,
+        "serverTimezoneOffset": offset,
+        "version": i.version,
+        "latestVersion": i.latest_version,
+        "isContainer": i.is_container,
+        "dbType": "postgres",
+        "runtime": { "platform": node_platform(), "arch": node_arch() },
+    }))
+}
+
+/// Node's process.platform names.
+fn node_platform() -> &'static str {
+    match std::env::consts::OS {
+        "windows" => "win32",
+        "macos" => "darwin",
+        os => os,
+    }
+}
+
+/// Node's process.arch names.
+fn node_arch() -> &'static str {
+    match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "x86" => "ia32",
+        "aarch64" => "arm64",
+        "powerpc64" => "ppc64",
+        arch => arch,
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct Row {
+    id: i64,
+    name: String,
+    #[sqlx(rename = "type")]
+    kind: String,
+    active: bool,
+    parent_id: Option<i64>,
+    interval: i32,
+    weight: i32,
+}
+
+/// Upstream getMonitorJSONList(null, true): every monitor as toCompactMonitor, `weight DESC, name` order.
+async fn compact_monitors(s: &AppState) -> anyhow::Result<Vec<Value>> {
+    let rows = sqlx::query_as::<_, Row>(
+        "SELECT id, name, type, active, parent_id, interval, weight FROM monitors ORDER BY weight DESC, name",
+    )
+    .fetch_all(&s.db)
+    .await?;
+    let tags = sqlx::query_as::<_, (i64, i64, String, String, String)>(
+        "SELECT mt.monitor_id, mt.tag_id, mt.value, t.name, t.color FROM monitor_tags mt \
+         JOIN tags t ON t.id = mt.tag_id ORDER BY mt.id",
+    )
+    .fetch_all(&s.db)
+    .await?;
+    let mut tag_map: HashMap<i64, Vec<Value>> = HashMap::new();
+    for (monitor_id, tag_id, value, name, color) in tags {
+        tag_map.entry(monitor_id).or_default().push(json!({
+            "tag_id": tag_id, "monitor_id": monitor_id, "value": value, "name": name, "color": color,
+        }));
+    }
+    let tree = Tree::new(&rows);
+    Ok(rows
+        .iter()
+        .map(|m| {
+            let path = tree.path(m.id);
+            json!({
+                "id": m.id,
+                "name": m.name,
+                "type": m.kind,
+                "active": m.active && tree.parent_active(m.id),
+                "parent": m.parent_id,
+                "childrenIDs": tree.descendants(m.id),
+                "tags": tag_map.remove(&m.id).unwrap_or_default(),
+                "pathName": path.join(" / "),
+                "path": path,
+                "interval": m.interval,
+                "weight": m.weight,
+            })
+        })
+        .collect())
+}
+
+/// Monitor group tree walks (upstream Monitor.preparePreloadData). Each walk stops at a cycle.
+struct Tree<'a> {
+    by_id: HashMap<i64, &'a Row>,
+    children: HashMap<i64, Vec<i64>>,
+}
+
+impl<'a> Tree<'a> {
+    fn new(rows: &'a [Row]) -> Self {
+        let by_id: HashMap<i64, &Row> = rows.iter().map(|r| (r.id, r)).collect();
+        let mut sorted: Vec<&Row> = rows.iter().collect();
+        sorted.sort_by_key(|r| r.id);
+        let mut children: HashMap<i64, Vec<i64>> = HashMap::new();
+        for r in sorted {
+            if let Some(p) = r.parent_id {
+                children.entry(p).or_default().push(r.id);
+            }
+        }
+        Tree { by_id, children }
+    }
+
+    /// Ancestors from the parent upwards.
+    fn ancestors(&self, id: i64) -> Vec<&'a Row> {
+        let mut seen = HashSet::from([id]);
+        let mut out = Vec::new();
+        let mut cur = self.by_id.get(&id).and_then(|r| r.parent_id);
+        while let Some(p) = cur
+            && seen.insert(p)
+            && let Some(row) = self.by_id.get(&p)
+        {
+            out.push(*row);
+            cur = row.parent_id;
+        }
+        out
+    }
+
+    fn parent_active(&self, id: i64) -> bool {
+        self.ancestors(id).iter().all(|r| r.active)
+    }
+
+    fn path(&self, id: i64) -> Vec<String> {
+        let Some(me) = self.by_id.get(&id) else {
+            return Vec::new();
+        };
+        let mut path: Vec<String> = self
+            .ancestors(id)
+            .iter()
+            .rev()
+            .map(|r| r.name.clone())
+            .collect();
+        path.push(me.name.clone());
+        path
+    }
+
+    /// All descendants, depth first (upstream allChildrenIDs).
+    fn descendants(&self, id: i64) -> Vec<i64> {
+        fn walk(t: &Tree, id: i64, seen: &mut HashSet<i64>, out: &mut Vec<i64>) {
+            for &c in t.children.get(&id).into_iter().flatten() {
+                if seen.insert(c) {
+                    out.push(c);
+                    walk(t, c, seen, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, id, &mut HashSet::from([id]), &mut out);
+        out
+    }
+}
+
+/// The documented operations (upstream apiOperations): (operationId, path, summary, description, error).
+const OPERATIONS: [(&str, &str, &str, &str, &str); 2] = [
+    (
+        "get_info",
+        "/api/info",
+        "Get the server information",
+        "The same payload the dashboard receives from the `info` socket event.",
+        "Failed to get the server information",
+    ),
+    (
+        "get_monitors",
+        "/api/monitors",
+        "Get all monitors",
+        "The compact monitor list the dashboard receives after logging in, without secrets.",
+        "Failed to get the monitors",
+    ),
+];
+
+/// Runs an operation: `{info}` or `{monitors}` (without the `ok` flag). `None` for an unknown id.
+async fn resolve(s: &AppState, operation_id: &str) -> Option<anyhow::Result<Value>> {
+    Some(match operation_id {
+        "get_info" => info(s).await.map(|i| json!({ "info": i })),
+        "get_monitors" => compact_monitors(s).await.map(|m| json!({ "monitors": m })),
+        _ => return None,
+    })
+}
+
+/// Upstream createRouteHandler: `{ok: true, ...body}` or 500 `{ok: false, msg}`.
+async fn answer(s: &AppState, operation_id: &str) -> Response {
+    let error = OPERATIONS
+        .iter()
+        .find(|o| o.0 == operation_id)
+        .map_or("Internal server error", |o| o.4);
+    match resolve(s, operation_id).await {
+        Some(Ok(Value::Object(mut body))) => {
+            body.insert("ok".into(), Value::Bool(true));
+            Json(Value::Object(body)).into_response()
+        }
+        Some(Ok(_)) | None => fail(StatusCode::INTERNAL_SERVER_ERROR, error),
+        Some(Err(e)) => internal(error, format!("Failed to run {operation_id}: {e:#}")),
+    }
+}
+
+async fn info_h(State(s): State<AppState>, mut parts: Parts) -> Response {
+    if let Err(r) = require_api_key(&s, &mut parts).await {
+        return *r;
+    }
+    answer(&s, "get_info").await
+}
+
+/// GET /api/monitors with an API key (called from the monitors list handler).
+pub(crate) async fn monitors(s: &AppState, parts: &mut Parts) -> Response {
+    if let Err(r) = require_api_key(s, parts).await {
+        return *r;
+    }
+    answer(s, "get_monitors").await
+}
+
+// ---------- OpenAPI document and docs page ----------
+
+fn openapi_document() -> Value {
+    let error_responses = json!({
+        "401": { "description": "Missing or invalid API key", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+        "403": { "description": "The API is disabled", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+        "429": { "description": "Rate limit exceeded", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+    });
+    let ok = |description: &str, key: &str, schema: Value| {
+        let mut properties = serde_json::Map::new();
+        properties.insert("ok".into(), json!({ "type": "boolean", "const": true }));
+        properties.insert(key.into(), schema);
+        json!({
+            "description": description,
+            "content": { "application/json": { "schema": {
+                "type": "object",
+                "properties": properties,
+                "required": ["ok", key],
+            } } },
+        })
+    };
+    let mut paths = serde_json::Map::new();
+    for (id, path, summary, description, _) in OPERATIONS {
+        let success = match id {
+            "get_info" => ok(
+                "Server information",
+                "info",
+                json!({ "$ref": "#/components/schemas/Info" }),
+            ),
+            _ => ok(
+                "Monitor list",
+                "monitors",
+                json!({ "type": "array", "items": { "$ref": "#/components/schemas/Monitor" } }),
+            ),
+        };
+        let mut responses = error_responses.clone();
+        responses["200"] = success;
+        paths.insert(
+            path.into(),
+            json!({ "get": {
+                "security": [{ "bearerAuth": [] }],
+                "operationId": id,
+                "summary": summary,
+                "description": description,
+                "responses": responses,
+            } }),
+        );
+    }
+    let s = |t: &str| json!({ "type": t });
+    let nullable = |t: &str| json!({ "type": [t, "null"] });
+    json!({
+        "openapi": "3.1.0",
+        "info": {
+            "title": "ruptime API",
+            "version": env!("CARGO_PKG_VERSION"),
+            "description": "Alpha. Requires an API key and the `API and MCP` setting to be enabled.",
+        },
+        "components": {
+            "securitySchemes": { "bearerAuth": { "type": "http", "scheme": "bearer" } },
+            "schemas": {
+                "Error": {
+                    "type": "object",
+                    "properties": { "ok": { "type": "boolean", "const": false }, "msg": s("string") },
+                    "required": ["ok", "msg"],
+                },
+                "Info": {
+                    "type": "object",
+                    "properties": {
+                        "primaryBaseURL": nullable("string"),
+                        "serverTimezone": s("string"),
+                        "serverTimezoneOffset": s("string"),
+                        "version": s("string"),
+                        "latestVersion": nullable("string"),
+                        "isContainer": s("boolean"),
+                        "dbType": s("string"),
+                        "runtime": {
+                            "type": "object",
+                            "properties": { "platform": s("string"), "arch": s("string") },
+                            "required": ["platform", "arch"],
+                        },
+                    },
+                    "required": ["primaryBaseURL", "serverTimezone", "serverTimezoneOffset", "version",
+                                 "latestVersion", "isContainer", "dbType", "runtime"],
+                },
+                "Tag": {
+                    "type": "object",
+                    "properties": {
+                        "tag_id": s("number"),
+                        "monitor_id": s("number"),
+                        "value": nullable("string"),
+                        "name": s("string"),
+                        "color": s("string"),
+                    },
+                    "required": ["tag_id", "monitor_id", "value", "name", "color"],
+                },
+                "Monitor": {
+                    "type": "object",
+                    "properties": {
+                        "id": s("number"),
+                        "name": s("string"),
+                        "type": s("string"),
+                        "active": s("boolean"),
+                        "parent": nullable("number"),
+                        "childrenIDs": { "type": "array", "items": s("number") },
+                        "tags": { "type": "array", "items": { "$ref": "#/components/schemas/Tag" } },
+                        "path": { "type": "array", "items": s("string") },
+                        "pathName": s("string"),
+                        "interval": s("number"),
+                        "weight": nullable("number"),
+                    },
+                    "required": ["id", "name", "type", "active", "parent", "childrenIDs", "tags", "path",
+                                 "pathName", "interval", "weight"],
+                },
+            },
+        },
+        "paths": paths,
+    })
+}
+
+/// Upstream requireApiAccess (no rate limit).
+async fn openapi_h<A: Auth>(State(s): State<AppState>, mut parts: Parts) -> Response {
+    match api_enabled(&s).await {
+        Ok(true) => {}
+        Ok(false) => return fail(StatusCode::FORBIDDEN, "The API is disabled"),
+        Err(r) => return *r,
+    }
+    if !ruptime_auth::docs_pass(&ruptime_auth::client_ip(&s, &mut parts).await) {
+        return fail(
+            StatusCode::TOO_MANY_REQUESTS,
+            ruptime_auth::RATE_LIMIT_MESSAGE,
+        );
+    }
+    if !has_api_access::<A>(&s, &mut parts).await {
+        tracing::warn!(target: "api-auth", "Failed API auth attempt: documentation requires a session or an API key");
+        return fail(StatusCode::UNAUTHORIZED, "Missing or invalid API key");
+    }
+    Json(openapi_document()).into_response()
+}
+
+const DOCS_HTML: &str = include_str!("api_docs.html");
+
+/// Upstream requireDocsAccess + the API reference page. Upstream loads a CDN-hosted renderer; this page is
+/// self-contained, with the document embedded.
+async fn docs_h<A: Auth>(State(s): State<AppState>, mut parts: Parts) -> Response {
+    let text = |status: StatusCode, msg: &'static str| {
+        (
+            status,
+            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+            msg,
+        )
+            .into_response()
+    };
+    match api_enabled(&s).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return text(
+                StatusCode::FORBIDDEN,
+                "The API is disabled. Enable \"API and MCP\" in Settings -> General to use the API and this documentation.",
+            );
+        }
+        Err(r) => return *r,
+    }
+    if !ruptime_auth::docs_pass(&ruptime_auth::client_ip(&s, &mut parts).await) {
+        return text(
+            StatusCode::TOO_MANY_REQUESTS,
+            ruptime_auth::RATE_LIMIT_MESSAGE,
+        );
+    }
+    if !has_api_access::<A>(&s, &mut parts).await {
+        return text(
+            StatusCode::UNAUTHORIZED,
+            "Log in to ruptime to view the API documentation.",
+        );
+    }
+    // `<` escaped so the JSON cannot close the script element.
+    let doc = openapi_document().to_string().replace('<', "\\u003c");
+    Html(DOCS_HTML.replace("/*OPENAPI*/null", &doc)).into_response()
+}
+
+// ---------- MCP (Streamable HTTP, stateless, JSON responses) ----------
+// Two eras on one endpoint (spec 2026-07-28 basic/versioning, "dual-era server"): a request carrying
+// `_meta` protocol version (or a modern MCP-Protocol-Version header) is served per 2026-07-28; anything
+// else per the initialize-based revisions up to 2025-11-25. No session state is kept in either.
+
+/// Initialize-based revisions, newest first; `initialize` answers with the client's version when listed.
+const LEGACY_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+/// Per-request-metadata revisions.
+const MODERN_VERSIONS: [&str; 1] = ["2026-07-28"];
+const META_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
+/// How long clients may cache discover / tools/list results: the tool set only changes with a release.
+const TTL_MS: u64 = 3_600_000;
+
+fn rpc_error(id: Value, code: i64, message: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+}
+
+fn rpc_result(id: Value, result: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "result": result })
+}
+
+fn server_info_json() -> Value {
+    json!({ "name": "ruptime", "version": env!("CARGO_PKG_VERSION") })
+}
+
+async fn mcp_h(State(s): State<AppState>, mut parts: Parts, body: axum::body::Bytes) -> Response {
+    if let Err(r) = require_api_key(&s, &mut parts).await {
+        return *r;
+    }
+    let (method, headers) = (parts.method, parts.headers);
+    // DNS rebinding guard required by the transport spec.
+    let trust_proxy = ruptime_state::get_setting(&s.db, "trustProxy")
+        .await
+        .is_ok_and(|v| v == Some(Value::Bool(true)));
+    if !origin_allowed(&headers, trust_proxy) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(rpc_error(Value::Null, -32000, "Origin not allowed")),
+        )
+            .into_response();
+    }
+    if method != Method::POST {
+        let mut res = (
+            StatusCode::METHOD_NOT_ALLOWED,
+            Json(rpc_error(Value::Null, -32000, "Method not allowed.")),
+        )
+            .into_response();
+        res.headers_mut()
+            .insert(header::ALLOW, HeaderValue::from_static("POST"));
+        return res;
+    }
+    let Ok(msg) = serde_json::from_slice::<Value>(&body) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(rpc_error(Value::Null, -32700, "Parse error")),
+        )
+            .into_response();
+    };
+    match mcp_message(&s, &headers, msg).await {
+        Some((status, reply)) => (status, Json(reply)).into_response(),
+        None => StatusCode::ACCEPTED.into_response(),
+    }
+}
+
+fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name).map(|v| v.to_str().unwrap_or_default())
+}
+
+/// `=?base64?...?=` header values (2026-07-28 Streamable HTTP "Value Encoding"); `None` if undecodable.
+fn decode_header_value(v: &str) -> Option<String> {
+    use base64::Engine;
+    match v
+        .strip_prefix("=?base64?")
+        .and_then(|r| r.strip_suffix("?="))
+    {
+        Some(b64) => base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok()),
+        None => Some(v.to_string()),
+    }
+}
+
+/// UnsupportedProtocolVersionError (-32022), HTTP 400.
+fn unsupported_version(id: Value, requested: &str) -> (StatusCode, Value) {
+    let supported: Vec<&str> = MODERN_VERSIONS
+        .iter()
+        .chain(&LEGACY_VERSIONS)
+        .copied()
+        .collect();
+    (
+        StatusCode::BAD_REQUEST,
+        json!({ "jsonrpc": "2.0", "id": id, "error": {
+            "code": -32022,
+            "message": "Unsupported protocol version",
+            "data": { "supported": supported, "requested": requested },
+        } }),
+    )
+}
+
+/// 2026-07-28 Server Validation: headers mirror the body, else 400 HeaderMismatch (-32020).
+fn validate_modern(
+    headers: &HeaderMap,
+    method: &str,
+    params: &Value,
+    id: &Value,
+) -> Result<(), (StatusCode, Value)> {
+    let mismatch = |msg: &str| (StatusCode::BAD_REQUEST, rpc_error(id.clone(), -32020, msg));
+    let Some(version) = params
+        .get("_meta")
+        .and_then(|m| m.get(META_VERSION))
+        .and_then(Value::as_str)
+    else {
+        return Err(mismatch(
+            "Missing _meta io.modelcontextprotocol/protocolVersion",
+        ));
+    };
+    match header_str(headers, "mcp-protocol-version") {
+        None => return Err(mismatch("Missing MCP-Protocol-Version header")),
+        Some(h) if h != version => {
+            return Err(mismatch("MCP-Protocol-Version header does not match _meta"));
+        }
+        Some(_) => {}
+    }
+    if !MODERN_VERSIONS.contains(&version) {
+        return Err(unsupported_version(id.clone(), version));
+    }
+    if header_str(headers, "mcp-method") != Some(method) {
+        return Err(mismatch(
+            "Mcp-Method header missing or does not match method",
+        ));
+    }
+    if method == "tools/call" {
+        let name = params.get("name").and_then(Value::as_str);
+        let header = header_str(headers, "mcp-name").and_then(decode_header_value);
+        if name.is_none() || header.as_deref() != name {
+            return Err(mismatch(
+                "Mcp-Name header missing or does not match params.name",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// One JSON-RPC message. `None`: a notification or response, answered with 202 and no body.
+async fn mcp_message(s: &AppState, headers: &HeaderMap, msg: Value) -> Option<(StatusCode, Value)> {
+    let invalid = || {
+        Some((
+            StatusCode::BAD_REQUEST,
+            rpc_error(Value::Null, -32600, "Invalid Request"),
+        ))
+    };
+    let Value::Object(msg) = msg else {
+        return invalid();
+    };
+    if msg.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return invalid();
+    }
+    let Some(method) = msg.get("method").and_then(Value::as_str) else {
+        // A JSON-RPC response from the client: nothing to answer.
+        return if msg.contains_key("id")
+            && (msg.contains_key("result") || msg.contains_key("error"))
+        {
+            None
+        } else {
+            invalid()
+        };
+    };
+    let params = msg.get("params").cloned().unwrap_or(Value::Null);
+    let header_version = header_str(headers, "mcp-protocol-version");
+    let modern = params
+        .get("_meta")
+        .and_then(|m| m.get(META_VERSION))
+        .is_some()
+        || header_version.is_some_and(|v| MODERN_VERSIONS.contains(&v));
+    let id_or_null = msg.get("id").cloned().unwrap_or(Value::Null);
+    if modern {
+        if let Err(e) = validate_modern(headers, method, &params, &id_or_null) {
+            return Some(e);
+        }
+    } else if let Some(v) = header_version
+        && !LEGACY_VERSIONS.contains(&v)
+    {
+        return Some(unsupported_version(id_or_null, v));
+    }
+    let id = msg.get("id")?.clone();
+    if !(id.is_string() || id.is_i64() || id.is_u64()) {
+        return invalid();
+    }
+    if modern {
+        return Some(modern_request(s, id, method, &params).await);
+    }
+    let reply = match method {
+        "initialize" => {
+            let asked = params.get("protocolVersion").and_then(Value::as_str);
+            let version = asked
+                .filter(|v| LEGACY_VERSIONS.contains(v))
+                .unwrap_or(LEGACY_VERSIONS[0]);
+            rpc_result(
+                id,
+                json!({
+                    "protocolVersion": version,
+                    "capabilities": { "tools": { "listChanged": false } },
+                    "serverInfo": server_info_json(),
+                }),
+            )
+        }
+        "ping" => rpc_result(id, json!({})),
+        "tools/list" => rpc_result(id, json!({ "tools": tool_list() })),
+        "tools/call" => match call_tool(s, &params).await {
+            Ok(result) => rpc_result(id, result),
+            Err(msg) => rpc_error(id, -32602, &msg),
+        },
+        _ => rpc_error(id, -32601, "Method not found"),
+    };
+    Some((StatusCode::OK, reply))
+}
+
+/// A 2026-07-28 request (headers already validated): results carry `resultType` and the server identity.
+async fn modern_request(
+    s: &AppState,
+    id: Value,
+    method: &str,
+    params: &Value,
+) -> (StatusCode, Value) {
+    let mut result = match method {
+        "server/discover" => json!({
+            "supportedVersions": MODERN_VERSIONS,
+            "capabilities": { "tools": {} },
+            "ttlMs": TTL_MS,
+            "cacheScope": "private",
+        }),
+        "tools/list" => json!({ "tools": tool_list(), "ttlMs": TTL_MS, "cacheScope": "private" }),
+        "tools/call" => match call_tool(s, params).await {
+            Ok(r) => r,
+            Err(msg) => return (StatusCode::OK, rpc_error(id, -32602, &msg)),
+        },
+        "ping" => json!({}),
+        // The transport requires 404 for an unimplemented method (this includes `initialize`).
+        _ => {
+            return (
+                StatusCode::NOT_FOUND,
+                rpc_error(id, -32601, "Method not found"),
+            );
+        }
+    };
+    if let Value::Object(r) = &mut result {
+        r.insert("resultType".into(), json!("complete"));
+        r.insert(
+            "_meta".into(),
+            json!({ "io.modelcontextprotocol/serverInfo": server_info_json() }),
+        );
+    }
+    (StatusCode::OK, rpc_result(id, result))
+}
+
+fn tool_list() -> Vec<Value> {
+    OPERATIONS
+        .iter()
+        .map(|(name, _, _, description, _)| {
+            json!({
+                "name": name,
+                "description": description,
+                "inputSchema": { "type": "object", "properties": {} },
+            })
+        })
+        .collect()
+}
+
+/// CallToolResult with one pretty-JSON text block; `Err` (-32602) for an unknown tool.
+async fn call_tool(s: &AppState, params: &Value) -> std::result::Result<Value, String> {
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    match resolve(s, name).await {
+        None => Err(format!("Tool {name} not found")),
+        Some(Ok(payload)) => Ok(json!({ "content": [{
+            "type": "text",
+            "text": serde_json::to_string_pretty(&payload).unwrap_or_default(),
+        }] })),
+        Some(Err(e)) => {
+            tracing::error!(target: "mcp", "tool {name} failed: {e:#}");
+            Ok(
+                json!({ "content": [{ "type": "text", "text": format!("{e:#}") }], "isError": true }),
+            )
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_key_is_the_last_word() {
+        let h = |v: &str| {
+            let mut m = HeaderMap::new();
+            m.insert(
+                header::AUTHORIZATION,
+                HeaderValue::from_str(v).expect("header"),
+            );
+            m
+        };
+        assert_eq!(read_api_key(&h("Bearer uk1_abc")), Some("uk1_abc"));
+        assert_eq!(read_api_key(&h("  uk1_abc  ")), Some("uk1_abc"));
+        assert_eq!(read_api_key(&HeaderMap::new()), None);
+        assert!(is_api_request(&h("Bearer x")));
+        let mut both = h("Bearer x");
+        both.insert(
+            header::COOKIE,
+            HeaderValue::from_static("ruptime_session=abc"),
+        );
+        assert!(!is_api_request(&both));
+    }
+
+    #[test]
+    fn mcp_name_header_decoding() {
+        assert_eq!(decode_header_value("get_info").as_deref(), Some("get_info"));
+        assert_eq!(
+            decode_header_value("=?base64?SGVsbG8sIOS4lueVjA==?=").as_deref(),
+            Some("Hello, \u{4e16}\u{754c}")
+        );
+        assert_eq!(decode_header_value("=?base64?!!?="), None);
+    }
+
+    #[test]
+    fn tree_walks_stop_at_cycles() {
+        let row = |id, parent_id, active| Row {
+            id,
+            name: format!("m{id}"),
+            kind: "http".into(),
+            active,
+            parent_id,
+            interval: 60,
+            weight: 0,
+        };
+        let rows = [
+            row(1, None, false),
+            row(2, Some(1), true),
+            row(3, Some(2), true),
+            row(4, Some(5), true),
+            row(5, Some(4), true),
+        ];
+        let t = Tree::new(&rows);
+        assert_eq!(t.descendants(1), [2, 3]);
+        assert_eq!(t.path(3), ["m1", "m2", "m3"]);
+        assert!(!t.parent_active(3));
+        assert!(t.parent_active(1));
+        assert_eq!(t.path(4), ["m5", "m4"]);
+        assert_eq!(t.descendants(4), [5]);
+    }
+}

@@ -1,13 +1,13 @@
 [package]
-name = "kuma-auth"
+name = "ruptime-auth"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
-kuma-core = { workspace = true }
-kuma-plugin = { workspace = true }
-kuma-state = { workspace = true }
+ruptime-core = { workspace = true }
+ruptime-plugin = { workspace = true }
+ruptime-state = { workspace = true }
 anyhow = { workspace = true }
 axum = { workspace = true }
 tokio = { workspace = true }
@@ -16,10 +16,20 @@ serde_json = { workspace = true }
 chrono = { workspace = true }
 sqlx = { workspace = true }
 tracing = { workspace = true }
-thiserror = { workspace = true }
 rand = { workspace = true }
 sha2 = { workspace = true }
 base64 = { workspace = true }
 argon2 = "0.6.0"
 totp-rs = { version = "6.0.0", features = ["otpauth", "gen_secret"] }
 axum-extra = { version = "0.12", features = ["cookie"] }
+sha1 = { workspace = true }
+chrono-tz = { workspace = true }
+ruptime-engine = { workspace = true }
+reqwest = { workspace = true }
+bcrypt = "0.19.3"
+scrypt = { version = "0.12.0", default-features = false }
+unicode-normalization = "0.1.26"
+hmac = { workspace = true }
+
+[dev-dependencies]
+tower = { workspace = true, features = ["util"] }

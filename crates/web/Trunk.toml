@@ -2,6 +2,10 @@
 target = "index.html"
 dist = "dist"
 
+# Dev server (`trunk serve`): live events socket and REST both go to the backend.
+[[proxy]]
+backend = "ws://127.0.0.1:3001/api/ws"
+ws = true
+
 [[proxy]]
 backend = "http://127.0.0.1:3001/api/"
-ws = true

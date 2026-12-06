@@ -1,0 +1,26 @@
+name: Security audit
+
+# RustSec advisories, licenses, banned and unknown-source crates (deny.toml).
+on:
+  push:
+    branches: [main]
+    paths: [Cargo.lock, deny.toml, .github/workflows/audit.yml]
+  pull_request:
+    paths: [Cargo.lock, deny.toml, .github/workflows/audit.yml]
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-deny:
+    runs-on: [self-hosted, docker-x64]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+          arguments: --workspace --locked

@@ -51,7 +51,9 @@ pub enum FieldKind {
     Email,
     /// JSON object/array edited as text (headers, metadata, ...).
     Json,
-    Select { options: Vec<SelectOption> },
+    Select {
+        options: Vec<SelectOption>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -75,11 +77,34 @@ pub struct Field {
     pub help: Option<String>,
     #[serde(default)]
     pub placeholder: Option<String>,
+    /// Show the field only while another field's value is one of `values` (the form still keeps its value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_when: Option<FieldCond>,
+    /// Further conditions that must all hold as well (upstream forms with two-key `v-if`s).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub and_when: Vec<FieldCond>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FieldCond {
+    pub key: String,
+    /// Values as the form shows them; "" matches a missing key.
+    pub values: Vec<String>,
 }
 
 impl Field {
     pub fn new(key: impl Into<String>, label: impl Into<String>, kind: FieldKind) -> Self {
-        Field { key: key.into(), label: label.into(), kind, required: false, default: None, help: None, placeholder: None }
+        Field {
+            key: key.into(),
+            label: label.into(),
+            kind,
+            required: false,
+            default: None,
+            help: None,
+            placeholder: None,
+            show_when: None,
+            and_when: Vec::new(),
+        }
     }
     pub fn text(key: impl Into<String>, label: impl Into<String>) -> Self {
         Self::new(key, label, FieldKind::Text)
@@ -106,8 +131,18 @@ impl Field {
         Self::new(key, label, FieldKind::Json)
     }
     /// `options`: (value, label) pairs.
-    pub fn select(key: impl Into<String>, label: impl Into<String>, options: &[(&str, &str)]) -> Self {
-        let options = options.iter().map(|(v, l)| SelectOption { value: (*v).into(), label: (*l).into() }).collect();
+    pub fn select(
+        key: impl Into<String>,
+        label: impl Into<String>,
+        options: &[(&str, &str)],
+    ) -> Self {
+        let options = options
+            .iter()
+            .map(|(v, l)| SelectOption {
+                value: (*v).into(),
+                label: (*l).into(),
+            })
+            .collect();
         Self::new(key, label, FieldKind::Select { options })
     }
     pub fn required(mut self) -> Self {
@@ -126,13 +161,28 @@ impl Field {
         self.placeholder = Some(p.into());
         self
     }
+    pub fn show_when(mut self, key: impl Into<String>, values: &[&str]) -> Self {
+        self.show_when = Some(FieldCond {
+            key: key.into(),
+            values: values.iter().map(|v| (*v).to_string()).collect(),
+        });
+        self
+    }
+    /// An extra condition on another key; the field shows only when `show_when` and every `and_when` hold.
+    pub fn and_when(mut self, key: impl Into<String>, values: &[&str]) -> Self {
+        self.and_when.push(FieldCond {
+            key: key.into(),
+            values: values.iter().map(|v| (*v).to_string()).collect(),
+        });
+        self
+    }
 }
 
 /// A variable a monitor condition can test (upstream monitor-conditions/variables.js).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConditionVariable {
     pub id: String,
-    /// Operator ids allowed for this variable (see `conditions` module of kuma-engine).
+    /// Operator ids allowed for this variable (see `conditions` module of ruptime-engine).
     pub operators: Vec<String>,
 }
 
@@ -195,6 +245,8 @@ pub struct Monitor {
     pub notification_ids: Vec<i64>,
     pub tags: Vec<MonitorTag>,
     pub created_at: Option<DateTime<Utc>>,
+    /// Read-only, filled by the server: "Parent / Child / Name".
+    pub path_name: Option<String>,
 }
 
 impl Default for Monitor {
@@ -228,6 +280,7 @@ impl Default for Monitor {
             notification_ids: vec![],
             tags: vec![],
             created_at: None,
+            path_name: None,
         }
     }
 }
@@ -248,6 +301,9 @@ pub struct Heartbeat {
     pub important: bool,
     pub retries: i32,
     pub down_count: i32,
+    /// Saved response body (monitor config `saveResponse` / `saveErrorResponse`), already truncated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -284,7 +340,7 @@ pub struct MonitorTag {
     pub value: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Proxy {
     pub id: i64,
@@ -296,9 +352,28 @@ pub struct Proxy {
     pub username: Option<String>,
     pub password: Option<String>,
     pub is_default: bool,
+    /// Inactive proxies are kept but not used by checks (upstream `proxy.active`).
+    pub active: bool,
     /// When saving: apply to every existing monitor.
     #[serde(skip_serializing)]
     pub apply_existing: bool,
+}
+
+impl Default for Proxy {
+    fn default() -> Self {
+        Proxy {
+            id: 0,
+            protocol: String::new(),
+            host: String::new(),
+            port: 0,
+            auth: false,
+            username: None,
+            password: None,
+            is_default: false,
+            active: true,
+            apply_existing: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -349,6 +424,21 @@ pub struct Maintenance {
     pub status: String,
     pub monitor_ids: Vec<i64>,
     pub status_page_ids: Vec<i64>,
+    /// Read-only. Anchor for `recurring-interval` when no start date is set.
+    pub created_at: Option<DateTime<Utc>>,
+    /// Read-only, computed: the running window (if any) followed by the next one (upstream `timeslotList`).
+    pub timeslots: Vec<MaintenanceTimeslot>,
+    /// Read-only, computed: UTC offset of `timezone` now, e.g. "+01:00".
+    pub timezone_offset: Option<String>,
+    /// Read-only, computed: length of one window in minutes.
+    pub duration_minutes: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct MaintenanceTimeslot {
+    pub start_date: Option<DateTime<Utc>>,
+    pub end_date: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -368,7 +458,16 @@ pub struct StatusPage {
     pub domain_names: Vec<String>,
     pub footer_text: Option<String>,
     pub custom_css: Option<String>,
-    pub google_analytics_id: Option<String>,
+    /// Tracking id / website id / domain, depending on `analytics_type`.
+    pub analytics_id: Option<String>,
+    /// google | umami | plausible | matomo | rybbit (upstream analyticsType); None = no analytics.
+    pub analytics_type: Option<String>,
+    /// Script URL for self-hostable providers (umami, plausible, matomo, rybbit).
+    pub analytics_script_url: Option<String>,
+    /// Overrides the RSS feed title.
+    pub rss_title: Option<String>,
+    /// Show only the latest heartbeat of each monitor instead of the bar.
+    pub show_only_last_heartbeat: bool,
     pub auto_refresh_interval: i32,
     pub groups: Vec<StatusPageGroup>,
 }
@@ -389,9 +488,17 @@ pub struct StatusPageMonitor {
     /// Filled on public reads.
     pub name: String,
     pub send_url: bool,
+    /// Editor: link target that replaces the monitor's own URL (upstream `custom_url`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_url: Option<String>,
+    /// Public reads: the link to show (`custom_url`, else the monitor URL), only when `send_url`.
     pub url: Option<String>,
+    /// Public reads: monitor type id.
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     pub tags: Vec<MonitorTag>,
     pub cert_expiry_days: Option<i64>,
+    pub cert_valid: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -476,6 +583,24 @@ pub struct UptimeSummary {
     pub avg_ping_24h: Option<f64>,
     pub cert_expiry_days: Option<i64>,
     pub cert_valid: Option<bool>,
+    /// Certificate chain of the last TLS check, leaf first (empty when unknown).
+    pub cert_chain: Vec<CertInfo>,
+}
+
+/// One certificate of a chain (upstream `parseCertificateInfo`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct CertInfo {
+    pub subject: Option<String>,
+    pub issuer: Option<String>,
+    pub valid_from: Option<DateTime<Utc>>,
+    pub valid_to: Option<DateTime<Utc>>,
+    pub days_remaining: Option<i64>,
+    /// Colon-separated upper-case hex, as upstream.
+    pub fingerprint256: Option<String>,
+    /// "server" | "intermediate CA" | "root CA" | "self-signed"
+    pub cert_type: String,
+    pub subject_alt_names: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -529,6 +654,8 @@ pub struct ServerInfo {
     pub server_timezone: String,
     pub server_time: Option<DateTime<Utc>>,
     pub primary_base_url: Option<String>,
+    /// Running inside a container (hides host-only settings like nscd).
+    pub is_container: bool,
 }
 
 /// GET /api/status-page/:slug
@@ -554,10 +681,16 @@ pub struct StatusPageHeartbeats {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", content = "data", rename_all = "snake_case")]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "events are short-lived; boxing would complicate every match in server and UI"
+)]
 pub enum LiveEvent {
     Heartbeat(Heartbeat),
     MonitorChanged(Monitor),
-    MonitorDeleted { id: i64 },
+    MonitorDeleted {
+        id: i64,
+    },
     Uptime(UptimeSummary),
     MaintenanceChanged,
     NotificationsChanged,

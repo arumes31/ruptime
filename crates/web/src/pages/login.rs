@@ -1,8 +1,106 @@
-//! OWNER: web-core agent.
+//! Login with optional 2FA token step (upstream components/Login.vue). OWNER: web-core agent.
 use leptos::prelude::*;
+use leptos_router::NavigateOptions;
+use leptos_router::hooks::use_navigate;
+use ruptime_core::{AuthStatus, LoginRequest, LoginResponse};
+
+use crate::i18n::t;
+use crate::{api, state};
 
 #[component]
 pub fn Login() -> impl IntoView {
-    // STUB
-    view! { <p>"Login: not implemented yet"</p> }
+    let navigate = use_navigate();
+    {
+        let navigate = navigate.clone();
+        leptos::task::spawn_local(async move {
+            if let Ok(st) = api::get::<AuthStatus>("/api/auth/status").await {
+                let replace = NavigateOptions {
+                    replace: true,
+                    ..Default::default()
+                };
+                if st.setup_required {
+                    navigate("/setup", replace);
+                } else if st.logged_in {
+                    state::app().auth.set(Some(st));
+                    navigate("/dashboard", replace);
+                }
+            }
+        });
+    }
+    let username = RwSignal::new(String::new());
+    let password = RwSignal::new(String::new());
+    let token = RwSignal::new(String::new());
+    let remember = RwSignal::new(true);
+    let token_required = RwSignal::new(false);
+    let processing = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+
+    let submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let navigate = navigate.clone();
+        let body = LoginRequest {
+            username: username.get_untracked(),
+            password: password.get_untracked(),
+            remember: remember.get_untracked(),
+            token: token_required
+                .get_untracked()
+                .then(|| token.get_untracked().trim().to_string()),
+        };
+        processing.set(true);
+        leptos::task::spawn_local(async move {
+            match api::post::<_, LoginResponse>("/api/auth/login", &body).await {
+                Ok(LoginResponse::Ok { me }) => {
+                    error.set(None);
+                    state::init_server_timezone().await;
+                    state::app().auth.set(Some(AuthStatus {
+                        setup_required: false,
+                        logged_in: true,
+                        me: Some(me),
+                    }));
+                    navigate("/dashboard", NavigateOptions::default());
+                }
+                Ok(LoginResponse::TwoFactorRequired) => {
+                    error.set(None);
+                    token_required.set(true);
+                }
+                Err(e) => error.set(Some(e)),
+            }
+            processing.set(false);
+        });
+    };
+
+    view! {
+        <div class="form-container">
+            <form class="auth-form" aria-label=move || t("Login") on:submit=submit>
+                <div class="auth-logo"><img src="/icon.svg" width="64" height="64" alt=""/></div>
+                <Show when=move || !token_required.get()>
+                    <div class="mb-3">
+                        <label class="form-label" for="login-user">{move || t("Username")}</label>
+                        <input id="login-user" type="text" class="form-control" autocomplete="username" required
+                            prop:value=move || username.get() on:input=move |e| username.set(event_target_value(&e))/>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label" for="login-pass">{move || t("Password")}</label>
+                        <input id="login-pass" type="password" class="form-control" autocomplete="current-password" required
+                            prop:value=move || password.get() on:input=move |e| password.set(event_target_value(&e))/>
+                    </div>
+                </Show>
+                <Show when=move || token_required.get()>
+                    <div class="mb-3">
+                        <label class="form-label" for="otp">{move || t("Token")}</label>
+                        <input id="otp" type="text" maxlength="6" class="form-control" placeholder="123456"
+                            autocomplete="one-time-code" inputmode="numeric" required autofocus
+                            prop:value=move || token.get() on:input=move |e| token.set(event_target_value(&e))/>
+                    </div>
+                </Show>
+                <div class="mb-3 form-check">
+                    <input id="remember" type="checkbox" class="form-check-input" prop:checked=move || remember.get()
+                        on:change=move |e| remember.set(event_target_checked(&e))/>
+                    <label class="form-check-label" for="remember">{move || t("Remember me")}</label>
+                </div>
+                <button class="btn btn-primary w-100" type="submit" disabled=move || processing.get()>{move || t("Login")}</button>
+                {move || error.get().map(|e| view! { <div class="alert alert-danger mt-3" role="alert">{t(&e)}</div> })}
+            </form>
+        </div>
+    }
 }

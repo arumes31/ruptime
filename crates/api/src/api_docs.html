@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ruptime API</title>
+<style>
+  :root { color-scheme: light dark; --fg: #1f2933; --muted: #616e7c; --bg: #fff; --card: #f5f7fa; --line: #d9e2ec; --get: #2f9e44; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #e4e7eb; --muted: #9aa5b1; --bg: #111827; --card: #1f2937; --line: #374151; } }
+  body { margin: 0; font: 15px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg); }
+  main { max-width: 900px; margin: 0 auto; padding: 24px; }
+  h1 { margin: 0 0 4px; }
+  .muted { color: var(--muted); }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin: 16px 0; }
+  .method { display: inline-block; min-width: 52px; text-align: center; font-weight: 700; color: #fff; background: var(--get); border-radius: 4px; padding: 2px 6px; margin-right: 8px; text-transform: uppercase; }
+  code, pre { font-family: ui-monospace, monospace; font-size: 13px; }
+  pre { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px; overflow: auto; }
+  details { margin-top: 8px; }
+  summary { cursor: pointer; }
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script>
+(function () {
+  var doc = /*OPENAPI*/null;
+  var app = document.getElementById("app");
+  function el(tag, text, cls) {
+    var e = document.createElement(tag);
+    if (text != null) e.textContent = text;
+    if (cls) e.className = cls;
+    return e;
+  }
+  // Inline $refs (the document has no recursive schemas).
+  function deref(v) {
+    if (Array.isArray(v)) return v.map(deref);
+    if (v && typeof v === "object") {
+      if (typeof v.$ref === "string") {
+        var target = v.$ref.replace(/^#\//, "").split("/").reduce(function (o, k) { return o && o[k]; }, doc);
+        return deref(target);
+      }
+      var out = {};
+      Object.keys(v).forEach(function (k) { out[k] = deref(v[k]); });
+      return out;
+    }
+    return v;
+  }
+  app.appendChild(el("h1", doc.info.title + " " + doc.info.version));
+  app.appendChild(el("p", doc.info.description, "muted"));
+  var auth = el("p");
+  auth.appendChild(document.createTextNode("Send the API key as "));
+  auth.appendChild(el("code", "Authorization: Bearer <API key>"));
+  auth.appendChild(document.createTextNode(". The same data is available to MCP clients at "));
+  auth.appendChild(el("code", "/mcp"));
+  auth.appendChild(document.createTextNode("."));
+  app.appendChild(auth);
+  Object.keys(doc.paths).forEach(function (path) {
+    var ops = doc.paths[path];
+    Object.keys(ops).forEach(function (method) {
+      var op = ops[method];
+      var s = el("section");
+      var h = el("h2");
+      h.appendChild(el("span", method, "method"));
+      h.appendChild(el("code", path));
+      s.appendChild(h);
+      s.appendChild(el("p", op.summary));
+      if (op.description) s.appendChild(el("p", op.description, "muted"));
+      s.appendChild(el("p", "Operation ID / MCP tool: " + op.operationId, "muted"));
+      Object.keys(op.responses).forEach(function (code) {
+        var r = op.responses[code];
+        var d = el("details");
+        if (code === "200") d.open = true;
+        d.appendChild(el("summary", code + " " + r.description));
+        var media = r.content && r.content["application/json"];
+        if (media) d.appendChild(el("pre", JSON.stringify(deref(media.schema), null, 2)));
+        s.appendChild(d);
+      });
+      app.appendChild(s);
+    });
+  });
+})();
+</script>
+</body>
+</html>

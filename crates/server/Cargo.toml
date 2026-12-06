@@ -1,21 +1,22 @@
 [package]
-name = "kuma-server"
+name = "ruptime-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
-kuma-core = { workspace = true }
-kuma-plugin = { workspace = true }
-kuma-state = { workspace = true }
-kuma-auth = { workspace = true }
-kuma-api = { workspace = true }
-kuma-engine = { workspace = true }
-kuma-public = { workspace = true }
-kuma-monitors-net = { workspace = true }
-kuma-monitors-svc = { workspace = true }
-kuma-notify-a = { workspace = true }
-kuma-notify-b = { workspace = true }
+ruptime-core = { workspace = true }
+ruptime-plugin = { workspace = true }
+ruptime-state = { workspace = true }
+ruptime-auth = { workspace = true }
+ruptime-api = { workspace = true }
+ruptime-engine = { workspace = true }
+ruptime-public = { workspace = true }
+ruptime-monitors-net = { workspace = true }
+ruptime-monitors-svc = { workspace = true }
+ruptime-notify-a = { workspace = true }
+ruptime-notify-b = { workspace = true }
+ruptime-import = { path = "../import" }
 anyhow = { workspace = true }
 axum = { workspace = true }
 tokio = { workspace = true }
@@ -23,7 +24,14 @@ tower-http = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 reqwest = { workspace = true }
+rustls = { workspace = true, features = ["aws_lc_rs"] }
+axum-server = { version = "0.9.2", features = ["tls-rustls-no-provider"] }
+tower = { workspace = true, features = ["util"] }
 
 [[bin]]
 name = "ruptime"
 path = "src/main.rs"
+
+[dev-dependencies]
+sqlx = { workspace = true }
+rcgen = { workspace = true }

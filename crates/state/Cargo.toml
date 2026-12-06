@@ -1,12 +1,12 @@
 [package]
-name = "kuma-state"
+name = "ruptime-state"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
-kuma-core = { workspace = true }
-kuma-plugin = { workspace = true }
+ruptime-core = { workspace = true }
+ruptime-plugin = { workspace = true }
 anyhow = { workspace = true }
 sqlx = { workspace = true }
 tokio = { workspace = true }

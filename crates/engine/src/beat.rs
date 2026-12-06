@@ -1,0 +1,1219 @@
+//! One monitor check cycle (upstream `Monitor.start()` / `beat()`), driven by `crate::run`.
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration as StdDuration;
+
+use chrono::{DateTime, Utc};
+use ruptime_core::{
+    DockerHost, Heartbeat, JsonMap, LiveEvent, Monitor, MonitorTag, Notification, Proxy,
+    RemoteBrowser, Status,
+};
+use ruptime_plugin::{CheckContext, CheckFailure, CheckResult, NotifyContext, TlsInfo};
+use ruptime_state::AppState;
+use serde_json::Value;
+use sqlx::{PgPool, Row};
+
+/// State carried between beats of one monitor task.
+#[derive(Debug, Default)]
+pub struct LoopState {
+    pub prev: Option<Heartbeat>,
+    pub retries: i32,
+    last_prune_hour: Option<i64>,
+}
+
+/// Upstream `Monitor.isImportantBeat`.
+pub fn is_important_beat(first: bool, prev: Option<Status>, cur: Status) -> bool {
+    use Status::{Down, Maintenance, Pending, Up};
+    first
+        || matches!(
+            (prev, cur),
+            (Some(Down), Maintenance)
+                | (Some(Up), Maintenance)
+                | (Some(Maintenance), Down)
+                | (Some(Maintenance), Up)
+                | (Some(Up), Down)
+                | (Some(Down), Up)
+                | (Some(Pending), Down)
+        )
+}
+
+/// Upstream `Monitor.isImportantForNotification`.
+pub fn is_important_for_notification(first: bool, prev: Option<Status>, cur: Status) -> bool {
+    use Status::{Down, Maintenance, Pending, Up};
+    first
+        || matches!(
+            (prev, cur),
+            (Some(Maintenance), Down) | (Some(Up), Down) | (Some(Down), Up) | (Some(Pending), Down)
+        )
+}
+
+/// Upstream `flipStatus`.
+fn flip(s: Status) -> Status {
+    match s {
+        Status::Up => Status::Down,
+        Status::Down => Status::Up,
+        other => other,
+    }
+}
+
+fn json_strings(v: Value) -> Vec<String> {
+    serde_json::from_value(v).unwrap_or_default()
+}
+
+pub(crate) async fn load_monitor(db: &PgPool, id: i64) -> anyhow::Result<Option<Monitor>> {
+    let Some(r) = sqlx::query("SELECT * FROM monitors WHERE id = $1")
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let config: Value = r.try_get("config")?;
+    // Upstream getAllPath: "Grandparent / Parent / Name".
+    let path_name: String = sqlx::query_scalar(
+        "WITH RECURSIVE chain(id, parent_id, name, depth) AS (
+             SELECT id, parent_id, name, 0 FROM monitors WHERE id = $1
+             UNION ALL
+             SELECT m.id, m.parent_id, m.name, c.depth + 1 FROM monitors m JOIN chain c ON m.id = c.parent_id WHERE c.depth < 100
+         ) SELECT string_agg(name, ' / ' ORDER BY depth DESC) FROM chain",
+    )
+    .bind(id)
+    .fetch_one(db)
+    .await?;
+    let notification_ids = sqlx::query_scalar("SELECT notification_id FROM monitor_notifications WHERE monitor_id = $1 ORDER BY notification_id")
+        .bind(id)
+        .fetch_all(db)
+        .await?;
+    let tags = sqlx::query("SELECT mt.id, mt.tag_id, mt.value, t.name, t.color FROM monitor_tags mt JOIN tags t ON t.id = mt.tag_id WHERE mt.monitor_id = $1 ORDER BY mt.id")
+        .bind(id)
+        .fetch_all(db)
+        .await?
+        .iter()
+        .map(|t| {
+            Ok(MonitorTag {
+                id: t.try_get("id")?,
+                monitor_id: id,
+                tag_id: t.try_get("tag_id")?,
+                name: t.try_get("name")?,
+                color: t.try_get("color")?,
+                value: t.try_get("value")?,
+            })
+        })
+        .collect::<sqlx::Result<Vec<_>>>()?;
+    Ok(Some(Monitor {
+        id,
+        parent_id: r.try_get("parent_id")?,
+        name: r.try_get("name")?,
+        description: r.try_get("description")?,
+        kind: r.try_get("type")?,
+        active: r.try_get("active")?,
+        interval: r.try_get("interval")?,
+        retry_interval: r.try_get("retry_interval")?,
+        resend_interval: r.try_get("resend_interval")?,
+        max_retries: r.try_get("max_retries")?,
+        timeout: r.try_get("timeout")?,
+        upside_down: r.try_get("upside_down")?,
+        url: r.try_get("url")?,
+        hostname: r.try_get("hostname")?,
+        port: r.try_get("port")?,
+        weight: r.try_get("weight")?,
+        proxy_id: r.try_get("proxy_id")?,
+        docker_host_id: r.try_get("docker_host_id")?,
+        remote_browser_id: r.try_get("remote_browser_id")?,
+        push_token: r.try_get("push_token")?,
+        accepted_statuscodes: json_strings(r.try_get("accepted_statuscodes")?),
+        ignore_tls: r.try_get("ignore_tls")?,
+        expiry_notification: r.try_get("expiry_notification")?,
+        conditions: r.try_get("conditions")?,
+        config: match config {
+            Value::Object(map) => map,
+            _ => Default::default(),
+        },
+        notification_ids,
+        tags,
+        created_at: r.try_get("created_at")?,
+        path_name: Some(path_name),
+    }))
+}
+
+/// Upstream `isActive`: the monitor and every ancestor are active.
+pub(crate) async fn is_active(db: &PgPool, id: i64) -> anyhow::Result<bool> {
+    let inactive: Option<i64> = sqlx::query_scalar(
+        "WITH RECURSIVE chain(id, parent_id, active, depth) AS (
+             SELECT id, parent_id, active, 0 FROM monitors WHERE id = $1
+             UNION ALL
+             SELECT m.id, m.parent_id, m.active, c.depth + 1 FROM monitors m JOIN chain c ON m.id = c.parent_id WHERE c.depth < 100
+         ) SELECT id FROM chain WHERE NOT active LIMIT 1",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await?;
+    let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM monitors WHERE id = $1")
+        .bind(id)
+        .fetch_optional(db)
+        .await?;
+    Ok(exists.is_some() && inactive.is_none())
+}
+
+fn row_heartbeat(r: &sqlx::postgres::PgRow) -> anyhow::Result<Heartbeat> {
+    Ok(Heartbeat {
+        id: r.try_get("id")?,
+        monitor_id: r.try_get("monitor_id")?,
+        status: Status::try_from(r.try_get::<i16, _>("status")?).map_err(anyhow::Error::msg)?,
+        msg: r.try_get("msg")?,
+        time: r.try_get("time")?,
+        ping: r.try_get("ping")?,
+        duration: r.try_get("duration")?,
+        important: r.try_get("important")?,
+        retries: r.try_get("retries")?,
+        down_count: r.try_get("down_count")?,
+        response: r.try_get("response")?,
+    })
+}
+
+async fn latest_heartbeat(db: &PgPool, monitor_id: i64) -> anyhow::Result<Option<Heartbeat>> {
+    let row = sqlx::query(
+        "SELECT * FROM heartbeats WHERE monitor_id = $1 ORDER BY time DESC, id DESC LIMIT 1",
+    )
+    .bind(monitor_id)
+    .fetch_optional(db)
+    .await?;
+    row.as_ref().map(row_heartbeat).transpose()
+}
+
+/// Notifications attached to the monitor. As upstream `getNotificationList`, `active` is not
+/// looked at (the UI has no switch for it).
+pub(crate) async fn notification_list(
+    db: &PgPool,
+    monitor_id: i64,
+) -> anyhow::Result<Vec<Notification>> {
+    let rows = sqlx::query(
+        "SELECT n.id, n.name, n.provider, n.config, n.active, n.is_default FROM notifications n
+         JOIN monitor_notifications mn ON mn.notification_id = n.id WHERE mn.monitor_id = $1 ORDER BY n.id",
+    )
+    .bind(monitor_id)
+    .fetch_all(db)
+    .await?;
+    rows.iter()
+        .map(|r| {
+            Ok(Notification {
+                id: r.try_get("id")?,
+                name: r.try_get("name")?,
+                provider: r.try_get("provider")?,
+                config: match r.try_get::<Value, _>("config")? {
+                    Value::Object(m) => m,
+                    _ => Default::default(),
+                },
+                active: r.try_get("active")?,
+                is_default: r.try_get("is_default")?,
+                apply_existing: false,
+            })
+        })
+        .collect()
+}
+
+/// Latest status and label of each active direct child (no beat yet -> PENDING, as upstream's
+/// group type), plus the number of paused direct children.
+async fn children_statuses(
+    db: &PgPool,
+    monitor_id: i64,
+) -> anyhow::Result<(Vec<Status>, Vec<String>, usize)> {
+    let rows = sqlx::query(
+        "SELECT m.id, m.name, m.active, (SELECT h.status FROM heartbeats h WHERE h.monitor_id = m.id ORDER BY h.time DESC, h.id DESC LIMIT 1) AS status
+         FROM monitors m WHERE m.parent_id = $1 ORDER BY m.id",
+    )
+    .bind(monitor_id)
+    .fetch_all(db)
+    .await?;
+    let mut statuses = Vec::with_capacity(rows.len());
+    let mut names = Vec::with_capacity(rows.len());
+    let mut paused = 0;
+    for r in &rows {
+        if !r.try_get::<bool, _>("active")? {
+            paused += 1;
+            continue;
+        }
+        let status: Option<i16> = r.try_get("status")?;
+        statuses.push(
+            status
+                .and_then(|s| Status::try_from(s).ok())
+                .unwrap_or(Status::Pending),
+        );
+        let name: String = r.try_get("name")?;
+        names.push(if name.is_empty() {
+            format!("#{}", r.try_get::<i64, _>("id")?)
+        } else {
+            name
+        });
+    }
+    Ok((statuses, names, paused))
+}
+
+/// All settings as one map (upstream keys).
+async fn load_settings(db: &PgPool) -> anyhow::Result<JsonMap> {
+    let rows: Vec<(String, Value)> = sqlx::query_as("SELECT key, value FROM settings")
+        .fetch_all(db)
+        .await?;
+    Ok(rows.into_iter().collect())
+}
+
+/// The monitor's proxy; an inactive proxy is not used (upstream `proxy && proxy.active`).
+async fn load_proxy(db: &PgPool, id: i64) -> anyhow::Result<Option<Proxy>> {
+    let row = sqlx::query("SELECT id, protocol, host, port, auth, username, password, active, is_default FROM proxies WHERE id = $1 AND active")
+        .bind(id)
+        .fetch_optional(db)
+        .await?;
+    row.map(|r| {
+        Ok(Proxy {
+            id: r.try_get("id")?,
+            protocol: r.try_get("protocol")?,
+            host: r.try_get("host")?,
+            port: r.try_get("port")?,
+            auth: r.try_get("auth")?,
+            username: r.try_get("username")?,
+            password: r.try_get("password")?,
+            active: r.try_get("active")?,
+            is_default: r.try_get("is_default")?,
+            apply_existing: false,
+        })
+    })
+    .transpose()
+}
+
+async fn load_docker_host(db: &PgPool, id: i64) -> anyhow::Result<Option<DockerHost>> {
+    let row =
+        sqlx::query("SELECT id, name, docker_type, docker_daemon FROM docker_hosts WHERE id = $1")
+            .bind(id)
+            .fetch_optional(db)
+            .await?;
+    row.map(|r| {
+        Ok(DockerHost {
+            id: r.try_get("id")?,
+            name: r.try_get("name")?,
+            docker_type: r.try_get("docker_type")?,
+            docker_daemon: r.try_get("docker_daemon")?,
+        })
+    })
+    .transpose()
+}
+
+async fn load_remote_browser(db: &PgPool, id: i64) -> anyhow::Result<Option<RemoteBrowser>> {
+    let row = sqlx::query("SELECT id, name, url FROM remote_browsers WHERE id = $1")
+        .bind(id)
+        .fetch_optional(db)
+        .await?;
+    row.map(|r| {
+        Ok(RemoteBrowser {
+            id: r.try_get("id")?,
+            name: r.try_get("name")?,
+            url: r.try_get("url")?,
+        })
+    })
+    .transpose()
+}
+
+/// Per-monitor HTTP client: proxy, `ignore_tls`, timeout and the user agent.
+pub(crate) fn http_client(
+    monitor: &Monitor,
+    proxy: Option<&Proxy>,
+) -> anyhow::Result<reqwest::Client> {
+    let mut b = reqwest::Client::builder()
+        .user_agent(ruptime_plugin::notify_util::USER_AGENT)
+        .timeout(StdDuration::from_secs_f64(monitor.timeout.max(0.001)))
+        .tls_danger_accept_invalid_certs(monitor.ignore_tls);
+    if let Some(p) = proxy {
+        // upstream (socks-proxy-agent) treats "socks" as SOCKS5 with remote DNS
+        let scheme = if p.protocol == "socks" {
+            "socks5h"
+        } else {
+            p.protocol.as_str()
+        };
+        let mut url = url::Url::parse(&format!("{scheme}://{}:{}", p.host, p.port))?;
+        if p.auth {
+            url.set_username(p.username.as_deref().unwrap_or_default())
+                .map_err(|()| anyhow::anyhow!("invalid proxy username"))?;
+            url.set_password(p.password.as_deref())
+                .map_err(|()| anyhow::anyhow!("invalid proxy password"))?;
+        }
+        b = b.proxy(reqwest::Proxy::all(url.as_str())?);
+    }
+    Ok(b.build()?)
+}
+
+pub(crate) async fn setting_string(db: &PgPool, key: &str) -> Option<String> {
+    match ruptime_state::get_setting(db, key).await {
+        Ok(Some(Value::String(s))) if !s.is_empty() => Some(s),
+        _ => None,
+    }
+}
+
+/// Upstream `Monitor.sendNotification`.
+async fn send_notification(state: &AppState, first: bool, monitor: &Monitor, beat: &Heartbeat) {
+    if first && beat.status != Status::Down {
+        return;
+    }
+    let text = if beat.status == Status::Up {
+        "✅ Up"
+    } else {
+        "🔴 Down"
+    };
+    let msg = format!("[{}] [{text}] {}", monitor.name, beat.msg);
+    let mut hb = beat.clone();
+    if hb.msg.is_empty() {
+        hb.msg = "N/A".into();
+    }
+    let list = match notification_list(&state.db, monitor.id).await {
+        Ok(l) => l,
+        Err(e) => {
+            tracing::error!("monitor {}: cannot load notifications: {e:#}", monitor.id);
+            return;
+        }
+    };
+    let base_url = setting_string(&state.db, "primaryBaseURL").await;
+    let timezone = crate::server_timezone(&state.db).await;
+    // Start of the current DOWN period: this beat when it opens one, else the last important DOWN beat.
+    let last_down_time = if beat.status == Status::Down && beat.important {
+        Some(beat.time)
+    } else {
+        sqlx::query_scalar("SELECT time FROM heartbeats WHERE monitor_id = $1 AND status = 0 AND important ORDER BY time DESC LIMIT 1")
+            .bind(monitor.id)
+            .fetch_optional(&state.db)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::debug!("monitor {}: cannot load last down time: {e}", monitor.id);
+                None
+            })
+    };
+    for n in &list {
+        let ctx = NotifyContext {
+            msg: msg.clone(),
+            monitor: Some(monitor.clone()),
+            heartbeat: Some(hb.clone()),
+            http: state.http.clone(),
+            base_url: base_url.clone(),
+            timezone: timezone.clone(),
+            last_down_time,
+        };
+        if let Err(e) = crate::notify::send(state, n, ctx).await {
+            tracing::error!("Cannot send notification to {}: {e:#}", n.name);
+        }
+    }
+}
+
+/// `send_notification` in its own task: aborting the beat task (monitor edit) cannot cut it off.
+fn spawn_notification(
+    state: &AppState,
+    first: bool,
+    monitor: &Monitor,
+    beat: Heartbeat,
+) -> tokio::task::JoinHandle<()> {
+    // Sends of one monitor go out in store order: each waits for the previous one to finish (or be dropped),
+    // so a slow DOWN cannot arrive after the UP of a push that came in right behind it.
+    static LAST: OnceLock<Mutex<HashMap<i64, tokio::sync::oneshot::Receiver<()>>>> =
+        OnceLock::new();
+    let (done, wait) = tokio::sync::oneshot::channel::<()>();
+    let prev = LAST
+        .get_or_init(Default::default)
+        .lock()
+        .ok()
+        .and_then(|mut m| m.insert(monitor.id, wait));
+    let (state, monitor) = (state.clone(), monitor.clone());
+    tokio::spawn(async move {
+        if let Some(prev) = prev {
+            let _ = prev.await;
+        }
+        send_notification(&state, first, &monitor, &beat).await;
+        drop(done);
+    })
+}
+
+/// A failed check: DOWN with `msg`, plus what the type reported in a `CheckFailure`.
+#[derive(Debug, Default)]
+struct Failed {
+    msg: String,
+    response: Option<String>,
+    // Boxed: keeps the error small next to `CheckResult`.
+    tls: Option<Box<TlsInfo>>,
+}
+
+impl From<String> for Failed {
+    fn from(msg: String) -> Self {
+        Failed {
+            msg,
+            ..Default::default()
+        }
+    }
+}
+
+/// Outer limit of one check. Every type bounds itself (by `timeout`, by 80% of the interval, or
+/// by a fixed limit of up to a minute, some of them twice in a row); this is only a net for a
+/// check that hangs, so it must never fire before any of those.
+fn check_guard(monitor: &Monitor) -> StdDuration {
+    let own = monitor
+        .timeout
+        .max(f64::from(monitor.interval.max(1)) * 0.8);
+    StdDuration::from_secs_f64(own * 2.0 + 70.0)
+}
+
+/// `monitors.conditions` may hold the array itself or (imports, API clients) its JSON text.
+fn conditions_value(raw: &Value) -> Value {
+    match raw {
+        Value::String(s) => serde_json::from_str(s).unwrap_or(Value::Null),
+        other => other.clone(),
+    }
+}
+
+/// Upstream `saveResponseData` and its callers: a failure body is kept when `saveErrorResponse`
+/// (default on) is set, a success body only when `saveResponse` is set as well. Longer than
+/// `responseMaxLength` (default 1024) characters is cut and marked.
+fn saved_response(config: &JsonMap, body: Option<String>, success: bool) -> Option<String> {
+    let flag =
+        |key: &str, default: bool| config.get(key).and_then(Value::as_bool).unwrap_or(default);
+    if !flag("saveErrorResponse", true) || (success && !flag("saveResponse", false)) {
+        return None;
+    }
+    let body = body?;
+    let max = config
+        .get("responseMaxLength")
+        .and_then(Value::as_f64)
+        .map_or(1024, |n| n.max(0.0) as usize);
+    Some(match body.char_indices().nth(max) {
+        Some((cut, _)) => format!("{}... (truncated)", &body[..cut]),
+        None => body,
+    })
+}
+
+/// Run the type's check, then monitor conditions. `Err` = DOWN with that message.
+async fn run_check(
+    state: &AppState,
+    monitor: &Monitor,
+    prev: Option<&Heartbeat>,
+    now: DateTime<Utc>,
+) -> Result<CheckResult, Failed> {
+    let ty = state
+        .monitors
+        .get(&monitor.kind)
+        .ok_or_else(|| Failed::from("Unknown Monitor Type".to_string()))?;
+    let db = &state.db;
+    let err = |e: anyhow::Error| Failed::from(format!("{e:#}"));
+    let proxy = match monitor.proxy_id {
+        Some(id) => load_proxy(db, id).await.map_err(err)?,
+        None => None,
+    };
+    let (children, child_names, children_paused) = if monitor.kind == "group" {
+        children_statuses(db, monitor.id).await.map_err(err)?
+    } else {
+        (vec![], vec![], 0)
+    };
+    let ctx = CheckContext {
+        http: http_client(monitor, proxy.as_ref()).map_err(err)?,
+        proxy,
+        docker_host: match monitor.docker_host_id {
+            Some(id) => load_docker_host(db, id).await.map_err(err)?,
+            None => None,
+        },
+        remote_browser: match monitor.remote_browser_id {
+            Some(id) => load_remote_browser(db, id).await.map_err(err)?,
+            None => None,
+        },
+        children,
+        child_names,
+        children_paused,
+        data_dir: state.config.data_dir.clone(),
+        settings: load_settings(db).await.map_err(err)?,
+        state: sqlx::query_scalar::<_, Option<Value>>(
+            "SELECT check_state FROM monitors WHERE id = $1",
+        )
+        .bind(monitor.id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| err(e.into()))?
+        .flatten(),
+        last_heartbeat: prev.cloned(),
+        now,
+        monitor: monitor.clone(),
+    };
+    let started = std::time::Instant::now();
+    let guard = check_guard(monitor);
+    let mut result = match tokio::time::timeout(guard, ty.check(&ctx)).await {
+        Err(_) => {
+            return Err(Failed::from(format!(
+                "timeout by AbortSignal ({}s)",
+                guard.as_secs()
+            )));
+        }
+        Ok(r) => r.map_err(|e| {
+            let failure = e.downcast_ref::<CheckFailure>();
+            Failed {
+                response: failure.and_then(|f| f.response.clone()),
+                tls: failure.and_then(|f| f.tls.clone()).map(Box::new),
+                msg: format!("{e:#}"),
+            }
+        })?,
+    };
+    if result.ping.is_none() {
+        result.ping = Some(started.elapsed().as_secs_f64() * 1000.0);
+    }
+    // Saved before conditions, like upstream DNS updates dns_last_result before evaluating them.
+    if let Some(s) = result.state.take()
+        && let Err(e) = sqlx::query("UPDATE monitors SET check_state = $2 WHERE id = $1")
+            .bind(monitor.id)
+            .bind(&s)
+            .execute(db)
+            .await
+    {
+        tracing::warn!("monitor {}: cannot save check state: {e}", monitor.id);
+    }
+    let conditions = conditions_value(&monitor.conditions);
+    if ty.supports_conditions() && conditions.as_array().is_some_and(|c| !c.is_empty()) {
+        match crate::conditions::evaluate(&conditions, &result.vars) {
+            Ok(true) => {}
+            Ok(false) => return Err(conditions_failed_msg(&monitor.kind, &result).into()),
+            Err(e) => return Err(err(e)),
+        }
+    }
+    Ok(result)
+}
+
+/// Upstream's per-type message when conditions are not met.
+fn conditions_failed_msg(kind: &str, r: &CheckResult) -> String {
+    let var = |k: &str| {
+        r.vars
+            .get(k)
+            .map(crate::conditions::js_string)
+            .unwrap_or_default()
+    };
+    match kind {
+        "mysql" | "sqlserver" | "oracledb" => format!(
+            "Query result did not meet the specified conditions ({})",
+            var("result")
+        ),
+        "mqtt" => format!(
+            "Conditions not met - Topic: {}; Message: {}",
+            var("topic"),
+            var("message")
+        ),
+        _ => r.msg.clone(),
+    }
+}
+
+/// Store the heartbeat and its stats in one transaction; sets `bean.id`.
+/// Dropping the future (task cancelled) rolls the transaction back.
+async fn store(state: &AppState, bean: &mut Heartbeat) -> anyhow::Result<()> {
+    let mut tx = state.db.begin().await?;
+    bean.id = sqlx::query_scalar(
+        "INSERT INTO heartbeats (monitor_id, status, msg, time, ping, duration, important, retries, down_count, response)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id",
+    )
+    .bind(bean.monitor_id)
+    .bind(i16::from(bean.status))
+    .bind(&bean.msg)
+    .bind(bean.time)
+    .bind(bean.ping)
+    .bind(bean.duration)
+    .bind(bean.important)
+    .bind(bean.retries)
+    .bind(bean.down_count)
+    .bind(&bean.response)
+    .fetch_one(&mut *tx)
+    .await?;
+    crate::uptime::record_in(&mut tx, bean.monitor_id, bean.status, bean.ping, bean.time).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Broadcast the stored beat and the monitor's fresh uptime summary.
+async fn emit(state: &AppState, bean: &Heartbeat) {
+    let _ = state.events.send(LiveEvent::Heartbeat(bean.clone()));
+    // The summary is several queries: skip it while nobody listens.
+    if state.events.receiver_count() == 0 {
+        return;
+    }
+    match crate::uptime::summary(&state.db, bean.monitor_id).await {
+        Ok(s) => {
+            let _ = state.events.send(LiveEvent::Uptime(s));
+        }
+        Err(e) => tracing::warn!("monitor {}: uptime summary: {e:#}", bean.monitor_id),
+    }
+}
+
+/// Next scheduled check per running monitor (upstream `monitor.nextHeartbeatTime`), read by `process_push`.
+fn next_beats() -> &'static Mutex<HashMap<i64, DateTime<Utc>>> {
+    static NEXT: OnceLock<Mutex<HashMap<i64, DateTime<Utc>>>> = OnceLock::new();
+    NEXT.get_or_init(Default::default)
+}
+
+pub(crate) fn set_next_beat(monitor_id: i64, at: Option<DateTime<Utc>>) {
+    if let Ok(mut map) = next_beats().lock() {
+        match at {
+            Some(t) => map.insert(monitor_id, t),
+            None => map.remove(&monitor_id),
+        };
+    }
+}
+
+fn next_beat(monitor_id: i64) -> Option<DateTime<Utc>> {
+    next_beats().lock().ok()?.get(&monitor_id).copied()
+}
+
+/// Result of `process_push`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PushOutcome {
+    /// The beat was stored (and broadcast).
+    Stored(Heartbeat),
+    /// Same status as the previous beat inside the current interval: upstream answers
+    /// `{ok: true, msg: "ping was not saved"}`.
+    NotSaved,
+}
+
+/// Upstream `determineStatus` of the push route. `explicit_down` = the request said `status=down`.
+fn push_status(
+    status: Status,
+    prev: Option<&Heartbeat>,
+    max_retries: i32,
+    upside_down: bool,
+    explicit_down: bool,
+) -> (Status, i32) {
+    use Status::{Down, Pending, Up};
+    let status = if upside_down { flip(status) } else { status };
+    if explicit_down && status == Down {
+        return (Down, 0);
+    }
+    match prev {
+        Some(p) if p.status == Up && status == Down => {
+            if max_retries > 0 && p.retries < max_retries {
+                (Pending, p.retries + 1)
+            } else {
+                (Down, 0)
+            }
+        }
+        Some(p) if p.status == Pending && status == Down && p.retries < max_retries => {
+            (Pending, p.retries + 1)
+        }
+        Some(p) if status == Down => (Down, p.retries + 1),
+        Some(_) => (status, 0),
+        None if status == Down && max_retries > 0 => (Pending, 1),
+        None => (status, 0),
+    }
+}
+
+/// `process_push_with` where every `Down` counts as an explicit `status=down` (no retries).
+pub async fn process_push(
+    state: &AppState,
+    monitor_id: i64,
+    status: Status,
+    msg: String,
+    ping: Option<f64>,
+) -> anyhow::Result<PushOutcome> {
+    let explicit_down = status == Status::Down;
+    process_push_with(state, monitor_id, status, explicit_down, msg, ping).await
+}
+
+/// Push beat for `/api/push/:token` (upstream api-router push handler). `status` is `Up` for
+/// `status=up` (the default) and `Down` for anything else; `explicit_down` is true only for a
+/// literal `status=down`, which skips retries (`status=foo` is DOWN with retries, as upstream).
+/// Errors with "Monitor not found or not active." for inactive monitors.
+pub async fn process_push_with(
+    state: &AppState,
+    monitor_id: i64,
+    status: Status,
+    explicit_down: bool,
+    msg: String,
+    ping: Option<f64>,
+) -> anyhow::Result<PushOutcome> {
+    let db = &state.db;
+    let monitor = match load_monitor(db, monitor_id).await? {
+        Some(m) if m.active => m,
+        _ => anyhow::bail!("Monitor not found or not active."),
+    };
+    let prev = latest_heartbeat(db, monitor.id).await?;
+    let first = prev.is_none();
+    let now = Utc::now();
+    let mut bean = Heartbeat {
+        monitor_id: monitor.id,
+        time: now,
+        ping,
+        msg,
+        down_count: prev.as_ref().map_or(0, |p| p.down_count),
+        duration: prev.as_ref().map_or(0, |p| {
+            i32::try_from((now - p.time).num_seconds()).unwrap_or(i32::MAX)
+        }),
+        ..Default::default()
+    };
+    if crate::maintenance::is_under_maintenance(db, monitor.id).await? {
+        // Upstream sets a local `msg` here but keeps the pushed message on the beat.
+        bean.status = Status::Maintenance;
+    } else {
+        (bean.status, bean.retries) = push_status(
+            status,
+            prev.as_ref(),
+            monitor.max_retries,
+            monitor.upside_down,
+            explicit_down,
+        );
+    }
+    // Same status inside the current interval of the monitor's loop: not saved.
+    if let (Some(p), Some(next)) = (&prev, next_beat(monitor.id))
+        && bean.status == p.status
+        && now < next
+        && p.time >= next - chrono::Duration::seconds(i64::from(monitor.interval))
+    {
+        return Ok(PushOutcome::NotSaved);
+    }
+    let prev_status = prev.as_ref().map(|p| p.status);
+    bean.important = is_important_beat(first, prev_status, bean.status);
+    let mut notify = None;
+    if is_important_for_notification(first, prev_status, bean.status) {
+        bean.down_count = 0;
+        notify = Some(bean.clone());
+    } else if bean.status == Status::Down && monitor.resend_interval > 0 {
+        bean.down_count += 1;
+        if bean.down_count >= monitor.resend_interval {
+            notify = Some(bean.clone());
+            bean.down_count = 0;
+        }
+    }
+    // Stored first, so a failed store cannot send the same change twice; sent detached, so the
+    // caller's per-monitor push lock is not held while providers answer.
+    store(state, &mut bean).await?;
+    if let Some(mut n) = notify {
+        n.id = bean.id;
+        drop(spawn_notification(state, first, &monitor, n));
+    }
+    emit(state, &bean).await;
+    Ok(PushOutcome::Stored(bean))
+}
+
+/// One beat. Returns the delay until the next one.
+pub async fn beat_once(
+    state: &AppState,
+    monitor: &Monitor,
+    ls: &mut LoopState,
+) -> anyhow::Result<StdDuration> {
+    let db = &state.db;
+    let mut interval = i64::from(monitor.interval.max(1));
+    let is_push = monitor.kind == "push";
+
+    if ls.prev.is_none() || is_push {
+        ls.prev = latest_heartbeat(db, monitor.id).await?;
+        if let Some(p) = &ls.prev {
+            ls.retries = p.retries;
+        }
+    }
+    let first = ls.prev.is_none();
+    let prev_status = ls.prev.as_ref().map(|p| p.status);
+    let now = Utc::now();
+
+    let mut monitor = monitor.clone();
+    // Runtime patch: timeout 0 -> 80% of the interval; also keep it finite for Duration.
+    if !monitor.timeout.is_finite() || monitor.timeout <= 0.0 {
+        monitor.timeout = f64::from(monitor.interval.max(1)) * 0.8;
+    }
+    monitor.timeout = monitor.timeout.min(24.0 * 3600.0);
+
+    let mut bean = Heartbeat {
+        monitor_id: monitor.id,
+        time: now,
+        status: if monitor.upside_down {
+            flip(Status::Down)
+        } else {
+            Status::Down
+        },
+        down_count: ls.prev.as_ref().map_or(0, |p| p.down_count),
+        duration: ls.prev.as_ref().map_or(0, |p| {
+            i32::try_from(((now - p.time).num_milliseconds() + 500).div_euclid(1000))
+                .unwrap_or(i32::MAX)
+        }),
+        ..Default::default()
+    };
+    let mut tls = None;
+
+    let outcome = if crate::maintenance::is_under_maintenance(db, monitor.id).await? {
+        bean.msg = "Monitor under maintenance".into();
+        bean.status = Status::Maintenance;
+        Ok(())
+    } else {
+        match run_check(state, &monitor, ls.prev.as_ref(), now).await {
+            Ok(_) if is_push => {
+                // A push arrived in time: nothing to store, keep the interval fixed.
+                ls.retries = 0;
+                let elapsed = (Utc::now() - now).num_milliseconds();
+                return Ok(StdDuration::from_millis(
+                    u64::try_from((interval * 1000 - elapsed).max(1)).unwrap_or(1),
+                ));
+            }
+            Ok(r) => {
+                bean.status = r.status;
+                bean.msg = r.msg;
+                bean.ping = r.ping;
+                bean.response = saved_response(&monitor.config, r.response, true);
+                tls = r.tls;
+                if monitor.upside_down {
+                    bean.status = flip(bean.status);
+                    if bean.status == Status::Down {
+                        bean.msg = "Flip UP to DOWN".into();
+                    }
+                }
+                // A custom DOWN status (manual type) keeps its message and skips retries, as upstream.
+                if monitor.upside_down && bean.status == Status::Down {
+                    Err(bean.msg.clone())
+                } else {
+                    Ok(())
+                }
+            }
+            Err(failed) => {
+                if is_push && first {
+                    bean.duration = monitor.interval;
+                }
+                bean.response = saved_response(&monitor.config, failed.response, false);
+                // TLS info seen before the failure keeps certificate data current while DOWN.
+                tls = failed.tls.map(|t| *t);
+                Err(failed.msg)
+            }
+        }
+    };
+
+    match outcome {
+        Ok(()) => ls.retries = 0,
+        Err(msg) => {
+            bean.msg = msg;
+            let json_query_no_retry = monitor.kind == "json-query"
+                && monitor
+                    .config
+                    .get("retryOnlyOnStatusCodeFailure")
+                    .and_then(Value::as_bool)
+                    == Some(true);
+            // Upside-down failures are UP; json-query evaluation failures may skip retries.
+            if (monitor.upside_down && bean.status == Status::Up)
+                || (json_query_no_retry && bean.msg.contains("JSON query does not pass"))
+            {
+                ls.retries = 0;
+            } else if monitor.max_retries > 0 && ls.retries < monitor.max_retries {
+                ls.retries += 1;
+                bean.status = Status::Pending;
+            } else {
+                ls.retries += 1;
+            }
+        }
+    }
+    bean.retries = ls.retries;
+
+    if let Some(info) = &tls
+        && let Err(e) = crate::tls::handle(state, &monitor, info).await
+    {
+        tracing::warn!("monitor {}: TLS info: {e:#}", monitor.id);
+    }
+
+    // Decided here, sent once the beat is stored (see below).
+    let mut notify = None;
+    if is_important_beat(first, prev_status, bean.status) {
+        bean.important = true;
+        if is_important_for_notification(first, prev_status, bean.status) {
+            notify = Some(bean.clone());
+        }
+        bean.down_count = 0;
+    } else if bean.status == Status::Down && monitor.resend_interval > 0 {
+        bean.down_count += 1;
+        if bean.down_count >= monitor.resend_interval {
+            notify = Some(bean.clone());
+            bean.down_count = 0;
+        }
+    }
+
+    if bean.status == Status::Pending && monitor.retry_interval > 0 {
+        interval = i64::from(monitor.retry_interval);
+    }
+
+    store(state, &mut bean).await?;
+    // Stored first: a failed store or an aborted task cannot resend this change next beat. The send
+    // runs in its own task (an abort cannot cut it off) but is awaited to keep notifications in order.
+    if let Some(mut n) = notify {
+        n.id = bean.id;
+        if let Err(e) = spawn_notification(state, first, &monitor, n).await {
+            tracing::error!("monitor {}: notification task failed: {e}", monitor.id);
+        }
+    }
+    // After the DOWN/UP notification and off the beat path: a slow RDAP server must not delay either.
+    if bean.status != Status::Maintenance {
+        crate::domain_expiry::spawn(state, &monitor);
+    }
+    // From here on the beat is stored: later failures must not leave ls.prev stale.
+    let hour = crate::uptime::Period::Hour.key(now);
+    if ls.last_prune_hour != Some(hour) {
+        match crate::uptime::prune(db, monitor.id, now).await {
+            Ok(()) => ls.last_prune_hour = Some(hour),
+            Err(e) => tracing::warn!("monitor {}: pruning stats failed: {e:#}", monitor.id),
+        }
+    }
+    emit(state, &bean).await;
+    match bean.status {
+        Status::Up => tracing::debug!(
+            "Monitor #{} '{}': Successful Response: {:?} ms",
+            monitor.id,
+            monitor.name,
+            bean.ping
+        ),
+        Status::Pending => tracing::warn!(
+            "Monitor #{} '{}': Pending: {} | Max retries: {} | Retry: {} | Retry Interval: {} seconds | Type: {}",
+            monitor.id,
+            monitor.name,
+            bean.msg,
+            monitor.max_retries,
+            ls.retries,
+            interval,
+            monitor.kind
+        ),
+        Status::Maintenance => tracing::warn!(
+            "Monitor #{} '{}': Under Maintenance | Type: {}",
+            monitor.id,
+            monitor.name,
+            monitor.kind
+        ),
+        Status::Down => tracing::warn!(
+            "Monitor #{} '{}': Failing: {} | Interval: {} seconds | Type: {} | Down Count: {} | Resend Interval: {}",
+            monitor.id,
+            monitor.name,
+            bean.msg,
+            interval,
+            monitor.kind,
+            bean.down_count,
+            monitor.resend_interval
+        ),
+    }
+
+    let time = bean.time;
+    ls.prev = Some(bean);
+    let elapsed = (Utc::now() - time).num_milliseconds();
+    Ok(StdDuration::from_millis(
+        u64::try_from((interval * 1000 - elapsed).max(1)).unwrap_or(1),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    //! The upstream truth tables of isImportantBeat / isImportantForNotification.
+    use super::*;
+    use Status::{Down, Maintenance, Pending, Up};
+
+    const ALL: [Status; 4] = [Down, Up, Pending, Maintenance];
+
+    #[test]
+    fn first_beat_is_always_important() {
+        for s in ALL {
+            assert!(is_important_beat(true, None, s));
+            assert!(is_important_for_notification(true, None, s));
+        }
+    }
+
+    #[test]
+    fn important_beat_table() {
+        let important = [
+            (Up, Down),
+            (Pending, Down),
+            (Down, Up),
+            (Maintenance, Up),
+            (Maintenance, Down),
+            (Down, Maintenance),
+            (Up, Maintenance),
+        ];
+        for p in ALL {
+            for c in ALL {
+                assert_eq!(
+                    is_important_beat(false, Some(p), c),
+                    important.contains(&(p, c)),
+                    "{p:?} -> {c:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn important_for_notification_table() {
+        let important = [(Up, Down), (Pending, Down), (Down, Up), (Maintenance, Down)];
+        for p in ALL {
+            for c in ALL {
+                assert_eq!(
+                    is_important_for_notification(false, Some(p), c),
+                    important.contains(&(p, c)),
+                    "{p:?} -> {c:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn http_client_builds_for_every_proxy_protocol() {
+        let monitor = Monitor {
+            ignore_tls: true,
+            timeout: 5.0,
+            ..Default::default()
+        };
+        for protocol in ["http", "https", "socks", "socks5", "socks5h", "socks4"] {
+            let proxy = Proxy {
+                protocol: protocol.into(),
+                host: "proxy.local".into(),
+                port: 3128,
+                auth: true,
+                username: Some("us:er".into()),
+                password: Some("p@ss:w/rd".into()),
+                ..Default::default()
+            };
+            assert!(http_client(&monitor, Some(&proxy)).is_ok(), "{protocol}");
+        }
+        assert!(http_client(&monitor, None).is_ok());
+    }
+
+    #[test]
+    fn push_status_follows_determine_status() {
+        let hb = |status, retries| Heartbeat {
+            status,
+            retries,
+            ..Default::default()
+        };
+        assert_eq!(push_status(Down, None, 2, false, false), (Pending, 1));
+        assert_eq!(push_status(Down, None, 0, false, false), (Down, 0));
+        assert_eq!(push_status(Up, None, 2, false, false), (Up, 0));
+        assert_eq!(
+            push_status(Down, Some(&hb(Up, 0)), 2, false, false),
+            (Pending, 1)
+        );
+        assert_eq!(
+            push_status(Down, Some(&hb(Up, 0)), 0, false, false),
+            (Down, 0)
+        );
+        assert_eq!(
+            push_status(Down, Some(&hb(Pending, 1)), 2, false, false),
+            (Pending, 2)
+        );
+        assert_eq!(
+            push_status(Down, Some(&hb(Pending, 2)), 2, false, false),
+            (Down, 3)
+        );
+        assert_eq!(
+            push_status(Up, Some(&hb(Down, 3)), 2, false, false),
+            (Up, 0)
+        );
+        assert_eq!(
+            push_status(Down, Some(&hb(Up, 0)), 2, false, true),
+            (Down, 0),
+            "explicit down skips retries"
+        );
+        assert_eq!(
+            push_status(Up, Some(&hb(Up, 0)), 0, true, false),
+            (Down, 0),
+            "upside down"
+        );
+    }
+
+    #[test]
+    fn conditions_failure_messages_per_type() {
+        let mut r = CheckResult {
+            msg: "Records: a | b".into(),
+            ..Default::default()
+        };
+        r.vars.insert("result".into(), serde_json::json!("42"));
+        r.vars.insert("topic".into(), serde_json::json!("t"));
+        r.vars.insert("message".into(), serde_json::json!("m"));
+        assert_eq!(
+            conditions_failed_msg("mysql", &r),
+            "Query result did not meet the specified conditions (42)"
+        );
+        assert_eq!(
+            conditions_failed_msg("sqlserver", &r),
+            "Query result did not meet the specified conditions (42)"
+        );
+        assert_eq!(
+            conditions_failed_msg("oracledb", &r),
+            "Query result did not meet the specified conditions (42)"
+        );
+        assert_eq!(
+            conditions_failed_msg("mqtt", &r),
+            "Conditions not met - Topic: t; Message: m"
+        );
+        assert_eq!(conditions_failed_msg("dns", &r), "Records: a | b");
+    }
+
+    #[test]
+    fn guard_never_fires_before_the_type_does() {
+        let guard = |timeout: f64, interval: i32| {
+            check_guard(&Monitor {
+                timeout,
+                interval,
+                ..Default::default()
+            })
+            .as_secs_f64()
+        };
+        for (timeout, interval) in [(1.0, 20), (48.0, 60), (1.0, 3600), (300.0, 20), (16.0, 20)] {
+            let g = guard(timeout, interval);
+            let by_interval = f64::from(interval) * 0.8;
+            // kafka-producer, mqtt, docker: 80% of the interval; real-browser: twice (tab + navigation).
+            assert!(g > by_interval * 2.0, "{timeout}/{interval}: {g}");
+            // rabbitmq: timeout + 10; ping: max(timeout, 60) + 5; gamedig: up to 60 per step.
+            assert!(g > timeout + 10.0 && g > timeout.max(60.0) + 5.0, "{g}");
+        }
+        // The default kafka-producer (timeout 1 s... interval 60 s) used to be cut at 3 s.
+        assert!(guard(1.0, 60) >= 48.0);
+    }
+
+    #[test]
+    fn conditions_given_as_json_text_are_parsed() {
+        let arr = serde_json::json!([{"type": "expression"}]);
+        assert_eq!(conditions_value(&arr), arr);
+        assert_eq!(conditions_value(&Value::String(arr.to_string())), arr);
+        assert_eq!(
+            conditions_value(&Value::String("not json".into())),
+            Value::Null
+        );
+        assert_eq!(conditions_value(&Value::Null), Value::Null);
+    }
+
+    #[test]
+    fn saved_response_follows_upstream_switches_and_limit() {
+        let cfg = |v: Value| match v {
+            Value::Object(m) => m,
+            _ => JsonMap::new(),
+        };
+        let body = || Some("häßlich body".to_string());
+        let none = cfg(serde_json::json!({}));
+        // Defaults: errors are saved, successes are not.
+        assert_eq!(saved_response(&none, body(), false), body());
+        assert_eq!(saved_response(&none, body(), true), None);
+        let both = cfg(serde_json::json!({"saveResponse": true}));
+        assert_eq!(saved_response(&both, body(), true), body());
+        // Upstream saves a success body only while saveErrorResponse is on too.
+        let off = cfg(serde_json::json!({"saveResponse": true, "saveErrorResponse": false}));
+        assert_eq!(saved_response(&off, body(), true), None);
+        assert_eq!(saved_response(&off, body(), false), None);
+        assert_eq!(saved_response(&none, None, false), None);
+        // Cut by characters, not bytes.
+        let short = cfg(serde_json::json!({"responseMaxLength": 3}));
+        assert_eq!(
+            saved_response(&short, body(), false).as_deref(),
+            Some("häß... (truncated)")
+        );
+        let exact = cfg(serde_json::json!({"responseMaxLength": 12}));
+        assert_eq!(saved_response(&exact, body(), false), body());
+        let zero = cfg(serde_json::json!({"responseMaxLength": 0}));
+        assert_eq!(
+            saved_response(&zero, body(), false).as_deref(),
+            Some("... (truncated)")
+        );
+        assert_eq!(
+            saved_response(&zero, Some(String::new()), false).as_deref(),
+            Some("")
+        );
+        let long = "x".repeat(2000);
+        assert_eq!(
+            saved_response(&none, Some(long), false).map(|s| s.len()),
+            Some(1024 + "... (truncated)".len())
+        );
+    }
+
+    #[test]
+    fn flip_status() {
+        assert_eq!(flip(Up), Down);
+        assert_eq!(flip(Down), Up);
+        assert_eq!(flip(Pending), Pending);
+        assert_eq!(flip(Maintenance), Maintenance);
+    }
+}

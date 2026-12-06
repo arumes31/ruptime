@@ -1,5 +1,7 @@
 # Rust migration plan: upstream (TypeScript/JavaScript)
 
+Note (ADR-012): upstream paths that contain the original project name are written with `upstream` or `ruptime` in its place (e.g. `extra/ruptime-pr`, `server/upstream-server.ts`); look them up in the `upstream/` checkout by the rest of the path.
+
 6 packages, 379 source files (39341 lines), 140 test files, 186 UI files, grouped into 48 units.
 
 | Ready | Caution | Blocked | Keep in source language |
@@ -20,7 +22,7 @@ Best first ports: safe to port (readiness) and worth porting (loops and string w
 | 6 | `server/util/` | 57 | 60 | 90 | 0 | napi-rs | String offsets and slicing (1); Dynamic typing (1); Async and promises (1) |
 | 7 | `src/util.ts` | 419 | 53 | 51 | 33 | napi-rs | String offsets and slicing (7); State outside the arguments (globals, environment) (5); Async and promises (3) |
 | 8 | `server/modules/prometheus-api-metrics/` | 444 | 52 | 63 | 0 | napi-rs | String offsets and slicing (1); Regex features the `regex` crate lacks (1); Insertion-ordered maps and object keys (5) |
-| 9 | `extra/kuma-pr/pr-lib.mjs` | 25 | 51 | 95 | 0 | napi-rs | Exceptions (3) |
+| 9 | `extra/ruptime-pr/pr-lib.mjs` | 25 | 51 | 95 | 0 | napi-rs | Exceptions (3) |
 | 10 | `src/auth-client.ts` | 46 | 51 | 76 | 0 | napi-rs | Async and promises (8); Dynamic typing (1); State outside the arguments (globals, environment) (1) |
 
 ### `src/monitor-list-window.ts`
@@ -77,7 +79,7 @@ Best first ports: safe to port (readiness) and worth porting (loops and string w
 
 Packages come after the workspace packages they use. Inside a package, port by wave: a unit's imports are in earlier waves.
 
-### 1. uptime-kuma (`.`, node, 140 test files)
+### 1. upstream (`.`, node, 140 test files)
 
 | Wave | Unit | Status | Lines | Readiness | Bridge | Main risks |
 | ---: | --- | --- | ---: | ---: | --- | --- |
@@ -130,12 +132,12 @@ Packages come after the workspace packages they use. Inside a package, port by w
 | ---: | --- | --- | ---: | ---: | --- | --- |
 | 0 | `extra/docker-latest-warning/docker-latest-warning.js` | ready | 60 | 99 | wasm-bindgen | - |
 
-### 3. kuma-pr (`extra/kuma-pr`, node, 0 test files)
+### 3. ruptime-pr (`extra/ruptime-pr`, node, 0 test files)
 
 | Wave | Unit | Status | Lines | Readiness | Bridge | Main risks |
 | ---: | --- | --- | ---: | ---: | --- | --- |
-| 0 | `extra/kuma-pr/pr-lib.mjs` | ready | 25 | 95 | napi-rs | Exceptions (3) |
-| 1 | `extra/kuma-pr/index.mjs` | ready | 22 | 99 | napi-rs | Exceptions (1) |
+| 0 | `extra/ruptime-pr/pr-lib.mjs` | ready | 25 | 95 | napi-rs | Exceptions (3) |
+| 1 | `extra/ruptime-pr/index.mjs` | ready | 22 | 99 | napi-rs | Exceptions (1) |
 
 ### 4. extra/push-examples/javascript-fetch (`extra/push-examples/javascript-fetch`, portable, 0 test files)
 
@@ -149,11 +151,11 @@ Packages come after the workspace packages they use. Inside a package, port by w
 | ---: | --- | --- | ---: | ---: | --- | --- |
 | 0 | `extra/push-examples/typescript-fetch/index.ts` | ready | 8 | 97 | wasm-bindgen | Async and promises (2) |
 
-### 6. extra/uptime-kuma-push (`extra/uptime-kuma-push`, node, 0 test files)
+### 6. extra/upstream-push (`extra/upstream-push`, node, 0 test files)
 
 | Wave | Unit | Status | Lines | Readiness | Bridge | Main risks |
 | ---: | --- | --- | ---: | ---: | --- | --- |
-| 0 | `extra/uptime-kuma-push/build.js` | ready | 39 | 97 | napi-rs | State outside the arguments (globals, environment) (1) |
+| 0 | `extra/upstream-push/build.js` | ready | 39 | 97 | napi-rs | State outside the arguments (globals, environment) (1) |
 
 ## npm dependencies
 
@@ -280,13 +282,13 @@ Shape: **server**.
 
 | Entry point | Kind | Found from |
 | --- | --- | --- |
-| `extra/kuma-pr/index.mjs` | cli | `#!/usr/bin/env node` at extra/kuma-pr/index.mjs:1 |
+| `extra/ruptime-pr/index.mjs` | cli | `#!/usr/bin/env node` at extra/ruptime-pr/index.mjs:1 |
 | `extra/simple-dns-server.js` | server | `createServer(` at extra/simple-dns-server.js:9 |
 | `extra/simple-mqtt-server.js` | server | `createServer(` at extra/simple-mqtt-server.js:8 |
 | `server/routers/mcp-router.ts` | server | `createServer(` at server/routers/mcp-router.ts:41 |
 | `server/server.js` | server | `.listen(` at server/server.js:1460 |
 | `server/setup-database.js` | server | `express()` at server/setup-database.js:138 |
-| `server/uptime-kuma-server.ts` | server | `express()` at server/uptime-kuma-server.ts:81 |
+| `server/upstream-server.ts` | server | `express()` at server/upstream-server.ts:81 |
 | `server/utils/simple-migration-server.js` | server | `express()` at server/utils/simple-migration-server.js:36 |
 | `src/components/notifications/Webhook.vue` | server | `$_POST[` at src/components/notifications/Webhook.vue:49 |
 
@@ -415,11 +417,11 @@ Shape: **server**.
 
 - wave 0: `db/knex_migrations/` (1351 lines)
 - wave 0: `extra/docker-latest-warning/docker-latest-warning.js` (60 lines)
-- wave 0: `extra/kuma-pr/pr-lib.mjs` (25 lines)
+- wave 0: `extra/ruptime-pr/pr-lib.mjs` (25 lines)
 - wave 0: `extra/push-examples/javascript-fetch/index.js` (8 lines)
 - wave 0: `extra/push-examples/typescript-fetch/index.ts` (8 lines)
 - wave 0: `extra/release/` (1174 lines)
-- wave 0: `extra/uptime-kuma-push/build.js` (39 lines)
+- wave 0: `extra/upstream-push/build.js` (39 lines)
 - wave 0: `public/` (30 lines)
 - wave 0: `server/analytics/` (148 lines)
 - wave 0: `server/modules/axios-ntlm/lib/` (604 lines)
@@ -435,7 +437,7 @@ Shape: **server**.
 - wave 0: `src/monitor-list-window.ts` (59 lines)
 - wave 0: `src/util.ts` (419 lines)
 - wave 1: `db/` (420 lines)
-- wave 1: `extra/kuma-pr/index.mjs` (22 lines)
+- wave 1: `extra/ruptime-pr/index.mjs` (22 lines)
 - wave 1: `server/modules/ping/lib/`, `server/modules/ping/lib/parser/`, tangled: one piece (510 lines)
 - wave 1: `server/utils/knex/lib/dialects/mysql2/schema/` (13 lines)
 - wave 1: `src/beat-state.ts` (58 lines)
@@ -447,7 +449,7 @@ Shape: **server**.
 
 ### Decisions for the user
 
-**D1** (shape): The app is a server, entered through extra/kuma-pr/index.mjs, extra/simple-dns-server.js, extra/simple-mqtt-server.js, server/routers/mcp-router.ts, server/server.js, server/setup-database.js, server/uptime-kuma-server.ts, server/utils/simple-migration-server.js, src/components/notifications/Webhook.vue. Port every entry point, in that shape?
+**D1** (shape): The app is a server, entered through extra/ruptime-pr/index.mjs, extra/simple-dns-server.js, extra/simple-mqtt-server.js, server/routers/mcp-router.ts, server/server.js, server/setup-database.js, server/upstream-server.ts, server/utils/simple-migration-server.js, src/components/notifications/Webhook.vue. Port every entry point, in that shape?
 
 > Yes: an axum front door (`app front-door`) takes the server over first
 

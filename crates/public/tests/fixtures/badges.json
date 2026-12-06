@@ -1,0 +1,115 @@
+[
+ [
+  {
+   "label": "Status",
+   "message": "Up",
+   "color": "#66c20a",
+   "style": "flat"
+  },
+  "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"70\" height=\"20\" role=\"img\" aria-label=\"Status: Up\"><title>Status: Up</title><linearGradient id=\"s\" x2=\"0\" y2=\"100%\"><stop offset=\"0\" stop-color=\"#bbb\" stop-opacity=\".1\"/><stop offset=\"1\" stop-opacity=\".1\"/></linearGradient><clipPath id=\"r\"><rect width=\"70\" height=\"20\" rx=\"3\" fill=\"#fff\"/></clipPath><g clip-path=\"url(#r)\"><rect width=\"45\" height=\"20\" fill=\"#555\"/><rect x=\"45\" width=\"25\" height=\"20\" fill=\"#66c20a\"/><rect width=\"70\" height=\"20\" fill=\"url(#s)\"/></g><g fill=\"#fff\" text-anchor=\"middle\" font-family=\"Verdana,Geneva,DejaVu Sans,sans-serif\" text-rendering=\"geometricPrecision\" font-size=\"110\"><text aria-hidden=\"true\" x=\"235\" y=\"150\" fill=\"#010101\" fill-opacity=\".3\" transform=\"scale(.1)\" textLength=\"350\">Status</text><text x=\"235\" y=\"140\" transform=\"scale(.1)\" fill=\"#fff\" textLength=\"350\">Status</text><text aria-hidden=\"true\" x=\"565\" y=\"150\" fill=\"#010101\" fill-opacity=\".3\" transform=\"scale(.1)\" textLength=\"150\">Up</text><text x=\"565\" y=\"140\" transform=\"scale(.1)\" fill=\"#fff\" textLength=\"150\">Up</text></g></svg>"
+ ],
+ [
+  {
+   "message": "N/A",
+   "color": "#999",
+   "style": "flat",
+   "label": ""
+  },
+  "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"31\" height=\"20\" role=\"img\" aria-label=\"N/A\"><title>N/A</title><linearGradient id=\"s\" x2=\"0\" y2=\"100%\"><stop offset=\"0\" stop-color=\"#bbb\" stop-opacity=\".1\"/><stop offset=\"1\" stop-opacity=\".1\"/></linearGradient><clipPath id=\"r\"><rect width=\"31\" height=\"20\" rx=\"3\" fill=\"#fff\"/></clipPath><g clip-path=\"url(#r)\"><rect width=\"0\" height=\"20\" fill=\"#999\"/><rect x=\"0\" width=\"31\" height=\"20\" fill=\"#999\"/><rect width=\"31\" height=\"20\" fill=\"url(#s)\"/></g><g fill=\"#fff\" text-anchor=\"middle\" font-family=\"Verdana,Geneva,DejaVu Sans,sans-serif\" text-rendering=\"geometricPrecision\" font-size=\"110\"><text aria-hidden=\"true\" x=\"155\" y=\"150\" fill=\"#010101\" fill-opacity=\".3\" transform=\"scale(.1)\" textLength=\"210\">N/A</text><text x=\"155\" y=\"140\" transform=\"scale(.1)\" fill=\"#fff\" textLength=\"210\">N/A</text></g></svg>"
+ ],
+ [
+  {
+   "label": "Uptime (24h)",
+   "message": "99.50%",
+   "color": "#66c20a",
+   "labelColor": "",
+   "style": "flat-square"
+  },
+  "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"138\" height=\"20\" role=\"img\" aria-label=\"Uptime (24h): 99.50%\"><title>Uptime (24h): 99.50%</title><g shape-rendering=\"crispEdges\"><rect width=\"85\" height=\"20\" fill=\"#555\"/><rect x=\"85\" width=\"53\" height=\"20\" fill=\"#66c20a\"/></g><g fill=\"#fff\" text-anchor=\"middle\" font-family=\"Verdana,Geneva,DejaVu Sans,sans-serif\" text-rendering=\"geometricPrecision\" font-size=\"110\"><text x=\"435\" y=\"140\" transform=\"scale(.1)\" fill=\"#fff\" textLength=\"750\">Uptime (24h)</text><text x=\"1105\" y=\"140\" transform=\"scale(.1)\" fill=\"#fff\" textLength=\"430\">99.50%</text></g></svg>"
+ ],
+ [
+  {
+   "label": "Status",
+   "message": "Down",
+   "color": "#c2290a",
+   "style": "plastic"
+  },
+  "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"86\" height=\"18\" role=\"img\" aria-label=\"Status: Down\"><title>Status: Down</title><linearGradient id=\"s\" x2=\"0\" y2=\"100%\"><stop offset=\"0\"  stop-color=\"#fff\" stop-opacity=\".7\"/><stop offset=\".1\" stop-color=\"#aaa\" stop-opacity=\".1\"/><stop offset=\".9\" stop-color=\"#000\" stop-opacity=\".3\"/><stop offset=\"1\"  stop-color=\"#000\" stop-opacity=\".5\"/></linearGradient><clipPath id=\"r\"><rect width=\"86\" height=\"18\" rx=\"4\" fill=\"#fff\"/></clipPath><g clip-path=\"url(#r)\"><rect width=\"45\" height=\"18\" fill=\"#555\"/><rect x=\"45\" width=\"41\" height=\"18\" fill=\"#c2290a\"/><rect width=\"86\" height=\"18\" fill=\"url(#s)\"/></g><g fill=\"#fff\" text-anchor=\"middle\" font-family=\"Verdana,Geneva,DejaVu Sans,sans-serif\" text-rendering=\"geometricPrecision\" font-size=\"110\"><text aria-hidden=\"true\" x=\"235\" y=\"140\" fill=\"#010101\" fill-opacity=\".3\" transform=\"scale(.1)\" textLength=\"350\">Status</text><text x=\"235\" y=\"130\" transform=\"scale(.1)\" fill=\"#fff\" textLength=\"350\">Status</text><text aria-hidden=\"true\" x=\"645\" y=\"140\" fill=\"#010101\" fill-opacity=\".3\" transform=\"scale(.1)\" textLength=\"310\">Down</text><text x=\"645\" y=\"130\" transform=\"scale(.1)\" fill=\"#fff\" textLength=\"310\">Down</text></g></svg>"
+ ],
+ [
+  {
+   "label": "Status",
+   "message": "Up",
+   "color": "#66c20a",
+   "style": "for-the-badge"
+  },
+  "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"113\" height=\"28\" role=\"img\" aria-label=\"STATUS: UP\"><title>STATUS: UP</title><g shape-rendering=\"crispEdges\"><rect width=\"71.5\" height=\"28\" fill=\"#555\"/><rect x=\"71.5\" width=\"41.5\" height=\"28\" fill=\"#66c20a\"/></g><g fill=\"#fff\" text-anchor=\"middle\" font-family=\"Verdana,Geneva,DejaVu Sans,sans-serif\" text-rendering=\"geometricPrecision\" font-size=\"100\"><text transform=\"scale(.1)\" x=\"357.5\" y=\"175\" textLength=\"475\" fill=\"#fff\">STATUS</text><text transform=\"scale(.1)\" x=\"922.5\" y=\"175\" textLength=\"175\" fill=\"#fff\" font-weight=\"bold\">UP</text></g></svg>"
+ ],
+ [
+  {
+   "label": "",
+   "message": "N/A",
+   "color": "#999",
+   "style": "for-the-badge"
+  },
+  "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"50.75\" height=\"28\" role=\"img\" aria-label=\"N/A\"><title>N/A</title><g shape-rendering=\"crispEdges\"><rect width=\"50.75\" height=\"28\" fill=\"#999\"/></g><g fill=\"#fff\" text-anchor=\"middle\" font-family=\"Verdana,Geneva,DejaVu Sans,sans-serif\" text-rendering=\"geometricPrecision\" font-size=\"100\"><text transform=\"scale(.1)\" x=\"253.75\" y=\"175\" textLength=\"267.5\" fill=\"#fff\" font-weight=\"bold\">N/A</text></g></svg>"
+ ],
+ [
+  {
+   "label": "status",
+   "message": "Up",
+   "color": "#66c20a",
+   "style": "social"
+  },
+  "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"73\" height=\"20\" role=\"img\" aria-label=\"Status: Up\"><title>Status: Up</title><style>a:hover #llink{fill:url(#b);stroke:#ccc}a:hover #rlink{fill:#4183c4}</style><linearGradient id=\"a\" x2=\"0\" y2=\"100%\"><stop offset=\"0\" stop-color=\"#fcfcfc\" stop-opacity=\"0\"/><stop offset=\"1\" stop-opacity=\".1\"/></linearGradient><linearGradient id=\"b\" x2=\"0\" y2=\"100%\"><stop offset=\"0\" stop-color=\"#ccc\" stop-opacity=\".1\"/><stop offset=\"1\" stop-opacity=\".1\"/></linearGradient><g stroke=\"#d5d5d5\"><rect stroke=\"none\" fill=\"#fcfcfc\" x=\"0.5\" y=\"0.5\" width=\"43\" height=\"19\" rx=\"2\"/><rect x=\"49.5\" y=\"0.5\" width=\"23\" height=\"19\" rx=\"2\" fill=\"#fafafa\"/><rect x=\"49\" y=\"7.5\" width=\"0.5\" height=\"5\" stroke=\"#fafafa\"/><path d=\"M49.5 6.5 l-3 3v1 l3 3\" stroke=\"d5d5d5\" fill=\"#fafafa\"/></g><g aria-hidden=\"true\" fill=\"#333\" text-anchor=\"middle\" font-family=\"Helvetica Neue,Helvetica,Arial,sans-serif\" text-rendering=\"geometricPrecision\" font-weight=\"700\" font-size=\"110px\" line-height=\"14px\"><rect id=\"llink\" stroke=\"#d5d5d5\" fill=\"url(#a)\" x=\".5\" y=\".5\" width=\"43\" height=\"19\" rx=\"2\" /><text aria-hidden=\"true\" x=\"215\" y=\"150\" fill=\"#fff\" transform=\"scale(.1)\" textLength=\"330\">Status</text><text x=\"215\" y=\"140\" transform=\"scale(.1)\" textLength=\"330\">Status</text><text aria-hidden=\"true\" x=\"605\" y=\"150\" fill=\"#fff\" transform=\"scale(.1)\" textLength=\"150\">Up</text><text id=\"rlink\" x=\"605\" y=\"140\" transform=\"scale(.1)\" textLength=\"150\">Up</text></g></svg>"
+ ],
+ [
+  {
+   "label": "A&B <x>",
+   "message": "x",
+   "color": "white",
+   "style": "flat"
+  },
+  "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"78\" height=\"20\" role=\"img\" aria-label=\"A&amp;B &lt;x&gt;: x\"><title>A&amp;B &lt;x&gt;: x</title><linearGradient id=\"s\" x2=\"0\" y2=\"100%\"><stop offset=\"0\" stop-color=\"#bbb\" stop-opacity=\".1\"/><stop offset=\"1\" stop-opacity=\".1\"/></linearGradient><clipPath id=\"r\"><rect width=\"78\" height=\"20\" rx=\"3\" fill=\"#fff\"/></clipPath><g clip-path=\"url(#r)\"><rect width=\"61\" height=\"20\" fill=\"#555\"/><rect x=\"61\" width=\"17\" height=\"20\" fill=\"white\"/><rect width=\"78\" height=\"20\" fill=\"url(#s)\"/></g><g fill=\"#fff\" text-anchor=\"middle\" font-family=\"Verdana,Geneva,DejaVu Sans,sans-serif\" text-rendering=\"geometricPrecision\" font-size=\"110\"><text aria-hidden=\"true\" x=\"315\" y=\"150\" fill=\"#010101\" fill-opacity=\".3\" transform=\"scale(.1)\" textLength=\"510\">A&amp;B &lt;x&gt;</text><text x=\"315\" y=\"140\" transform=\"scale(.1)\" fill=\"#fff\" textLength=\"510\">A&amp;B &lt;x&gt;</text><text aria-hidden=\"true\" x=\"685\" y=\"150\" fill=\"#ccc\" fill-opacity=\".3\" transform=\"scale(.1)\" textLength=\"70\">x</text><text x=\"685\" y=\"140\" transform=\"scale(.1)\" fill=\"#333\" textLength=\"70\">x</text></g></svg>"
+ ],
+ [
+  {
+   "label": "",
+   "message": "Up",
+   "color": "brightgreen",
+   "labelColor": "red",
+   "style": "flat"
+  },
+  "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"35\" height=\"20\" role=\"img\" aria-label=\"Up\"><title>Up</title><linearGradient id=\"s\" x2=\"0\" y2=\"100%\"><stop offset=\"0\" stop-color=\"#bbb\" stop-opacity=\".1\"/><stop offset=\"1\" stop-opacity=\".1\"/></linearGradient><clipPath id=\"r\"><rect width=\"35\" height=\"20\" rx=\"3\" fill=\"#fff\"/></clipPath><g clip-path=\"url(#r)\"><rect width=\"10\" height=\"20\" fill=\"#e05d44\"/><rect x=\"10\" width=\"25\" height=\"20\" fill=\"#4c1\"/><rect width=\"35\" height=\"20\" fill=\"url(#s)\"/></g><g fill=\"#fff\" text-anchor=\"middle\" font-family=\"Verdana,Geneva,DejaVu Sans,sans-serif\" text-rendering=\"geometricPrecision\" font-size=\"110\"><text aria-hidden=\"true\" x=\"215\" y=\"150\" fill=\"#010101\" fill-opacity=\".3\" transform=\"scale(.1)\" textLength=\"150\">Up</text><text x=\"215\" y=\"140\" transform=\"scale(.1)\" fill=\"#fff\" textLength=\"150\">Up</text></g></svg>"
+ ],
+ [
+  {
+   "label": "Ünïcode ✓ 日本",
+   "message": "ok\u0007",
+   "color": "ABC",
+   "labelColor": "notacolor",
+   "style": "flat"
+  },
+  "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"114\" height=\"20\" role=\"img\" aria-label=\"Ünïcode ✓ 日本: ok\u0007\"><title>Ünïcode ✓ 日本: ok\u0007</title><linearGradient id=\"s\" x2=\"0\" y2=\"100%\"><stop offset=\"0\" stop-color=\"#bbb\" stop-opacity=\".1\"/><stop offset=\"1\" stop-opacity=\".1\"/></linearGradient><clipPath id=\"r\"><rect width=\"114\" height=\"20\" rx=\"3\" fill=\"#fff\"/></clipPath><g clip-path=\"url(#r)\"><rect width=\"91\" height=\"20\" fill=\"#555\"/><rect x=\"91\" width=\"23\" height=\"20\" fill=\"#abc\"/><rect width=\"114\" height=\"20\" fill=\"url(#s)\"/></g><g fill=\"#fff\" text-anchor=\"middle\" font-family=\"Verdana,Geneva,DejaVu Sans,sans-serif\" text-rendering=\"geometricPrecision\" font-size=\"110\"><text aria-hidden=\"true\" x=\"465\" y=\"150\" fill=\"#010101\" fill-opacity=\".3\" transform=\"scale(.1)\" textLength=\"810\">Ünïcode ✓ 日本</text><text x=\"465\" y=\"140\" transform=\"scale(.1)\" fill=\"#fff\" textLength=\"810\">Ünïcode ✓ 日本</text><text aria-hidden=\"true\" x=\"1015\" y=\"150\" fill=\"#ccc\" fill-opacity=\".3\" transform=\"scale(.1)\" textLength=\"130\">ok\u0007</text><text x=\"1015\" y=\"140\" transform=\"scale(.1)\" fill=\"#333\" textLength=\"130\">ok\u0007</text></g></svg>"
+ ],
+ [
+  {
+   "label": "L",
+   "message": "m",
+   "color": "rgb(250, 250, 250)",
+   "labelColor": "#F6BE00",
+   "style": "plastic"
+  },
+  "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"38\" height=\"18\" role=\"img\" aria-label=\"L: m\"><title>L: m</title><linearGradient id=\"s\" x2=\"0\" y2=\"100%\"><stop offset=\"0\"  stop-color=\"#fff\" stop-opacity=\".7\"/><stop offset=\".1\" stop-color=\"#aaa\" stop-opacity=\".1\"/><stop offset=\".9\" stop-color=\"#000\" stop-opacity=\".3\"/><stop offset=\"1\"  stop-color=\"#000\" stop-opacity=\".5\"/></linearGradient><clipPath id=\"r\"><rect width=\"38\" height=\"18\" rx=\"4\" fill=\"#fff\"/></clipPath><g clip-path=\"url(#r)\"><rect width=\"17\" height=\"18\" fill=\"#f6be00\"/><rect x=\"17\" width=\"21\" height=\"18\" fill=\"rgb(250, 250, 250)\"/><rect width=\"38\" height=\"18\" fill=\"url(#s)\"/></g><g fill=\"#fff\" text-anchor=\"middle\" font-family=\"Verdana,Geneva,DejaVu Sans,sans-serif\" text-rendering=\"geometricPrecision\" font-size=\"110\"><text aria-hidden=\"true\" x=\"95\" y=\"140\" fill=\"#ccc\" fill-opacity=\".3\" transform=\"scale(.1)\" textLength=\"70\">L</text><text x=\"95\" y=\"130\" transform=\"scale(.1)\" fill=\"#333\" textLength=\"70\">L</text><text aria-hidden=\"true\" x=\"265\" y=\"140\" fill=\"#ccc\" fill-opacity=\".3\" transform=\"scale(.1)\" textLength=\"110\">m</text><text x=\"265\" y=\"130\" transform=\"scale(.1)\" fill=\"#333\" textLength=\"110\">m</text></g></svg>"
+ ],
+ [
+  {
+   "label": "Avg",
+   "message": "12ms",
+   "color": "blue",
+   "labelColor": "",
+   "style": "social"
+  },
+  "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"73\" height=\"20\" role=\"img\" aria-label=\"Avg: 12ms\"><title>Avg: 12ms</title><style>a:hover #llink{fill:url(#b);stroke:#ccc}a:hover #rlink{fill:#4183c4}</style><linearGradient id=\"a\" x2=\"0\" y2=\"100%\"><stop offset=\"0\" stop-color=\"#fcfcfc\" stop-opacity=\"0\"/><stop offset=\"1\" stop-opacity=\".1\"/></linearGradient><linearGradient id=\"b\" x2=\"0\" y2=\"100%\"><stop offset=\"0\" stop-color=\"#ccc\" stop-opacity=\".1\"/><stop offset=\"1\" stop-opacity=\".1\"/></linearGradient><g stroke=\"#d5d5d5\"><rect stroke=\"none\" fill=\"#fcfcfc\" x=\"0.5\" y=\"0.5\" width=\"29\" height=\"19\" rx=\"2\"/><rect x=\"35.5\" y=\"0.5\" width=\"37\" height=\"19\" rx=\"2\" fill=\"#fafafa\"/><rect x=\"35\" y=\"7.5\" width=\"0.5\" height=\"5\" stroke=\"#fafafa\"/><path d=\"M35.5 6.5 l-3 3v1 l3 3\" stroke=\"d5d5d5\" fill=\"#fafafa\"/></g><g aria-hidden=\"true\" fill=\"#333\" text-anchor=\"middle\" font-family=\"Helvetica Neue,Helvetica,Arial,sans-serif\" text-rendering=\"geometricPrecision\" font-weight=\"700\" font-size=\"110px\" line-height=\"14px\"><rect id=\"llink\" stroke=\"#d5d5d5\" fill=\"url(#a)\" x=\".5\" y=\".5\" width=\"29\" height=\"19\" rx=\"2\" /><text aria-hidden=\"true\" x=\"145\" y=\"150\" fill=\"#fff\" transform=\"scale(.1)\" textLength=\"190\">Avg</text><text x=\"145\" y=\"140\" transform=\"scale(.1)\" textLength=\"190\">Avg</text><text aria-hidden=\"true\" x=\"535\" y=\"150\" fill=\"#fff\" transform=\"scale(.1)\" textLength=\"290\">12ms</text><text id=\"rlink\" x=\"535\" y=\"140\" transform=\"scale(.1)\" textLength=\"290\">12ms</text></g></svg>"
+ ]
+]

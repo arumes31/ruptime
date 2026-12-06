@@ -1,0 +1,49 @@
+name: Release
+
+# On a version tag: Linux x86_64 binary plus the built web UI, attached to a GitHub release.
+# The container image for the same tag is published by docker.yml.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to (re)build
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: [self-hosted, docker-x64]
+    timeout-minutes: 90
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      TRUNK_VERSION: "0.22.2"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - name: Build server and UI
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown  # tags older than rust-toolchain.toml
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL "https://github.com/trunk-rs/trunk/releases/download/v${TRUNK_VERSION}/trunk-x86_64-unknown-linux-gnu.tar.gz" | tar -xz -C "$RUNNER_TEMP/bin" trunk
+          cargo build --release --locked -p ruptime-server
+          (cd crates/web && "$RUNNER_TEMP/bin/trunk" build --release --locked)
+      - name: Package
+        run: |
+          name="ruptime-${TAG}-x86_64-linux-gnu"
+          mkdir -p "dist/$name"
+          cp target/release/ruptime LICENSE LICENSE-THIRD-PARTY README.md "dist/$name/"
+          cp -r crates/web/dist "dist/$name/web"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --generate-notes --verify-tag
+          gh release upload "$TAG" dist/*.tar.gz dist/*.sha256 --clobber

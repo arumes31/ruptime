@@ -1,15 +1,15 @@
 [package]
-name = "kuma-notify-a"
+name = "ruptime-notify-a"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
-kuma-plugin = { workspace = true }
+ruptime-plugin = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true }
-reqwest = { workspace = true }
+reqwest = { workspace = true, features = ["query"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }
@@ -18,3 +18,17 @@ base64 = { workspace = true }
 sha2 = { workspace = true }
 hmac = { workspace = true }
 tracing = { workspace = true }
+sha1 = { workspace = true }
+hex = { workspace = true }
+rand = { workspace = true }
+bech32 = { workspace = true }
+chacha20 = { workspace = true }
+hkdf = { workspace = true }
+k256 = { workspace = true }
+tokio-tungstenite = { workspace = true }
+futures = { workspace = true }
+regex = { workspace = true }
+chrono-tz = { workspace = true }
+
+[dev-dependencies]
+axum = { workspace = true }

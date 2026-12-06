@@ -1,0 +1,5 @@
+# Same Rust as the Dockerfile's rust:1.99 image (the image build ignores this file, see .dockerignore).
+[toolchain]
+channel = "1.99"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-unknown-unknown"]

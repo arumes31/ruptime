@@ -1,0 +1,5 @@
+upstream/
+target*/
+crates/web/dist/
+crates/web/assets/lang/
+Cargo.lock

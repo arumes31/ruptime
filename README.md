@@ -1,21 +1,182 @@
-# ruptime
+<p align="center">
+  <img src="./assets/readme/hero.svg" width="100%" alt="ruptime: self-hosted uptime monitoring written in Rust, shown as a dashboard with heartbeat bars for HTTP, PostgreSQL, SMTP and DNS monitors">
+</p>
 
-A Rust rewrite of [Uptime Kuma](https://github.com/louislam/uptime-kuma) (MIT) with PostgreSQL and a Leptos (WASM) UI.
+<p align="center">
+  <a href="https://github.com/arumes31/ruptime/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/arumes31/ruptime/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/arumes31/ruptime/actions/workflows/docker.yml"><img alt="Docker image" src="https://github.com/arumes31/ruptime/actions/workflows/docker.yml/badge.svg"></a>
+  <a href="https://github.com/arumes31/ruptime/actions/workflows/audit.yml"><img alt="Security audit" src="https://github.com/arumes31/ruptime/actions/workflows/audit.yml/badge.svg"></a>
+  <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg">
+</p>
 
-Work in progress — see `port/MAP.md` for the state of every unit and `port/DECISIONS.md` for the design.
+**ruptime** watches your websites, services and servers, tells you when something goes down, and publishes status pages for your users. It is a Rust rewrite of a popular MIT-licensed Node.js monitor ("upstream" in the docs) on top of PostgreSQL, with a Leptos (WebAssembly) UI. It ships as one server binary and a static UI bundle, or as one container image.
 
-## Layout
-- `crates/core` shared types (server + UI) · `crates/plugin` monitor/notifier traits · `crates/state` app state + DB
-- `crates/auth`, `crates/api`, `crates/engine`, `crates/public` server parts · `crates/server` the `ruptime` binary
-- `crates/monitors-*`, `crates/notify-*` monitor types and notification providers · `crates/web` UI
-- `migrations/` PostgreSQL schema
+## Quick start (Docker)
 
-## Run (dev)
 ```sh
-docker run -d --name ruptime-pg -e POSTGRES_PASSWORD=kuma -p 55432:5432 postgres:18
-cd crates/web && trunk build --release && cd ../..
-DATABASE_URL=postgres://postgres:kuma@localhost:55432/postgres KUMA_WEB_DIR=crates/web/dist cargo run
+docker network create ruptime
+docker run -d --name ruptime-db --network ruptime -e POSTGRES_PASSWORD=change-me \
+  -v ruptime-db:/var/lib/postgresql postgres:18
+docker run -d --name ruptime --network ruptime -p 3001:3001 \
+  -e DATABASE_URL=postgres://postgres:change-me@ruptime-db:5432/postgres \
+  -v ruptime-data:/app/data ghcr.io/arumes31/ruptime:latest
 ```
 
+Open <http://localhost:3001> and create the first user within 10 minutes of the first visit. If you miss that window, restart the container. You can also provision the admin up front with `RUPTIME_INITIAL_ADMIN_USERNAME` / `RUPTIME_INITIAL_ADMIN_PASSWORD`.
+
+<details>
+<summary>docker compose</summary>
+
+```yaml
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_PASSWORD: change-me
+    volumes: [db:/var/lib/postgresql]
+  ruptime:
+    image: ghcr.io/arumes31/ruptime:latest
+    depends_on: [db]
+    ports: ["3001:3001"]
+    environment:
+      DATABASE_URL: postgres://postgres:change-me@db:5432/postgres
+      TZ: Europe/Vienna
+    volumes: [data:/app/data]
+volumes: { db: {}, data: {} }
+```
+</details>
+
+## What it monitors
+
+| Area | Monitor types |
+|---|---|
+| Web | HTTP(s), HTTP keyword, HTTP JSON query (JSONata), real browser (Chrome/CDP), WebSocket upgrade, gRPC keyword |
+| Network | ping, TCP port, DNS, SMTP, SNMP, NTP, SIP OPTIONS, Tailscale ping, Globalping (ping, HTTP and DNS from probes worldwide) |
+| Services | PostgreSQL, MySQL/MariaDB, SQL Server, MongoDB, Redis, Oracle (opt-in build feature), MQTT, RabbitMQ, Kafka producer, RADIUS, SFTP |
+| Hosts | Docker container, PM2 process, system service (systemd / Windows), game servers (GameDig), Steam |
+| Passive | push (your cron jobs call a URL), group (status of its children), manual |
+
+HTTP monitors support basic, bearer, OAuth2 client credentials, NTLM and mTLS authentication, proxies (HTTP, HTTPS, SOCKS), accepted status codes, redirect limits, custom bodies and headers, saved response bodies, and certificate expiry warnings for every certificate in the chain. Every monitor has an interval, retries before DOWN, a resend interval, upside-down mode, tags and parent groups. Some types also support conditions, for example DNS records or database query results.
+
+## What happens when something breaks
+
+- **Notifications** through 113 providers, including Slack, Microsoft Teams, Discord, Telegram, email (SMTP with DKIM), webhooks, ntfy, Gotify, Pushover, PagerDuty, Opsgenie, Matrix, Signal, Home Assistant, Web Push and many SMS gateways. Messages are customisable with Liquid templates. Monitor credentials are never included in notification payloads.
+- **Status pages** with groups, incidents, maintenance notices, custom CSS and footer (Markdown), custom domains, RSS, a status badge, and Google, Umami, Plausible, Matomo or Rybbit analytics. Pages are rendered on the server for link previews.
+- **Maintenance windows** pause alerting: manual, single window, cron, every N days, weekdays or days of the month, each in its own timezone.
+- **Badges and metrics**: SVG badges (`/api/badge/:id/status`, uptime, ping, certificate expiry, …) and a Prometheus endpoint at `/metrics`.
+- **API and MCP**: with "API and MCP" enabled in Settings → General, API keys read `/api/info` and `/api/monitors`; the reference is at `/api/docs`, and AI assistants connect to the MCP server at `/mcp`.
+- **Cloudflare Tunnel**: paste a tunnel token in Settings → Reverse Proxy (needs `cloudflared` on the server) to publish ruptime without opening ports.
+
+<p align="center">
+  <img src="./assets/readme/architecture.svg" width="100%" alt="How ruptime works: monitor types and maintenance windows feed the engine, which stores beats in PostgreSQL and fans out to notifications, status pages, badges and metrics, and the web UI">
+</p>
+
+## Moving from upstream
+
+Push URLs, badges, RSS, `/metrics`, the public REST API and `/mcp` keep upstream's paths, query parameters and output, so push scripts, embedded badges, Prometheus scrapes and API clients keep working (checked by replaying 109 requests against upstream, see [`port/research/compat-replay.md`](port/research/compat-replay.md)).
+
+Import an existing upstream database (SQLite `kuma.db` or MariaDB) into an empty ruptime database:
+
+```sh
+ruptime import-upstream /path/to/data/kuma.db            # or mysql://user:pass@host/db
+ruptime import-upstream kuma.db --auth-secret '…'         # also keeps better-auth 2FA secrets
+```
+
+Monitors, notifications, tags, proxies, Docker hosts, status pages, incidents, maintenance, statistics, the last 24 h of heartbeats and users come along; upstream passwords keep working and are upgraded on first login. API keys must be created again. Incidents that upstream opened in PagerDuty, Opsgenie, SIGNL4 and similar tools use different correlation ids, so resolve them before switching.
+
+## Configuration
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `DATABASE_URL` | – (required) | PostgreSQL connection string |
+| `RUPTIME_HOST` / `RUPTIME_PORT` | `0.0.0.0` / `3001` | Listen address (`HOST` / `PORT` are honoured as fallbacks) |
+| `RUPTIME_DATA_DIR` | `./data` | Screenshots, Docker client certificates (`docker-tls/<host>/`) |
+| `RUPTIME_WEB_DIR` | `./web` | Built UI (`crates/web/dist`) |
+| `RUPTIME_SSL_KEY` / `RUPTIME_SSL_CERT` | – | PEM files; serve HTTPS directly |
+| `RUPTIME_COOKIE_SECURE` | auto | Force `Secure` session cookies (detected automatically over HTTPS) |
+| `RUPTIME_INITIAL_ADMIN_USERNAME` / `_PASSWORD` | – | Create the first user at startup |
+| `RUPTIME_DB_POOL_MAX_CONNECTIONS` | `20` | Database pool size |
+| `RUPTIME_DISABLE_FRAME_SAMEORIGIN` | – | Allow embedding the UI in frames on other sites |
+| `RUPTIME_WS_ORIGIN_CHECK` | – | `bypass` disables the WebSocket Origin check |
+| `RUPTIME_DISABLE_LEAK_PWD_CHECK` | – | Skip the Have I Been Pwned password check |
+| `RUPTIME_ALLOW_ALL_CHROME_EXEC` | – | Allow any Chrome executable path for real-browser monitors |
+| `DOCKER_TLS_DIR_PATH` | `<data>/docker-tls` | Client certificates for TCP Docker hosts |
+| `RUPTIME_CLOUDFLARED_TOKEN` | – | Start a Cloudflare Tunnel with this token at boot |
+| `NOTIFICATION_PROXY` | – | Proxy for outgoing notifications |
+| `TZ` | – | Server timezone; overrides the setting in the UI |
+| `RUST_LOG` | `info` | Log filter |
+
+A `.env` file in the working directory is loaded at startup. Variables that are already set win.
+
+### Command line
+
+```sh
+ruptime                                      # run the server
+ruptime reset-password --new-password '…'    # [--username NAME], signs out every session
+ruptime remove-2fa                           # [--username NAME]
+ruptime import-upstream <kuma.db|mysql://…>  # [--auth-secret S], into an empty database
+```
+
+### Behind a reverse proxy
+
+Forward port 3001 and WebSocket upgrades for `/api/ws` (the `Upgrade` and `Connection` headers). Then turn on **Trust Proxy** in Settings → Reverse Proxy, so client IPs and the HTTPS scheme come from `X-Forwarded-*`. Set **Primary Base URL** in Settings → General, so notifications link back to the dashboard.
+
+## Build from source
+
+```sh
+rustup target add wasm32-unknown-unknown && cargo install trunk --locked
+(cd crates/web && trunk build --release)
+cargo build --release -p ruptime-server
+DATABASE_URL=postgres://… RUPTIME_WEB_DIR=crates/web/dist ./target/release/ruptime
+```
+
+The image is built from the [`Dockerfile`](Dockerfile): `docker build -t ruptime .`. For Oracle monitoring, build with `--features ruptime-monitors-svc/oracle` and install the Oracle client libraries.
+
+<details>
+<summary>Development and tests</summary>
+
+```sh
+docker run -d --name ruptime-pg -e POSTGRES_PASSWORD=ruptime -p 55432:5432 postgres:18 -c max_connections=300
+for db in agent_api agent_auth agent_domexp agent_engine agent_engine_run agent_monsvc agent_public; do
+  docker exec ruptime-pg psql -U postgres -c "CREATE DATABASE $db"; done
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy -p ruptime-web --target wasm32-unknown-unknown -- -D warnings
+cargo test --workspace
+cargo deny check
+```
+
+Per-suite overrides: `DATABASE_URL` (api, public), `AUTH_TEST_DATABASE_URL`, `TEST_DATABASE_BASE` (engine), `RUPTIME_TEST_PG` (monitors-svc). Tests marked `#[ignore]` in `monitors-svc` need real Redis, MariaDB, Mosquitto and SFTP servers (see `crates/monitors-svc/tests/services.rs`).
+
+Layout:
+- `crates/core`: shared types for server and UI.
+- `crates/plugin`: monitor and notifier traits.
+- `crates/state`: app state and database.
+- `crates/auth`, `api`, `engine`, `public`: server parts.
+- `crates/server`: the `ruptime` binary.
+- `crates/monitors-*`, `crates/notify-*`: monitor types and notification providers.
+- `crates/web`: the UI.
+- `migrations/`: the PostgreSQL schema.
+
+Design notes live in [`port/`](port): the REST contract (`API.md`), decisions and every deliberate difference from upstream (`DECISIONS.md`), and the state of each unit (`MAP.md`).
+</details>
+
+## CI
+
+| Workflow | What it does |
+|---|---|
+| `ci.yml` | `cargo fmt`, clippy (server and WASM UI), the full test suite against PostgreSQL, and a release build of the UI |
+| `audit.yml` | `cargo deny`: RustSec advisories, licenses, crate sources; weekly and on dependency changes |
+| `docker.yml` | Builds the image on pull requests; publishes `ghcr.io/arumes31/ruptime` from `main` (`latest`, `sha-…`) and `v*` tags |
+| `release.yml` | On `v*` tags: Linux binary and UI bundle attached to a GitHub release |
+| Dependabot | Weekly updates for Cargo, GitHub Actions and the Docker base images |
+
+## Known limits
+
+- PostgreSQL only; no SQLite or embedded MariaDB storage (upstream databases can be imported).
+- Remote browsers must be Chrome DevTools (CDP) endpoints, for example browserless or `chrome --remote-debugging-port`. Playwright server endpoints are not supported.
+- Kafka AWS IAM uses MSK's OAUTHBEARER token (enable Kafka SSL, port 9098).
+
 ## License
-MIT. Contains material derived from Uptime Kuma, Copyright (c) 2021 Louis Lam (MIT).
+
+MIT, see [`LICENSE`](LICENSE). Contains code and translations derived from MIT-licensed work, Copyright (c) 2021 Louis Lam; see [`LICENSE-THIRD-PARTY`](LICENSE-THIRD-PARTY).
