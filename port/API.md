@@ -52,6 +52,7 @@ Deliberate difference (CSRF): `AuthUser` answers 403 to a non-GET/HEAD/OPTIONS r
 | DELETE | /api/statistics | – | 204 (all heartbeats + stats) |
 | GET | /api/uptime | – | Vec<UptimeSummary> |
 | GET | /api/monitors/:id/uptime | – | UptimeSummary |
+| GET | /api/monitors/:id/domain-info | – | `{expiresOn, daysRemaining}` or `null` (cached domain expiry, never RDAP; upstream `domainInfo` event) |
 | GET | /api/monitors/:id/chart?hours=24 | – | Vec<ChartPoint> |
 | GET/POST | /api/tags | Tag | Vec<Tag> / Tag |
 | PUT/DELETE | /api/tags/:id | Tag | Tag / 204 |

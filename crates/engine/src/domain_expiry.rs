@@ -157,6 +157,25 @@ fn parse_target(monitor: &Monitor) -> Result<(String, String), Unsupported> {
     Ok((domain, suffix_str))
 }
 
+/// Cached expiry date and whole days left for the monitor's domain (upstream `sendDomainInfo` for the Details
+/// page): reads the cache only, never RDAP. None when the type or target is unsupported or no expiry is known.
+pub async fn cached_info(
+    db: &sqlx::PgPool,
+    monitor: &Monitor,
+) -> anyhow::Result<Option<(DateTime<Utc>, i64)>> {
+    let Ok((domain, _)) = parse_target(monitor) else {
+        return Ok(None);
+    };
+    let expiry: Option<DateTime<Utc>> =
+        sqlx::query_scalar("SELECT expiry FROM domain_expiry WHERE domain = $1")
+            .bind(domain)
+            .fetch_optional(db)
+            .await?
+            .flatten();
+    // dayjs diff "day" truncates toward zero, as num_days does
+    Ok(expiry.map(|e| (e, (e - Utc::now()).num_days())))
+}
+
 /// First RDAP server listed for the last label of `suffix`.
 fn find_server(data: &Value, suffix: &str) -> Option<String> {
     let root = suffix.rsplit('.').next()?;

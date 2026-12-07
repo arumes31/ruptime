@@ -40,6 +40,7 @@ pub(crate) fn routes<A: Auth>() -> Router<AppState> {
         )
         .route("/api/monitors/{id}/events", delete(clear_events_h::<A>))
         .route("/api/monitors/{id}/uptime", get(monitor_uptime_h::<A>))
+        .route("/api/monitors/{id}/domain-info", get(domain_info_h::<A>))
         .route("/api/monitors/{id}/chart", get(chart_h::<A>))
         .route("/api/monitors/{id}/screenshot", get(screenshot_h::<A>))
         .route("/api/monitors/{id}/push-example", get(push_example_h::<A>))
@@ -867,6 +868,24 @@ async fn monitor_uptime_h<A: Auth>(
 ) -> Result<Json<UptimeSummary>> {
     ensure_exists(&s.db, id).await?;
     Ok(Json(ruptime_engine::uptime::summary(&s.db, id).await?))
+}
+
+/// Cached domain expiry for the Details page (upstream `domainInfo` socket event): `{expiresOn, daysRemaining}`,
+/// or `null` when unsupported or unknown.
+async fn domain_info_h<A: Auth>(
+    _: A,
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<serde_json::Value>> {
+    let m = get_one(&s.db, id).await?;
+    Ok(Json(
+        match ruptime_engine::domain_expiry::cached_info(&s.db, &m).await? {
+            Some((expires_on, days)) => {
+                serde_json::json!({ "expiresOn": expires_on, "daysRemaining": days })
+            }
+            None => serde_json::Value::Null,
+        },
+    ))
 }
 
 /// Last real-browser screenshot, written by the check to `<data_dir>/screenshots/<id>.png`.
