@@ -276,8 +276,20 @@ fn password_keys(s: &AppState) -> Vec<String> {
         .collect()
 }
 
+const SECRET_WORDS: [&str; 9] = [
+    "password",
+    "passwd",
+    "secret",
+    "token",
+    "privatekey",
+    "private_key",
+    "apikey",
+    "api_key",
+    "tlskey",
+];
+
 /// A non-empty string that is a password field, has a secret-like key, or carries credentials
-/// (URL userinfo, `password=` in a connection string).
+/// (URL userinfo, `password=` / `token=` parameters, Authorization or API-key headers, PEM keys).
 fn sensitive(secrets: &[String], key: &str, value: &Value) -> bool {
     let Some(v) = value.as_str().filter(|v| !v.is_empty()) else {
         return false;
@@ -285,20 +297,14 @@ fn sensitive(secrets: &[String], key: &str, value: &Value) -> bool {
     let k = key.to_ascii_lowercase();
     let lower = v.to_ascii_lowercase();
     secrets.iter().any(|s| s == key)
-        || [
-            "password",
-            "passwd",
-            "secret",
-            "token",
-            "privatekey",
-            "private_key",
-            "apikey",
-            "api_key",
-        ]
-        .iter()
-        .any(|w| k.contains(w))
-        || lower.contains("password=")
-        || lower.contains("pwd=")
+        || SECRET_WORDS.iter().any(|w| k.contains(w))
+        || SECRET_WORDS
+            .iter()
+            .chain(&["pwd"])
+            .any(|w| lower.contains(&format!("{w}=")))
+        || ["authorization", "bearer ", "x-api-key", "-----begin"]
+            .iter()
+            .any(|w| lower.contains(w))
         || v.split_once("://").is_some_and(|(_, rest)| {
             rest.split(['/', '?', '#'])
                 .next()
@@ -363,6 +369,15 @@ mod tests {
             "Server=db;User Id=sa;Password=pw;"
         ));
         assert!(!yes("databaseConnectionString", "postgres://user@db/app"));
+        assert!(yes("tlsKey", "x") && yes("url", "https://h/health?token=abc"));
+        assert!(yes("headers", r#"{"Authorization": "Bearer abc"}"#));
+        assert!(yes("headers", r#"{"X-API-Key": "abc"}"#));
+        assert!(yes(
+            "body",
+            "-----BEGIN PRIVATE KEY-----
+abc"
+        ));
+        assert!(!yes("headers", r#"{"Accept": "text/html"}"#));
         assert!(!yes("url", "https://example.com/a@b:c"));
         assert!(!yes("basic_auth_user", "u") && !yes("basic_auth_pass", ""));
         assert!(!sensitive(&secrets, "basic_auth_pass", &json!(5)));
