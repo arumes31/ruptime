@@ -3,6 +3,7 @@ mod backup;
 pub mod cloudflared;
 mod infra;
 mod maintenance;
+mod mcp_tools;
 mod monitors;
 mod notifications;
 mod public_api;

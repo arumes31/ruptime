@@ -754,6 +754,11 @@ fn tool_list() -> Vec<Value> {
                 "inputSchema": { "type": "object", "properties": {} },
             })
         })
+        .chain(
+            crate::mcp_tools::TOOLS
+                .iter()
+                .map(crate::mcp_tools::tool_json),
+        )
         .collect()
 }
 
@@ -763,7 +768,12 @@ async fn call_tool(s: &AppState, params: &Value) -> std::result::Result<Value, S
         .get("name")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    match resolve(s, name).await {
+    let args = params.get("arguments").unwrap_or(&Value::Null);
+    let outcome = match resolve(s, name).await {
+        None => crate::mcp_tools::call(s, name, args).await,
+        found => found,
+    };
+    match outcome {
         None => Err(format!("Tool {name} not found")),
         Some(Ok(payload)) => Ok(json!({ "content": [{
             "type": "text",

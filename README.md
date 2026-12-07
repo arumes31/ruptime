@@ -64,7 +64,7 @@ HTTP monitors support basic, bearer, OAuth2 client credentials, NTLM and mTLS au
 - **Status pages** with groups, incidents, maintenance notices, custom CSS and footer (Markdown), custom domains, RSS, a status badge, and Google, Umami, Plausible, Matomo or Rybbit analytics. Pages are rendered on the server for link previews.
 - **Maintenance windows** pause alerting: manual, single window, cron, every N days, weekdays or days of the month, each in its own timezone.
 - **Badges and metrics**: SVG badges (`/api/badge/:id/status`, uptime, ping, certificate expiry, …) and a Prometheus endpoint at `/metrics`.
-- **API and MCP**: with "API and MCP" enabled in Settings → General, API keys read `/api/info` and `/api/monitors`; the reference is at `/api/docs`, and AI assistants connect to the MCP server at `/mcp`.
+- **API and MCP**: with "API and MCP" enabled in Settings → General, API keys read `/api/info` and `/api/monitors`; the reference is at `/api/docs`. AI assistants connect to the MCP server at `/mcp` (Streamable HTTP, `Authorization: Bearer <API key>`). They can read monitors, their configuration, check results and uptime, and look up monitor types and notification channels. With **Allow changes** switched on as well, they can also create, change, pause, resume and delete monitors. Password fields are masked in what the tools return.
 - **Cloudflare Tunnel**: paste a tunnel token in Settings → Reverse Proxy (needs `cloudflared` on the server) to publish ruptime without opening ports.
 
 <p align="center">
