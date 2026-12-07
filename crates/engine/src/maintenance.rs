@@ -106,7 +106,9 @@ fn windows(
     tz: Tz,
 ) -> Option<(Option<DateTime<Utc>>, Option<DateTime<Utc>>, i64)> {
     let (pattern, duration) = schedule(m)?;
-    let cron = Cron::from_str(&pattern).ok()?;
+    let cron = Cron::from_str(&pattern)
+        .inspect_err(|e| tracing::warn!(target: "maintenance", "maintenance {}: invalid cron {pattern:?}: {e}", m.id))
+        .ok()?;
     let local_now = now.with_timezone(&tz);
     let gate = interval_gate(m, tz);
     // A gated pattern fires once a day, so `interval` steps always reach a matching day.
