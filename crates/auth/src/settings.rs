@@ -15,6 +15,7 @@ use crate::{AuthUser, Result, auth_disabled, check_password, err, session_hash};
 /// initServerTimezone, ...) is internal.
 const GENERAL_KEYS: &[&str] = &[
     "apiEnabled",
+    "apiWriteEnabled",
     "checkBeta",
     "checkUpdate",
     "chromeExecutable",
@@ -46,6 +47,7 @@ fn defaults() -> JsonMap {
         "domainExpiryNotifyDays": [7, 14, 21],
         "trustProxy": false,
         "apiEnabled": false,
+        "apiWriteEnabled": false,
         "disableAuth": false,
     }) else {
         return JsonMap::new();

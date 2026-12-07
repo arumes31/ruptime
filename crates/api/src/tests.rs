@@ -40,6 +40,9 @@ impl MonitorType for Dummy {
     fn name(&self) -> &'static str {
         self.0
     }
+    fn fields(&self) -> Vec<ruptime_core::Field> {
+        vec![ruptime_core::Field::password("basic_auth_pass", "Password")]
+    }
     async fn check(&self, _: &CheckContext) -> anyhow::Result<CheckResult> {
         Ok(CheckResult::up("ok", None))
     }
@@ -2158,11 +2161,62 @@ async fn public_api_and_mcp_with_api_key() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(names, ["get_info", "get_monitors"]);
+    assert_eq!(names[..2], ["get_info", "get_monitors"]);
+    assert!(names.contains(&"update_monitor") && names.contains(&"list_monitor_types"));
     let (_, _, r) = mcp(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "get_monitors", "arguments": {}}})).await;
     let text = r["result"]["content"][0]["text"].as_str().expect("text");
     assert!(text.contains('\n'), "pretty JSON");
     assert!(json_of(text.as_bytes())["monitors"].is_array());
+
+    // Monitor tools: changes need apiWriteEnabled; password fields are masked and survive an update.
+    let tool = |name: &'static str, arguments: Value| async move {
+        let (_, _, r) = mcp(json!({"jsonrpc": "2.0", "id": 30, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}}))
+        .await;
+        let text = r["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text")
+            .to_owned();
+        (r["result"]["isError"] == true, text)
+    };
+    let new = json!({"monitor": {"name": "mcp", "type": "http", "url": "https://example.com", "active": false,
+        "config": {"basic_auth_user": "u", "basic_auth_pass": "s3cret"}}});
+    ruptime_state::set_setting(db, "apiWriteEnabled", &json!(false))
+        .await
+        .expect("setting");
+    let (failed, text) = tool("create_monitor", new.clone()).await;
+    assert!(failed && text.contains("Allow changes"), "{text}");
+    ruptime_state::set_setting(db, "apiWriteEnabled", &json!(true))
+        .await
+        .expect("setting");
+    let (failed, text) = tool("create_monitor", new).await;
+    assert!(!failed, "{text}");
+    let created = json_of(text.as_bytes());
+    let mid = created["id"].as_i64().expect("id");
+    assert_eq!(created["config"]["basic_auth_pass"], "********");
+    let (_, text) = tool(
+        "update_monitor",
+        json!({"id": mid, "changes": {"name": "mcp2", "config": {"basic_auth_pass": "********"}}}),
+    )
+    .await;
+    assert_eq!(json_of(text.as_bytes())["name"], "mcp2");
+    let stored = sqlx::query_scalar::<_, Value>(
+        "SELECT config->'basic_auth_pass' FROM monitors WHERE id = $1",
+    )
+    .bind(mid)
+    .fetch_one(db)
+    .await
+    .expect("row");
+    assert_eq!(stored, "s3cret");
+    assert!(!tool("resume_monitor", json!({"id": mid})).await.0);
+    assert!(!tool("get_heartbeats", json!({"id": mid})).await.0);
+    let (_, text) = tool("list_monitor_types", json!({"type": "http"})).await;
+    assert!(json_of(text.as_bytes())["fields"].is_array());
+    assert!(!tool("delete_monitor", json!({"id": mid})).await.0);
+    assert!(tool("get_monitor", json!({"id": mid})).await.0, "deleted");
+    ruptime_state::set_setting(db, "apiWriteEnabled", &json!(false))
+        .await
+        .expect("setting");
     let (_, _, r) =
         mcp(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "nope"}}))
             .await;
@@ -2238,7 +2292,7 @@ async fn public_api_and_mcp_with_api_key() {
         json!({"jsonrpc": "2.0", "id": 11, "method": "tools/list", "params": {"_meta": meta}}),
     )
     .await;
-    assert_eq!(r["result"]["tools"].as_array().map(Vec::len), Some(2));
+    assert_eq!(r["result"]["tools"].as_array().map(Vec::len), Some(12));
     assert_eq!(r["result"]["resultType"], "complete");
     // Mcp-Name may be base64-encoded ("get_info").
     let (st, r) = modern("tools/call", Some("=?base64?Z2V0X2luZm8=?="), json!({"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "get_info", "arguments": {}, "_meta": meta}})).await;

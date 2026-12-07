@@ -168,6 +168,12 @@ pub fn GeneralSettings() -> impl IntoView {
                 </div>
                 <div class="form-text">{move || t("apiDescription")}</div>
                 <Show when=move || ctx.bool("apiEnabled")>
+                    <div class="form-check form-switch mt-2">
+                        <input id="apiWriteEnabled" class="form-check-input" type="checkbox"
+                            prop:checked=move || ctx.bool("apiWriteEnabled") on:change=move |ev| ctx.set("apiWriteEnabled", event_target_checked(&ev))/>
+                        <label class="form-check-label" for="apiWriteEnabled">{move || t("apiWriteEnabled")}</label>
+                    </div>
+                    <div class="form-text">{move || t("apiWriteDescription")}</div>
                     <div class="form-text">
                         {move || t("apiDocumentation")} ": "
                         <a href="/api/docs" target="_blank" rel="noopener">"/api/docs"</a>
