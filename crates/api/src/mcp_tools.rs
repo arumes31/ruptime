@@ -58,7 +58,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     (
         "list_notifications",
-        "Notification channels (id, name, provider, active, default) to put in a monitor's notificationIds.",
+        "Notification channels (id, name, provider, active, default) to put in a monitor's notification_ids.",
         || json!({}),
         &[],
         false,
@@ -72,7 +72,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     (
         "update_monitor",
-        "Change a monitor: `changes` holds only the fields to change; `config` keys are merged one by one. Use pause_monitor / resume_monitor for `active`.",
+        "Change a monitor: `changes` holds only the fields to change; `config` keys are merged one by one. Use pause_monitor / resume_monitor for `active`; fields use the get_monitor (snake_case) names.",
         || {
             let mut p = id_prop();
             p["changes"] = json!({ "type": "object" });
@@ -189,6 +189,7 @@ async fn run(s: &AppState, tool: &Tool, args: &Value) -> anyhow::Result<Value> {
         "create_monitor" => {
             let mut base = serde_json::to_value(Monitor::default())?;
             merge(
+                &password_keys(s),
                 &mut base,
                 args.get("monitor")
                     .ok_or_else(|| anyhow!("`monitor` is required"))?,
@@ -200,10 +201,14 @@ async fn run(s: &AppState, tool: &Tool, args: &Value) -> anyhow::Result<Value> {
         }
         "update_monitor" => {
             let id = id()?;
+            // Read-merge-write: serialized so two concurrent patches cannot drop each other's fields.
+            static UPDATES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+            let _guard = UPDATES.lock().await;
             let old = monitors::get_one(&s.db, id).await.map_err(err)?;
             let active = old.active;
             let mut base = serde_json::to_value(old)?;
             merge(
+                &password_keys(s),
                 &mut base,
                 args.get("changes")
                     .ok_or_else(|| anyhow!("`changes` is required"))?,
@@ -232,21 +237,26 @@ async fn run(s: &AppState, tool: &Tool, args: &Value) -> anyhow::Result<Value> {
     })
 }
 
-/// Shallow merge of `changes` into `base`, `config` one level deeper; masked values keep the stored secret.
-fn merge(base: &mut Value, changes: &Value) -> anyhow::Result<()> {
+/// Shallow merge of `changes` into `base`, `config` one level deeper. A [`MASK`] sent back for a value
+/// that [`masked`] would hide keeps the stored value.
+fn merge(secrets: &[String], base: &mut Value, changes: &Value) -> anyhow::Result<()> {
     let (Value::Object(base), Value::Object(changes)) = (base, changes) else {
         bail!("expected a JSON object");
     };
+    let keep = |key: &str, old: Option<&Value>, new: &Value| {
+        new == MASK && old.is_some_and(|o| sensitive(secrets, key, o))
+    };
     for (k, v) in changes {
         match (k.as_str(), base.get_mut(k), v) {
-            ("id" | "pathName" | "createdAt", _, _) => {}
+            ("id" | "path_name" | "created_at", _, _) => {}
             ("config", Some(Value::Object(cfg)), Value::Object(new)) => {
                 for (ck, cv) in new {
-                    if cv != MASK {
+                    if !keep(ck, cfg.get(ck), cv) {
                         cfg.insert(ck.clone(), cv.clone());
                     }
                 }
             }
+            (_, old, _) if keep(k, old.as_deref(), v) => {}
             _ => {
                 base.insert(k.clone(), v.clone());
             }
@@ -255,25 +265,61 @@ fn merge(base: &mut Value, changes: &Value) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The monitor as JSON with its password-type config fields replaced by [`MASK`].
-fn masked(s: &AppState, m: Monitor) -> anyhow::Result<Value> {
-    let secrets: Vec<String> = s
-        .monitors
-        .get(&m.kind)
-        .map(|t| {
-            t.fields()
-                .into_iter()
-                .filter(|f| f.kind == FieldKind::Password)
-                .map(|f| f.key)
-                .collect()
+/// Every config key any monitor type declares as a password: after a type change the old type's secret
+/// can still sit in `config`.
+fn password_keys(s: &AppState) -> Vec<String> {
+    s.monitors
+        .iter()
+        .flat_map(|t| t.fields())
+        .filter(|f| f.kind == FieldKind::Password)
+        .map(|f| f.key)
+        .collect()
+}
+
+/// A non-empty string that is a password field, has a secret-like key, or carries credentials
+/// (URL userinfo, `password=` in a connection string).
+fn sensitive(secrets: &[String], key: &str, value: &Value) -> bool {
+    let Some(v) = value.as_str().filter(|v| !v.is_empty()) else {
+        return false;
+    };
+    let k = key.to_ascii_lowercase();
+    let lower = v.to_ascii_lowercase();
+    secrets.iter().any(|s| s == key)
+        || [
+            "password",
+            "passwd",
+            "secret",
+            "token",
+            "privatekey",
+            "private_key",
+            "apikey",
+            "api_key",
+        ]
+        .iter()
+        .any(|w| k.contains(w))
+        || lower.contains("password=")
+        || lower.contains("pwd=")
+        || v.split_once("://").is_some_and(|(_, rest)| {
+            rest.split(['/', '?', '#'])
+                .next()
+                .and_then(|authority| authority.rsplit_once('@'))
+                .is_some_and(|(userinfo, _)| userinfo.contains(':'))
         })
-        .unwrap_or_default();
+}
+
+/// The monitor as JSON with [`sensitive`] config values and a credential-bearing `url` replaced by [`MASK`].
+/// `push_token` stays: it is part of the push URL users need.
+fn masked(s: &AppState, m: Monitor) -> anyhow::Result<Value> {
+    let secrets = password_keys(s);
     let mut v = serde_json::to_value(m)?;
+    if let Some(url) = v.get_mut("url")
+        && sensitive(&secrets, "url", url)
+    {
+        *url = json!(MASK);
+    }
     if let Some(Value::Object(cfg)) = v.get_mut("config") {
-        for k in secrets {
-            if let Some(val) = cfg.get_mut(&k)
-                && val.as_str().is_some_and(|s| !s.is_empty())
-            {
+        for (k, val) in cfg.iter_mut() {
+            if sensitive(&secrets, k, val) {
                 *val = json!(MASK);
             }
         }
@@ -287,14 +333,39 @@ mod tests {
 
     #[test]
     fn merge_keeps_masked_secrets_and_read_only_fields() {
-        let mut base = json!({ "id": 7, "name": "a", "config": { "basic_auth_pass": "s3cret", "method": "GET" } });
-        let changes = json!({ "id": 9, "name": "b", "config": { "basic_auth_pass": MASK, "method": "HEAD" } });
-        merge(&mut base, &changes).unwrap();
+        let secrets = ["basic_auth_pass".to_owned()];
+        let mut base = json!({ "id": 7, "name": "a", "url": "https://u:p@h/x", "config": {
+            "basic_auth_pass": "s3cret", "basic_auth_user": "u", "method": "GET" } });
+        let changes = json!({ "id": 9, "path_name": "x", "name": "b", "url": MASK, "config": {
+            "basic_auth_pass": MASK, "basic_auth_user": MASK, "method": "HEAD" } });
+        merge(&secrets, &mut base, &changes).unwrap();
         assert_eq!(
             base,
-            json!({ "id": 7, "name": "b", "config": { "basic_auth_pass": "s3cret", "method": "HEAD" } })
+            json!({ "id": 7, "name": "b", "url": "https://u:p@h/x", "config": {
+                "basic_auth_pass": "s3cret", "basic_auth_user": MASK, "method": "HEAD" } }),
+            "the mask only keeps values that would be masked"
         );
-        assert!(merge(&mut base, &json!([1])).is_err());
+        assert!(merge(&secrets, &mut base, &json!([1])).is_err());
+    }
+
+    #[test]
+    fn sensitive_values() {
+        let secrets = ["basic_auth_pass".to_owned()];
+        let yes = |k: &str, v: &str| sensitive(&secrets, k, &json!(v));
+        assert!(yes("basic_auth_pass", "x"));
+        assert!(yes("radiusSecret", "x") && yes("mqttPassword", "x") && yes("apiToken", "x"));
+        assert!(yes(
+            "databaseConnectionString",
+            "postgres://user:pw@db:5432/app"
+        ));
+        assert!(yes(
+            "databaseConnectionString",
+            "Server=db;User Id=sa;Password=pw;"
+        ));
+        assert!(!yes("databaseConnectionString", "postgres://user@db/app"));
+        assert!(!yes("url", "https://example.com/a@b:c"));
+        assert!(!yes("basic_auth_user", "u") && !yes("basic_auth_pass", ""));
+        assert!(!sensitive(&secrets, "basic_auth_pass", &json!(5)));
     }
 
     #[test]
