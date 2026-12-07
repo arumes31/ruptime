@@ -625,6 +625,7 @@ mod tests {
     use super::*;
     use crate::test_util::*;
 
+    // ruptime's own NIP-44 v2 vectors: random inputs, expected values from nostr-tools (Unlicense).
     const VECTORS: &str = include_str!("nostr_nip44_vectors.json");
 
     fn h32(s: &str) -> [u8; 32] {
@@ -645,7 +646,6 @@ mod tests {
     #[derive(Deserialize)]
     struct Valid {
         get_conversation_key: Vec<ConvKey>,
-        get_message_keys: MsgKeys,
         calc_padded_len: Vec<(usize, usize)>,
         encrypt_decrypt: Vec<EncDec>,
     }
@@ -660,18 +660,6 @@ mod tests {
         pub2: String,
         #[serde(default)]
         conversation_key: String,
-    }
-    #[derive(Deserialize)]
-    struct MsgKeys {
-        conversation_key: String,
-        keys: Vec<MsgKey>,
-    }
-    #[derive(Deserialize)]
-    struct MsgKey {
-        nonce: String,
-        chacha_key: String,
-        chacha_nonce: String,
-        hmac_key: String,
     }
     #[derive(Deserialize)]
     struct EncDec {
@@ -709,20 +697,9 @@ mod tests {
     }
 
     #[test]
-    fn nip44_message_keys_and_padding() {
+    fn nip44_padding() {
+        // message_keys is covered by the encrypt_decrypt vectors.
         let v = vectors();
-        let ck = h32(&v.valid.get_message_keys.conversation_key);
-        for k in &v.valid.get_message_keys.keys {
-            let (key, nonce, mac) = message_keys(&ck, &h32(&k.nonce)).unwrap();
-            assert_eq!(
-                (hex::encode(key), hex::encode(nonce), hex::encode(mac)),
-                (
-                    k.chacha_key.clone(),
-                    k.chacha_nonce.clone(),
-                    k.hmac_key.clone()
-                )
-            );
-        }
         for &(len, padded) in &v.valid.calc_padded_len {
             assert_eq!(calc_padded_len(len), padded, "{len}");
         }
@@ -752,7 +729,8 @@ mod tests {
 
     #[test]
     fn bip340_vectors() {
-        // bitcoin/bips bip-0340/test-vectors.csv, indices 0-2: (secret key, public key, aux_rand, message, signature).
+        // bitcoin/bips bip-0340/test-vectors.csv (License-Code: BSD-2-Clause OR MIT OR CC0-1.0; used under CC0), indices 0-2:
+        // (secret key, public key, aux_rand, message, signature).
         let rows = [
             (
                 "0000000000000000000000000000000000000000000000000000000000000003",

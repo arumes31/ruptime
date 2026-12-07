@@ -1,4 +1,4 @@
-//! Inline SVG icons (stroke style, currentColor). No icon fonts or CDNs.
+//! Inline SVG icons (stroke style, currentColor). No icon fonts or CDNs. Paths derived from Feather (MIT, see LICENSE-THIRD-PARTY).
 use leptos::prelude::*;
 
 fn path(name: &str) -> &'static str {
