@@ -44,7 +44,7 @@ fn mailboxes(raw: &str, what: &str) -> anyhow::Result<Option<Mailboxes>> {
 fn dkim_key(pem: &str) -> anyhow::Result<DkimSigningKey> {
     use rsa::pkcs1::EncodeRsaPrivateKey;
     use rsa::pkcs8::DecodePrivateKey;
-    let pkcs1 = match rsa::RsaPrivateKey::from_pkcs8_pem(pem.trim()) {
+    let pkcs1 = match rsa::PrivateKey::from_pkcs8_pem(pem.trim()) {
         Ok(k) => k
             .to_pkcs1_pem(rsa::pkcs8::LineEnding::LF)
             .map_err(|e| anyhow::anyhow!("DKIM private key: {e}"))?
@@ -431,12 +431,12 @@ iKsHud4CVUxQea4HhIm19KAcKcHktDZSAMqSt4LzZi18o1kApTQbELraIojg542J
         use rsa::pkcs1::EncodeRsaPrivateKey;
         use rsa::pkcs8::DecodePrivateKey;
         assert!(dkim_key(TEST_KEY).is_ok());
-        let pkcs1 = rsa::RsaPrivateKey::from_pkcs8_pem(TEST_KEY).and_then(|k| {
-            Ok(k.to_pkcs1_pem(rsa::pkcs8::LineEnding::LF)
-                .map_err(|_| rsa::pkcs8::Error::KeyMalformed)?
-                .to_string())
-        });
-        assert!(pkcs1.is_ok_and(|p| dkim_key(&p).is_ok()));
+        let pkcs1 = rsa::PrivateKey::from_pkcs8_pem(TEST_KEY)
+            .unwrap()
+            .to_pkcs1_pem(rsa::pkcs8::LineEnding::LF)
+            .unwrap()
+            .to_string();
+        assert!(dkim_key(&pkcs1).is_ok());
         assert!(dkim_key("garbage").is_err());
     }
 

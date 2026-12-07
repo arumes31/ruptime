@@ -4,7 +4,7 @@
 # cargo-chef: dependencies build in their own layer, keyed on Cargo.toml/Cargo.lock only, so a source
 # change recompiles just the workspace crates. Rust version = the image tag (rust-toolchain.toml is
 # kept out of the context so the image does not download a second toolchain).
-FROM lukemathwalker/cargo-chef:latest-rust-1.99-bookworm AS chef
+FROM lukemathwalker/cargo-chef:latest-rust-1.100-bookworm AS chef
 WORKDIR /src
 
 FROM chef AS planner

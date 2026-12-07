@@ -19,7 +19,7 @@ concurrency:
 jobs:
   image:
     name: build and push ghcr.io image
-    runs-on: [self-hosted, docker-x64]
+    runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
       contents: read

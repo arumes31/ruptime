@@ -9,14 +9,13 @@ yanked = "warn"
 # Each exception names the parent crate that pins it; all parents are at their latest release.
 # Review when Dependabot bumps one of them.
 ignore = [
-    # rumqttc 0.25.1 (MQTT monitor TLS) pins rustls-webpki 0.102 and rustls-pemfile.
+    # rumqttc 0.25.1 (MQTT monitor TLS) pins rustls-webpki 0.102 (used only for an error type).
     { id = "RUSTSEC-2026-0049", reason = "rustls-webpki 0.102 via rumqttc; CRL checks are not used" },
     { id = "RUSTSEC-2026-0098", reason = "rustls-webpki 0.102 via rumqttc; MQTT monitor only, no fixed rumqttc release" },
     { id = "RUSTSEC-2026-0099", reason = "rustls-webpki 0.102 via rumqttc; MQTT monitor only, no fixed rumqttc release" },
     { id = "RUSTSEC-2026-0104", reason = "rustls-webpki 0.102 via rumqttc; CRL parsing is not used" },
     { id = "RUSTSEC-2026-0382", reason = "rustls-webpki 0.102 via rumqttc; MQTT monitor only, no fixed rumqttc release" },
-    { id = "RUSTSEC-2025-0134", reason = "rustls-pemfile (unmaintained) via rumqttc" },
-    # lettre (SMTP + DKIM): rsa has no fixed release; the key signs locally, no decryption oracle.
+    # lettre (SMTP + DKIM): lettre pins rsa 0.9 (fix is 0.10); the key signs locally, no decryption oracle.
     { id = "RUSTSEC-2023-0071", reason = "rsa via lettre DKIM signing; no fixed rsa release, no network-observable decryption" },
     { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4 via lettre; the AVX-512 backend is not enabled in our builds" },
     # web-push-native 0.5 (latest) -> jwt-simple 0.12 -> crypto-bigint 0.5.
@@ -24,8 +23,6 @@ ignore = [
     # Unmaintained, no replacement wired in yet.
     { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; used across the workspace, migration tracked separately" },
     { id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained; follows chrono" },
-    { id = "RUSTSEC-2026-0319", reason = "anymap2 via liquid; no liquid release without it" },
-    { id = "RUSTSEC-2024-0436", reason = "paste (unmaintained, compile-time macro only)" },
 ]
 
 [licenses]

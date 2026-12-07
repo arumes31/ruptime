@@ -16,14 +16,11 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
-  # Outside the checkout: actions/checkout (clean: true) runs git clean -ffdx, which would delete target/.
-  # The runner home persists per runner container, so dependencies stay compiled between runs.
-  CARGO_TARGET_DIR: /home/runner/.cache/ruptime-target
 
 jobs:
   rust:
     name: fmt, clippy, tests
-    runs-on: [self-hosted, docker-x64]
+    runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
@@ -32,7 +29,7 @@ jobs:
         run: |
           rustup toolchain install
           rustup show active-toolchain
-      # Each runner has its own Docker engine, so the fixed port cannot clash with other jobs.
+      - uses: Swatinem/rust-cache@v2
       # Readiness over TCP: during first start the image runs a socket-only temporary server.
       - name: Postgres for integration tests
         run: |

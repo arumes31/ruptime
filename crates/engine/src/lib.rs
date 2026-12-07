@@ -230,7 +230,9 @@ async fn monitor_loop(state: AppState, monitor: ruptime_core::Monitor) {
 
 /// Next run of a cron pattern in the server timezone.
 pub(crate) fn next_run(pattern: &str, tz: chrono_tz::Tz) -> Option<Duration> {
-    let cron = croner::Cron::from_str(pattern).ok()?;
+    let cron = croner::Cron::from_str(pattern)
+        .inspect_err(|e| tracing::warn!("invalid cron {pattern:?}: {e}"))
+        .ok()?;
     let now = chrono::Utc::now().with_timezone(&tz);
     let next = cron.find_next_occurrence(&now, false).ok()?;
     (next - now).to_std().ok()
