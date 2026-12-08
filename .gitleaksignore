@@ -1,0 +1,3 @@
+# Test fixtures only (throwaway keys, dummy tokens); reviewed 2026-12-08.
+9478c537ae136b7ceb5fb18ccc42afca7098d781:crates/import/tests/fixtures/upstream_rows.sql:generic-api-key:27
+54864ade822765e9285887e7f50038a66d9c2e96:crates/notify-b/src/smtp.rs:private-key:326
