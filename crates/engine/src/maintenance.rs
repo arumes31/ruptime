@@ -100,9 +100,9 @@ fn interval_gate(m: &Maintenance, tz: Tz) -> Option<(NaiveDate, i64)> {
 /// process; the window never starts until the pattern is fixed (croner 5 is stricter than 3).
 fn warn_once(id: i64, pattern: &str, e: &croner::errors::CronError) {
     static WARNED: std::sync::Mutex<Vec<(i64, String)>> = std::sync::Mutex::new(Vec::new());
-    let Ok(mut warned) = WARNED.lock() else {
-        return;
-    };
+    let mut warned = WARNED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if !warned.iter().any(|(i, p)| *i == id && p == pattern) {
         warned.push((id, pattern.to_owned()));
         tracing::warn!(target: "maintenance", "maintenance {id}: invalid cron {pattern:?}, the window will not start: {e}");

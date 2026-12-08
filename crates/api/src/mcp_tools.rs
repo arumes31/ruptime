@@ -296,8 +296,8 @@ fn sensitive(secrets: &[String], key: &str, value: &Value) -> bool {
     let k = key.to_ascii_lowercase();
     let lower = v.to_ascii_lowercase();
     // A plain `…Url` key (e.g. an OAuth token URL) is judged by its value, not by "token" in the name;
-    // with a query or fragment it stays masked, since encoded parameter names escape the value checks.
-    let url_key = k.ends_with("url") && !v.contains(['?', '#']);
+    // with a query, fragment or userinfo it stays masked: encoded names and colon-less userinfo escape the value checks.
+    let url_key = k.ends_with("url") && !v.contains(['?', '#', '@']);
     secrets.iter().any(|s| s == key)
         || (!url_key && SECRET_WORDS.iter().any(|w| k.contains(w)))
         || SECRET_WORDS
