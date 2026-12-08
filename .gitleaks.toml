@@ -1,0 +1,6 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Published NIP-44 test vectors (public test keys, not credentials)"
+paths = ['''^crates/notify-a/src/nostr_nip44_vectors\.json$''']
