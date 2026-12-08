@@ -338,15 +338,15 @@ async fn uptime_status(s: &AppState) -> anyhow::Result<Vec<Value>> {
     );
     let mut last: HashMap<i64, Last> = sqlx::query_as::<
         _,
-        (i64, Option<i16>, Option<chrono::DateTime<Utc>>, Option<f64>, Option<String>, Option<String>),
+        (i64, Option<i16>, Option<chrono::DateTime<Utc>>, Option<f64>, String, Option<String>, Option<String>),
     >(
-        "SELECT m.id, h.status, h.time, h.ping, m.url, m.hostname FROM monitors m LEFT JOIN LATERAL \
+        "SELECT m.id, h.status, h.time, h.ping, m.type, m.url, m.hostname FROM monitors m LEFT JOIN LATERAL \
          (SELECT status, time, ping FROM heartbeats WHERE monitor_id = m.id ORDER BY time DESC, id DESC LIMIT 1) h ON TRUE",
     )
     .fetch_all(&s.db)
     .await?
     .into_iter()
-    .map(|(id, st, t, ping, url, hostname)| (id, (st, t, ping, host_of(url.as_deref(), hostname))))
+    .map(|(id, st, t, ping, kind, url, hostname)| (id, (st, t, ping, host_of(&kind, url.as_deref(), hostname.as_deref()))))
     .collect();
     Ok(monitors
         .into_iter()
@@ -374,13 +374,29 @@ async fn uptime_status(s: &AppState) -> anyhow::Result<Vec<Value>> {
         .collect())
 }
 
-/// Only the host of the monitor's URL (no credentials, path or query), else its hostname field, so dashboards
-/// can match monitors to their apps.
-fn host_of(url: Option<&str>, hostname: Option<String>) -> Option<String> {
-    url.and_then(|u| url::Url::parse(u).ok())
-        .and_then(|u| u.host_str().map(str::to_owned))
-        .or(hostname)
-        .filter(|h| !h.is_empty())
+/// The host a monitor checks, without credentials, path or query, so dashboards can match monitors to their
+/// apps: the URL's host for URL-based types, else the hostname field (a `scheme://` prefix such as MQTT's is
+/// dropped). Each falls back to the other when empty.
+fn host_of(kind: &str, url: Option<&str>, hostname: Option<&str>) -> Option<String> {
+    fn bare(h: &str) -> Option<String> {
+        let h = h.trim();
+        if h.contains("://") {
+            return url::Url::parse(h).ok()?.host_str().map(str::to_owned);
+        }
+        Some(h.to_owned()).filter(|h| !h.is_empty())
+    }
+    let from_url = || url.and_then(|u| url::Url::parse(u).ok()?.host_str().map(str::to_owned));
+    let from_hostname = || hostname.and_then(bare);
+    let url_first = matches!(
+        kind,
+        "http" | "keyword" | "json-query" | "websocket-upgrade" | "real-browser" | "globalping"
+    );
+    let host = if url_first {
+        from_url().or_else(from_hostname)
+    } else {
+        from_hostname().or_else(from_url)
+    };
+    host.filter(|h| !h.is_empty())
 }
 
 // ---------- OpenAPI document and docs page ----------
@@ -905,15 +921,30 @@ mod tests {
 
     #[test]
     fn host_of_drops_credentials_and_path() {
+        let h = |k, u, n| host_of(k, u, n);
         assert_eq!(
-            host_of(Some("https://u:p@cloud.example.com:8443/x?t=1"), None).as_deref(),
+            h(
+                "http",
+                Some("https://u:p@cloud.example.com:8443/x?t=1"),
+                None
+            )
+            .as_deref(),
             Some("cloud.example.com")
         );
+        // Hostname-based types report what they check, even with a leftover URL.
         assert_eq!(
-            host_of(None, Some("10.0.0.5".into())).as_deref(),
+            h("ping", Some("https://app.example/p"), Some("check.example")).as_deref(),
+            Some("check.example")
+        );
+        assert_eq!(
+            h("mqtt", None, Some("mqtts://broker.example:8883")).as_deref(),
+            Some("broker.example")
+        );
+        assert_eq!(
+            h("port", None, Some("10.0.0.5")).as_deref(),
             Some("10.0.0.5")
         );
-        assert_eq!(host_of(Some("not a url"), Some(String::new())), None);
+        assert_eq!(h("http", Some("not a url"), Some("")), None);
     }
 
     #[test]
