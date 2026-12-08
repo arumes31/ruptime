@@ -115,6 +115,7 @@ pub async fn run_staggered(
 ) {
     let mut tasks: HashMap<i64, JoinHandle<()>> = HashMap::new();
     let _retention = tokio::spawn(retention::run(state.clone()));
+    maintenance::warn_invalid_cron(&state.db).await;
 
     let mut boot: VecDeque<i64> =
         match sqlx::query_scalar::<_, i64>("SELECT id FROM monitors WHERE active ORDER BY id")

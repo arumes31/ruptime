@@ -81,6 +81,25 @@ pub fn validate_cron(pattern: &str) -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
+/// Logs each active cron maintenance whose stored pattern no longer parses (croner got stricter); such a
+/// window never starts until it is fixed.
+pub async fn warn_invalid_cron(db: &PgPool) {
+    let rows: Vec<(i64, String, String)> = match sqlx::query_as(
+        "SELECT id, title, cron FROM maintenance WHERE active AND strategy = 'cron' AND cron IS NOT NULL",
+    )
+    .fetch_all(db)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(e) => return tracing::warn!(target: "maintenance", "cron check failed: {e}"),
+    };
+    for (id, title, cron) in rows {
+        if let Err(e) = validate_cron(&cron) {
+            tracing::warn!(target: "maintenance", "maintenance {id} ({title}): invalid cron {cron:?}, the window will not start: {e}");
+        }
+    }
+}
+
 /// Day gate of `recurring-interval`: every `interval_day` days counted from the start date, or
 /// from the creation date when there is none. `None` = every day.
 fn interval_gate(m: &Maintenance, tz: Tz) -> Option<(NaiveDate, i64)> {
@@ -107,7 +126,8 @@ fn windows(
 ) -> Option<(Option<DateTime<Utc>>, Option<DateTime<Utc>>, i64)> {
     let (pattern, duration) = schedule(m)?;
     let cron = Cron::from_str(&pattern)
-        .inspect_err(|e| tracing::warn!(target: "maintenance", "maintenance {}: invalid cron {pattern:?}: {e}", m.id))
+        // Runs on every beat of every linked monitor: startup logs a bad pattern once (warn_invalid_cron).
+        .inspect_err(|e| tracing::debug!(target: "maintenance", "maintenance {}: invalid cron {pattern:?}: {e}", m.id))
         .ok()?;
     let local_now = now.with_timezone(&tz);
     let gate = interval_gate(m, tz);
