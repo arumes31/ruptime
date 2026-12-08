@@ -320,6 +320,20 @@ pub(crate) async fn uptime(s: &AppState, parts: &mut Parts) -> Response {
         Err(e) => internal("Failed to get the uptime", format!("{e:#}")),
     }
 }
+/// Monitor id, newest beat (status, time, ping), type, the url and hostname columns, and the config's subtype, url
+/// and hostname (globalping keeps its target there).
+type LastRow = (
+    i64,
+    Option<i16>,
+    Option<chrono::DateTime<Utc>>,
+    Option<f64>,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
 
 async fn uptime_status(s: &AppState) -> anyhow::Result<Vec<Value>> {
     let monitors = compact_monitors(s).await?;
@@ -338,15 +352,18 @@ async fn uptime_status(s: &AppState) -> anyhow::Result<Vec<Value>> {
     );
     let mut last: HashMap<i64, Last> = sqlx::query_as::<
         _,
-        (i64, Option<i16>, Option<chrono::DateTime<Utc>>, Option<f64>, String, Option<String>, Option<String>),
+        LastRow,
     >(
-        "SELECT m.id, h.status, h.time, h.ping, m.type, m.url, m.hostname FROM monitors m LEFT JOIN LATERAL \
+        "SELECT m.id, h.status, h.time, h.ping, m.type, m.url, m.hostname, m.config->>'subtype', m.config->>'url', \
+         m.config->>'hostname' FROM monitors m LEFT JOIN LATERAL \
          (SELECT status, time, ping FROM heartbeats WHERE monitor_id = m.id ORDER BY time DESC, id DESC LIMIT 1) h ON TRUE",
     )
     .fetch_all(&s.db)
     .await?
     .into_iter()
-    .map(|(id, st, t, ping, kind, url, hostname)| (id, (st, t, ping, host_of(&kind, url.as_deref(), hostname.as_deref()))))
+    .map(|(id, st, t, ping, kind, url, hostname, sub, c_url, c_host)| {
+        (id, (st, t, ping, monitor_host(&kind, sub.as_deref(), [c_url, url], [c_host, hostname])))
+    })
     .collect();
     Ok(monitors
         .into_iter()
@@ -397,6 +414,29 @@ fn host_of(kind: &str, url: Option<&str>, hostname: Option<&str>) -> Option<Stri
         from_hostname().or_else(from_url)
     };
     host.filter(|h| !h.is_empty())
+}
+
+/// The host a monitor checks. Globalping keeps its target in its config (`url` for the http subtype, `hostname`
+/// for ping and dns) and falls back to the columns of monitors saved before; other types use the columns.
+/// `urls` and `hosts` hold the config value first, then the column.
+fn monitor_host(
+    kind: &str,
+    subtype: Option<&str>,
+    urls: [Option<String>; 2],
+    hosts: [Option<String>; 2],
+) -> Option<String> {
+    let first = |v: [Option<String>; 2]| v.into_iter().flatten().find(|x| !x.trim().is_empty());
+    if kind == "globalping" {
+        let kind = if subtype == Some("http") {
+            "http"
+        } else {
+            "ping"
+        };
+        return host_of(kind, first(urls).as_deref(), first(hosts).as_deref());
+    }
+    let [_, url] = urls;
+    let [_, host] = hosts;
+    host_of(kind, url.as_deref(), host.as_deref())
 }
 
 // ---------- OpenAPI document and docs page ----------
@@ -945,6 +985,64 @@ mod tests {
             Some("10.0.0.5")
         );
         assert_eq!(h("http", Some("not a url"), Some("")), None);
+    }
+
+    #[test]
+    fn monitor_host_reads_globalping_config() {
+        let s = |v: &str| Some(v.to_string());
+        // New globalping monitors keep the target only in config.
+        assert_eq!(
+            monitor_host(
+                "globalping",
+                Some("ping"),
+                [None, None],
+                [s("example.org"), None]
+            )
+            .as_deref(),
+            Some("example.org")
+        );
+        // A ping subtype ignores a leftover URL; the http subtype uses its URL.
+        assert_eq!(
+            monitor_host(
+                "globalping",
+                None,
+                [None, s("https://old.example/x")],
+                [s("check.example"), None]
+            )
+            .as_deref(),
+            Some("check.example")
+        );
+        assert_eq!(
+            monitor_host(
+                "globalping",
+                Some("http"),
+                [s("https://web.example/a"), None],
+                [None, None]
+            )
+            .as_deref(),
+            Some("web.example")
+        );
+        // Old globalping monitors still use the columns; other types ignore config.
+        assert_eq!(
+            monitor_host(
+                "globalping",
+                Some("dns"),
+                [None, None],
+                [None, s("legacy.example")]
+            )
+            .as_deref(),
+            Some("legacy.example")
+        );
+        assert_eq!(
+            monitor_host(
+                "http",
+                None,
+                [s("https://cfg.example"), s("https://col.example")],
+                [None, None]
+            )
+            .as_deref(),
+            Some("col.example")
+        );
     }
 
     #[test]
