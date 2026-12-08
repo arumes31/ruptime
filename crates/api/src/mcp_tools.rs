@@ -205,7 +205,6 @@ async fn run(s: &AppState, tool: &Tool, args: &Value) -> anyhow::Result<Value> {
             static UPDATES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
             let _guard = UPDATES.lock().await;
             let old = monitors::get_one(&s.db, id).await.map_err(err)?;
-            let active = old.active;
             let mut base = serde_json::to_value(old)?;
             merge(
                 &password_keys(s),
@@ -213,8 +212,8 @@ async fn run(s: &AppState, tool: &Tool, args: &Value) -> anyhow::Result<Value> {
                 args.get("changes")
                     .ok_or_else(|| anyhow!("`changes` is required"))?,
             )?;
-            let mut m: Monitor = serde_json::from_value(base)?;
-            m.active = active;
+            // `active` in changes is ignored: monitors::save never writes it on update.
+            let m: Monitor = serde_json::from_value(base)?;
             masked(s, monitors::update(s, id, m).await.map_err(err)?)?
         }
         "pause_monitor" | "resume_monitor" => {
@@ -296,8 +295,11 @@ fn sensitive(secrets: &[String], key: &str, value: &Value) -> bool {
     };
     let k = key.to_ascii_lowercase();
     let lower = v.to_ascii_lowercase();
+    // A plain `…Url` key (e.g. an OAuth token URL) is judged by its value, not by "token" in the name;
+    // with a query, fragment or userinfo it stays masked: encoded names and colon-less userinfo escape the value checks.
+    let url_key = k.ends_with("url") && !v.contains(['?', '#', '@']);
     secrets.iter().any(|s| s == key)
-        || SECRET_WORDS.iter().any(|w| k.contains(w))
+        || (!url_key && SECRET_WORDS.iter().any(|w| k.contains(w)))
         || SECRET_WORDS
             .iter()
             .chain(&["pwd"])
@@ -378,6 +380,16 @@ mod tests {
 abc"
         ));
         assert!(!yes("headers", r#"{"Accept": "text/html"}"#));
+        assert!(!yes("oauth_token_url", "https://idp.example/token"));
+        assert!(!yes("oauthTokenUrl", "https://idp.example/token"));
+        assert!(yes(
+            "oauth_token_url",
+            "https://idp.example/token?client_secret=x"
+        ));
+        assert!(yes(
+            "oauth_token_url",
+            "https://idp.example/token?sec%72et=x"
+        ));
         assert!(!yes("url", "https://example.com/a@b:c"));
         assert!(!yes("basic_auth_user", "u") && !yes("basic_auth_pass", ""));
         assert!(!sensitive(&secrets, "basic_auth_pass", &json!(5)));
