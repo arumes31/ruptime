@@ -2081,7 +2081,7 @@ async fn public_api_and_mcp_with_api_key() {
     .await
     .expect("group");
     let cid: i64 = sqlx::query_scalar(
-        "INSERT INTO monitors (name, type, parent_id) VALUES ('child', 'http', $1) RETURNING id",
+        "INSERT INTO monitors (name, type, parent_id, url) VALUES ('child', 'http', $1, 'https://u:pw@child.example.com/p?k=1') RETURNING id",
     )
     .bind(gid)
     .fetch_one(db)
@@ -2112,6 +2112,42 @@ async fn public_api_and_mcp_with_api_key() {
     assert_eq!(st, StatusCode::OK);
     assert!(json_of(&b).is_array());
 
+    // Status list for dashboards: last heartbeat and uptime per monitor.
+    sqlx::query("INSERT INTO heartbeats (monitor_id, status, time, msg, ping) VALUES ($1, 0, now() - interval '2 min', 'old', 10), ($1, 1, now(), 'ok', 42)")
+        .bind(cid)
+        .execute(db)
+        .await
+        .expect("beats");
+    let (st, _, b) = call_with(app, "GET", "/api/uptime", &auth, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let up = json_of(&b);
+    assert_eq!(up["ok"], true);
+    let row = |id: i64| {
+        up["uptime"]
+            .as_array()
+            .and_then(|a| a.iter().find(|m| m["id"] == id).cloned())
+            .expect("monitor in uptime list")
+    };
+    let c = row(cid);
+    assert_eq!(
+        (c["status"].clone(), c["ping"].clone()),
+        (json!(1), json!(42.0)),
+        "newest beat wins"
+    );
+    assert_eq!(c["pathName"], format!("{group} / child"));
+    assert_eq!(c["host"], "child.example.com", "host only, no credentials");
+    assert!(c["uptime24h"].is_number() && c["lastCheck"].is_string());
+    assert_eq!(row(gid)["status"], Value::Null, "no beats yet");
+    let (st, _, _) = call_with(
+        app,
+        "GET",
+        "/api/uptime",
+        &[("authorization", "Bearer uk999999_nope")],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
     let (st, _, b) = call_with(app, "GET", "/api/openapi.json", &auth, None).await;
     assert_eq!(st, StatusCode::OK);
     let doc = json_of(&b);
@@ -2119,6 +2155,10 @@ async fn public_api_and_mcp_with_api_key() {
     assert_eq!(
         doc["paths"]["/api/monitors"]["get"]["operationId"],
         "get_monitors"
+    );
+    assert_eq!(
+        doc["paths"]["/api/uptime"]["get"]["operationId"],
+        "get_uptime_status"
     );
     let (st, h, b) = call_with(app, "GET", "/api/docs", &auth, None).await;
     assert_eq!(st, StatusCode::OK);

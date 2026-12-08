@@ -309,6 +309,136 @@ pub(crate) async fn monitors(s: &AppState, parts: &mut Parts) -> Response {
     answer(s, "get_monitors").await
 }
 
+/// GET /api/uptime with an API key: every monitor with its last status and uptime, for dashboards such as rdash.
+/// `status` is the last heartbeat's (0 down, 1 up, 2 pending, 3 maintenance), `null` before the first check.
+pub(crate) async fn uptime(s: &AppState, parts: &mut Parts) -> Response {
+    if let Err(r) = require_api_key(s, parts).await {
+        return *r;
+    }
+    match uptime_status(s).await {
+        Ok(list) => Json(json!({ "ok": true, "uptime": list })).into_response(),
+        Err(e) => internal("Failed to get the uptime", format!("{e:#}")),
+    }
+}
+/// Monitor id, newest beat (status, time, ping), type, the url and hostname columns, and the config's subtype, url
+/// and hostname (globalping keeps its target there).
+type LastRow = (
+    i64,
+    Option<i16>,
+    Option<chrono::DateTime<Utc>>,
+    Option<f64>,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+async fn uptime_status(s: &AppState) -> anyhow::Result<Vec<Value>> {
+    let monitors = compact_monitors(s).await?;
+    let ids: Vec<i64> = monitors.iter().filter_map(|m| m["id"].as_i64()).collect();
+    let mut summaries: HashMap<i64, ruptime_core::UptimeSummary> =
+        ruptime_engine::uptime::summary_many(&s.db, &ids)
+            .await?
+            .into_iter()
+            .map(|x| (x.uptime.monitor_id, x.uptime))
+            .collect();
+    type Last = (
+        Option<i16>,
+        Option<chrono::DateTime<Utc>>,
+        Option<f64>,
+        Option<String>,
+    );
+    let mut last: HashMap<i64, Last> = sqlx::query_as::<
+        _,
+        LastRow,
+    >(
+        "SELECT m.id, h.status, h.time, h.ping, m.type, m.url, m.hostname, m.config->>'subtype', m.config->>'url', \
+         m.config->>'hostname' FROM monitors m LEFT JOIN LATERAL \
+         (SELECT status, time, ping FROM heartbeats WHERE monitor_id = m.id ORDER BY time DESC, id DESC LIMIT 1) h ON TRUE",
+    )
+    .fetch_all(&s.db)
+    .await?
+    .into_iter()
+    .map(|(id, st, t, ping, kind, url, hostname, sub, c_url, c_host)| {
+        (id, (st, t, ping, monitor_host(&kind, sub.as_deref(), [c_url, url], [c_host, hostname])))
+    })
+    .collect();
+    Ok(monitors
+        .into_iter()
+        .map(|m| {
+            let id = m["id"].as_i64().unwrap_or_default();
+            let u = summaries.remove(&id).unwrap_or_default();
+            let (status, time, ping, host) = last.remove(&id).unwrap_or_default();
+            json!({
+                "id": id,
+                "name": m["name"],
+                "type": m["type"],
+                "active": m["active"],
+                "pathName": m["pathName"],
+                "tags": m["tags"],
+                "host": host,
+                "status": status,
+                "lastCheck": time,
+                "ping": ping,
+                "uptime24h": u.uptime_24h,
+                "uptime30d": u.uptime_30d,
+                "avgPing24h": u.avg_ping_24h,
+                "certExpiryDays": u.cert_expiry_days,
+            })
+        })
+        .collect())
+}
+
+/// The host a monitor checks, without credentials, path or query, so dashboards can match monitors to their
+/// apps: the URL's host for URL-based types, else the hostname field (a `scheme://` prefix such as MQTT's is
+/// dropped). Each falls back to the other when empty.
+fn host_of(kind: &str, url: Option<&str>, hostname: Option<&str>) -> Option<String> {
+    fn bare(h: &str) -> Option<String> {
+        let h = h.trim();
+        if h.contains("://") {
+            return url::Url::parse(h).ok()?.host_str().map(str::to_owned);
+        }
+        Some(h.to_owned()).filter(|h| !h.is_empty())
+    }
+    let from_url = || url.and_then(|u| url::Url::parse(u).ok()?.host_str().map(str::to_owned));
+    let from_hostname = || hostname.and_then(bare);
+    let url_first = matches!(
+        kind,
+        "http" | "keyword" | "json-query" | "websocket-upgrade" | "real-browser" | "globalping"
+    );
+    let host = if url_first {
+        from_url().or_else(from_hostname)
+    } else {
+        from_hostname().or_else(from_url)
+    };
+    host.filter(|h| !h.is_empty())
+}
+
+/// The host a monitor checks. Globalping keeps its target in its config (`url` for the http subtype, `hostname`
+/// for ping and dns) and falls back to the columns of monitors saved before; other types use the columns.
+/// `urls` and `hosts` hold the config value first, then the column.
+fn monitor_host(
+    kind: &str,
+    subtype: Option<&str>,
+    urls: [Option<String>; 2],
+    hosts: [Option<String>; 2],
+) -> Option<String> {
+    let first = |v: [Option<String>; 2]| v.into_iter().flatten().find(|x| !x.trim().is_empty());
+    if kind == "globalping" {
+        let kind = if subtype == Some("http") {
+            "http"
+        } else {
+            "ping"
+        };
+        return host_of(kind, first(urls).as_deref(), first(hosts).as_deref());
+    }
+    let [_, url] = urls;
+    let [_, host] = hosts;
+    host_of(kind, url.as_deref(), host.as_deref())
+}
+
 // ---------- OpenAPI document and docs page ----------
 
 fn openapi_document() -> Value {
@@ -357,6 +487,22 @@ fn openapi_document() -> Value {
             } }),
         );
     }
+    let mut responses = error_responses.clone();
+    responses["200"] = ok(
+        "Monitor status and uptime",
+        "uptime",
+        json!({ "type": "array", "items": { "$ref": "#/components/schemas/MonitorUptime" } }),
+    );
+    paths.insert(
+        "/api/uptime".into(),
+        json!({ "get": {
+            "security": [{ "bearerAuth": [] }],
+            "operationId": "get_uptime_status",
+            "summary": "Get the status and uptime of all monitors",
+            "description": "Every monitor with the host it checks (no credentials, path or query), its last heartbeat (status 0 down, 1 up, 2 pending, 3 maintenance, null before the first check) and its uptime ratios (0 to 1).",
+            "responses": responses,
+        } }),
+    );
     let s = |t: &str| json!({ "type": t });
     let nullable = |t: &str| json!({ "type": [t, "null"] });
     json!({
@@ -421,6 +567,27 @@ fn openapi_document() -> Value {
                     },
                     "required": ["id", "name", "type", "active", "parent", "childrenIDs", "tags", "path",
                                  "pathName", "interval", "weight"],
+                },
+                "MonitorUptime": {
+                    "type": "object",
+                    "properties": {
+                        "id": s("number"),
+                        "name": s("string"),
+                        "type": s("string"),
+                        "active": s("boolean"),
+                        "pathName": s("string"),
+                        "tags": { "type": "array", "items": { "$ref": "#/components/schemas/Tag" } },
+                        "host": nullable("string"),
+                        "status": { "type": ["number", "null"], "enum": [0, 1, 2, 3, null] },
+                        "lastCheck": { "type": ["string", "null"], "format": "date-time" },
+                        "ping": nullable("number"),
+                        "uptime24h": s("number"),
+                        "uptime30d": s("number"),
+                        "avgPing24h": nullable("number"),
+                        "certExpiryDays": nullable("number"),
+                    },
+                    "required": ["id", "name", "type", "active", "pathName", "tags", "host", "status", "lastCheck", "ping",
+                                 "uptime24h", "uptime30d", "avgPing24h", "certExpiryDays"],
                 },
             },
         },
@@ -791,6 +958,92 @@ async fn call_tool(s: &AppState, params: &Value) -> std::result::Result<Value, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_of_drops_credentials_and_path() {
+        let h = |k, u, n| host_of(k, u, n);
+        assert_eq!(
+            h(
+                "http",
+                Some("https://u:p@cloud.example.com:8443/x?t=1"),
+                None
+            )
+            .as_deref(),
+            Some("cloud.example.com")
+        );
+        // Hostname-based types report what they check, even with a leftover URL.
+        assert_eq!(
+            h("ping", Some("https://app.example/p"), Some("check.example")).as_deref(),
+            Some("check.example")
+        );
+        assert_eq!(
+            h("mqtt", None, Some("mqtts://broker.example:8883")).as_deref(),
+            Some("broker.example")
+        );
+        assert_eq!(
+            h("port", None, Some("10.0.0.5")).as_deref(),
+            Some("10.0.0.5")
+        );
+        assert_eq!(h("http", Some("not a url"), Some("")), None);
+    }
+
+    #[test]
+    fn monitor_host_reads_globalping_config() {
+        let s = |v: &str| Some(v.to_string());
+        // New globalping monitors keep the target only in config.
+        assert_eq!(
+            monitor_host(
+                "globalping",
+                Some("ping"),
+                [None, None],
+                [s("example.org"), None]
+            )
+            .as_deref(),
+            Some("example.org")
+        );
+        // A ping subtype ignores a leftover URL; the http subtype uses its URL.
+        assert_eq!(
+            monitor_host(
+                "globalping",
+                None,
+                [None, s("https://old.example/x")],
+                [s("check.example"), None]
+            )
+            .as_deref(),
+            Some("check.example")
+        );
+        assert_eq!(
+            monitor_host(
+                "globalping",
+                Some("http"),
+                [s("https://web.example/a"), None],
+                [None, None]
+            )
+            .as_deref(),
+            Some("web.example")
+        );
+        // Old globalping monitors still use the columns; other types ignore config.
+        assert_eq!(
+            monitor_host(
+                "globalping",
+                Some("dns"),
+                [None, None],
+                [None, s("legacy.example")]
+            )
+            .as_deref(),
+            Some("legacy.example")
+        );
+        assert_eq!(
+            monitor_host(
+                "http",
+                None,
+                [s("https://cfg.example"), s("https://col.example")],
+                [None, None]
+            )
+            .as_deref(),
+            Some("col.example")
+        );
+    }
 
     #[test]
     fn api_key_is_the_last_word() {
