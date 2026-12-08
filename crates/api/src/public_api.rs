@@ -309,6 +309,80 @@ pub(crate) async fn monitors(s: &AppState, parts: &mut Parts) -> Response {
     answer(s, "get_monitors").await
 }
 
+/// GET /api/uptime with an API key: every monitor with its last status and uptime, for dashboards such as rdash.
+/// `status` is the last heartbeat's (0 down, 1 up, 2 pending, 3 maintenance), `null` before the first check.
+pub(crate) async fn uptime(s: &AppState, parts: &mut Parts) -> Response {
+    if let Err(r) = require_api_key(s, parts).await {
+        return *r;
+    }
+    match uptime_status(s).await {
+        Ok(list) => Json(json!({ "ok": true, "uptime": list })).into_response(),
+        Err(e) => internal("Failed to get the uptime", format!("{e:#}")),
+    }
+}
+
+async fn uptime_status(s: &AppState) -> anyhow::Result<Vec<Value>> {
+    let monitors = compact_monitors(s).await?;
+    let ids: Vec<i64> = monitors.iter().filter_map(|m| m["id"].as_i64()).collect();
+    let mut summaries: HashMap<i64, ruptime_core::UptimeSummary> =
+        ruptime_engine::uptime::summary_many(&s.db, &ids)
+            .await?
+            .into_iter()
+            .map(|x| (x.uptime.monitor_id, x.uptime))
+            .collect();
+    type Last = (
+        Option<i16>,
+        Option<chrono::DateTime<Utc>>,
+        Option<f64>,
+        Option<String>,
+    );
+    let mut last: HashMap<i64, Last> = sqlx::query_as::<
+        _,
+        (i64, Option<i16>, Option<chrono::DateTime<Utc>>, Option<f64>, Option<String>, Option<String>),
+    >(
+        "SELECT m.id, h.status, h.time, h.ping, m.url, m.hostname FROM monitors m LEFT JOIN LATERAL \
+         (SELECT status, time, ping FROM heartbeats WHERE monitor_id = m.id ORDER BY time DESC, id DESC LIMIT 1) h ON TRUE",
+    )
+    .fetch_all(&s.db)
+    .await?
+    .into_iter()
+    .map(|(id, st, t, ping, url, hostname)| (id, (st, t, ping, host_of(url.as_deref(), hostname))))
+    .collect();
+    Ok(monitors
+        .into_iter()
+        .map(|m| {
+            let id = m["id"].as_i64().unwrap_or_default();
+            let u = summaries.remove(&id).unwrap_or_default();
+            let (status, time, ping, host) = last.remove(&id).unwrap_or_default();
+            json!({
+                "id": id,
+                "name": m["name"],
+                "type": m["type"],
+                "active": m["active"],
+                "pathName": m["pathName"],
+                "tags": m["tags"],
+                "host": host,
+                "status": status,
+                "lastCheck": time,
+                "ping": ping,
+                "uptime24h": u.uptime_24h,
+                "uptime30d": u.uptime_30d,
+                "avgPing24h": u.avg_ping_24h,
+                "certExpiryDays": u.cert_expiry_days,
+            })
+        })
+        .collect())
+}
+
+/// Only the host of the monitor's URL (no credentials, path or query), else its hostname field, so dashboards
+/// can match monitors to their apps.
+fn host_of(url: Option<&str>, hostname: Option<String>) -> Option<String> {
+    url.and_then(|u| url::Url::parse(u).ok())
+        .and_then(|u| u.host_str().map(str::to_owned))
+        .or(hostname)
+        .filter(|h| !h.is_empty())
+}
+
 // ---------- OpenAPI document and docs page ----------
 
 fn openapi_document() -> Value {
@@ -357,6 +431,22 @@ fn openapi_document() -> Value {
             } }),
         );
     }
+    let mut responses = error_responses.clone();
+    responses["200"] = ok(
+        "Monitor status and uptime",
+        "uptime",
+        json!({ "type": "array", "items": { "$ref": "#/components/schemas/MonitorUptime" } }),
+    );
+    paths.insert(
+        "/api/uptime".into(),
+        json!({ "get": {
+            "security": [{ "bearerAuth": [] }],
+            "operationId": "get_uptime_status",
+            "summary": "Get the status and uptime of all monitors",
+            "description": "Every monitor with the host it checks (no credentials, path or query), its last heartbeat (status 0 down, 1 up, 2 pending, 3 maintenance, null before the first check) and its uptime ratios (0 to 1).",
+            "responses": responses,
+        } }),
+    );
     let s = |t: &str| json!({ "type": t });
     let nullable = |t: &str| json!({ "type": [t, "null"] });
     json!({
@@ -421,6 +511,27 @@ fn openapi_document() -> Value {
                     },
                     "required": ["id", "name", "type", "active", "parent", "childrenIDs", "tags", "path",
                                  "pathName", "interval", "weight"],
+                },
+                "MonitorUptime": {
+                    "type": "object",
+                    "properties": {
+                        "id": s("number"),
+                        "name": s("string"),
+                        "type": s("string"),
+                        "active": s("boolean"),
+                        "pathName": s("string"),
+                        "tags": { "type": "array", "items": { "$ref": "#/components/schemas/Tag" } },
+                        "host": nullable("string"),
+                        "status": { "type": ["number", "null"], "enum": [0, 1, 2, 3, null] },
+                        "lastCheck": { "type": ["string", "null"], "format": "date-time" },
+                        "ping": nullable("number"),
+                        "uptime24h": s("number"),
+                        "uptime30d": s("number"),
+                        "avgPing24h": nullable("number"),
+                        "certExpiryDays": nullable("number"),
+                    },
+                    "required": ["id", "name", "type", "active", "pathName", "tags", "host", "status", "lastCheck", "ping",
+                                 "uptime24h", "uptime30d", "avgPing24h", "certExpiryDays"],
                 },
             },
         },
@@ -791,6 +902,19 @@ async fn call_tool(s: &AppState, params: &Value) -> std::result::Result<Value, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_of_drops_credentials_and_path() {
+        assert_eq!(
+            host_of(Some("https://u:p@cloud.example.com:8443/x?t=1"), None).as_deref(),
+            Some("cloud.example.com")
+        );
+        assert_eq!(
+            host_of(None, Some("10.0.0.5".into())).as_deref(),
+            Some("10.0.0.5")
+        );
+        assert_eq!(host_of(Some("not a url"), Some(String::new())), None);
+    }
 
     #[test]
     fn api_key_is_the_last_word() {

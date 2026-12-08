@@ -857,8 +857,18 @@ async fn clear_statistics_h<A: Auth>(_: A, State(s): State<AppState>) -> Result<
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn uptime_h<A: Auth>(_: A, State(s): State<AppState>) -> Result<Json<Vec<UptimeSummary>>> {
-    Ok(Json(uptime_all(&s.db).await?))
+/// API-key requests get the status list for dashboards (`{ok, uptime}`), sessions the uptime summaries.
+async fn uptime_h<A: Auth>(State(s): State<AppState>, mut parts: Parts) -> Response {
+    if crate::public_api::is_api_request(&parts.headers) {
+        return crate::public_api::uptime(&s, &mut parts).await;
+    }
+    if let Err(r) = A::from_request_parts(&mut parts, &s).await {
+        return r.into_response();
+    }
+    match uptime_all(&s.db).await {
+        Ok(u) => Json(u).into_response(),
+        Err(e) => e.into_response(),
+    }
 }
 
 async fn monitor_uptime_h<A: Auth>(

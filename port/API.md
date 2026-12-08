@@ -50,7 +50,7 @@ Deliberate difference (CSRF): `AuthUser` answers 403 to a non-GET/HEAD/OPTIONS r
 | DELETE | /api/monitors/:id/heartbeats | – | 204 |
 | DELETE | /api/monitors/:id/events | – | 204 (clears `important`) |
 | DELETE | /api/statistics | – | 204 (all heartbeats + stats) |
-| GET | /api/uptime | – | Vec<UptimeSummary> |
+| GET | /api/uptime | – | Vec<UptimeSummary>; with an API key (Authorization header, no session) `{ok, uptime: [{id, name, type, active, pathName, tags, host, status, lastCheck, ping, uptime24h, uptime30d, avgPing24h, certExpiryDays}]}`. `host` is only the host of the monitor URL (or its hostname field), `status` the last heartbeat (0-3, null before the first check). ruptime addition for dashboards, not upstream. |
 | GET | /api/monitors/:id/uptime | – | UptimeSummary |
 | GET | /api/monitors/:id/domain-info | – | `{expiresOn, daysRemaining}` or `null` (cached domain expiry, never RDAP; upstream `domainInfo` event) |
 | GET | /api/monitors/:id/chart?hours=24 | – | Vec<ChartPoint> |
