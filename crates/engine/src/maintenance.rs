@@ -81,25 +81,6 @@ pub fn validate_cron(pattern: &str) -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
-/// Logs each active cron maintenance whose stored pattern no longer parses (croner got stricter); such a
-/// window never starts until it is fixed.
-pub async fn warn_invalid_cron(db: &PgPool) {
-    let rows: Vec<(i64, String, String)> = match sqlx::query_as(
-        "SELECT id, title, cron FROM maintenance WHERE active AND strategy = 'cron' AND cron IS NOT NULL",
-    )
-    .fetch_all(db)
-    .await
-    {
-        Ok(rows) => rows,
-        Err(e) => return tracing::warn!(target: "maintenance", "cron check failed: {e}"),
-    };
-    for (id, title, cron) in rows {
-        if let Err(e) = validate_cron(&cron) {
-            tracing::warn!(target: "maintenance", "maintenance {id} ({title}): invalid cron {cron:?}, the window will not start: {e}");
-        }
-    }
-}
-
 /// Day gate of `recurring-interval`: every `interval_day` days counted from the start date, or
 /// from the creation date when there is none. `None` = every day.
 fn interval_gate(m: &Maintenance, tz: Tz) -> Option<(NaiveDate, i64)> {
@@ -115,6 +96,19 @@ fn interval_gate(m: &Maintenance, tz: Tz) -> Option<(NaiveDate, i64)> {
 
 /// The windows around `now`: start of the latest one that began at or before `now`, start of
 /// the next one, and the window length in seconds. `None` when the schedule is unusable.
+/// Runs on every beat of every linked monitor, so each bad (maintenance, pattern) pair is logged once per
+/// process; the window never starts until the pattern is fixed (croner 5 is stricter than 3).
+fn warn_once(id: i64, pattern: &str, e: &croner::errors::CronError) {
+    static WARNED: std::sync::Mutex<Vec<(i64, String)>> = std::sync::Mutex::new(Vec::new());
+    let Ok(mut warned) = WARNED.lock() else {
+        return;
+    };
+    if !warned.iter().any(|(i, p)| *i == id && p == pattern) {
+        warned.push((id, pattern.to_owned()));
+        tracing::warn!(target: "maintenance", "maintenance {id}: invalid cron {pattern:?}, the window will not start: {e}");
+    }
+}
+
 #[expect(
     clippy::type_complexity,
     reason = "one private helper, a struct would only rename the tuple"
@@ -126,8 +120,7 @@ fn windows(
 ) -> Option<(Option<DateTime<Utc>>, Option<DateTime<Utc>>, i64)> {
     let (pattern, duration) = schedule(m)?;
     let cron = Cron::from_str(&pattern)
-        // Runs on every beat of every linked monitor: startup logs a bad pattern once (warn_invalid_cron).
-        .inspect_err(|e| tracing::debug!(target: "maintenance", "maintenance {}: invalid cron {pattern:?}: {e}", m.id))
+        .inspect_err(|e| warn_once(m.id, &pattern, e))
         .ok()?;
     let local_now = now.with_timezone(&tz);
     let gate = interval_gate(m, tz);
