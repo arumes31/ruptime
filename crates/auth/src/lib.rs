@@ -778,7 +778,7 @@ async fn login(
     if !rate_limit::login_pass(&ip) {
         return Err(err(StatusCode::TOO_MANY_REQUESTS, rate_limit::MESSAGE));
     }
-    if rate_limit::login_locked(&req.username) {
+    if rate_limit::login_locked(&req.username, &ip) {
         return Err(err(
             StatusCode::TOO_MANY_REQUESTS,
             "Too many failed logins for this account, try again in 15 minutes.",
@@ -810,7 +810,7 @@ async fn login(
             "Incorrect username or password for user {:?} from {ip}",
             req.username
         );
-        rate_limit::login_failed(&req.username);
+        rate_limit::login_failed(&req.username, &ip);
         audit::record(
             &state.db,
             None,
@@ -847,7 +847,7 @@ async fn login(
                 .rows_affected()
                 == 1;
         if !valid {
-            rate_limit::login_failed(&req.username);
+            rate_limit::login_failed(&req.username, &ip);
             audit::record(
                 &state.db,
                 Some(user.id),
@@ -863,7 +863,7 @@ async fn login(
     }
     // Only once every factor passed.
     upgrade_hash(&state.db, user.id, &req.password, &user.password_hash).await;
-    rate_limit::login_succeeded(&req.username);
+    rate_limit::login_succeeded(&req.username, &ip);
     audit::record(
         &state.db,
         Some(user.id),

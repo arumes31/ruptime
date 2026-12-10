@@ -64,40 +64,47 @@ pub fn docs_pass(ip: &str) -> bool {
     take(&mut map, ip, Instant::now(), API_TOKENS)
 }
 
-/// Account lockout: this many failed logins for one username, each less than [`LOCKOUT`] after
-/// the previous one, lock that username for [`LOCKOUT`] after the last of them.
+/// Account lockout: this many failed logins for one username from one client IP, each less than
+/// [`LOCKOUT`] after the previous one, lock that username for that IP for [`LOCKOUT`] after the last
+/// of them. Per IP, so nobody can keep the real admin locked out from elsewhere; attempts spread
+/// over many IPs still meet the per-IP login bucket.
 const LOCK_AFTER: u32 = 10;
 const LOCKOUT: Duration = Duration::from_secs(15 * 60);
 static FAILED_LOGINS: LazyLock<Mutex<HashMap<String, (u32, Instant)>>> =
     LazyLock::new(Default::default);
 
-fn account(username: &str) -> String {
-    username.trim().to_lowercase()
+fn account(username: &str, ip: &str) -> String {
+    format!("{}|{ip}", username.trim().to_lowercase())
 }
 
 /// Whether `username` is locked out. Any name can be locked, existing or not, so it tells nothing.
-pub fn login_locked(username: &str) -> bool {
-    locked_at(username, Instant::now())
+pub fn login_locked(username: &str, ip: &str) -> bool {
+    locked_at(username, ip, Instant::now())
 }
 
-fn locked_at(username: &str, now: Instant) -> bool {
+fn locked_at(username: &str, ip: &str, now: Instant) -> bool {
     FAILED_LOGINS.lock().is_ok_and(|m| {
-        m.get(&account(username))
+        m.get(&account(username, ip))
             .is_some_and(|(n, last)| *n >= LOCK_AFTER && now.duration_since(*last) < LOCKOUT)
     })
 }
 
 /// A failed login for `username`.
-pub fn login_failed(username: &str) {
-    failed_at(username, Instant::now());
+pub fn login_failed(username: &str, ip: &str) {
+    failed_at(username, ip, Instant::now());
 }
 
-fn failed_at(username: &str, now: Instant) {
+fn failed_at(username: &str, ip: &str, now: Instant) {
     if let Ok(mut m) = FAILED_LOGINS.lock() {
-        if m.len() >= MAX_KEYS {
+        let key = account(username, ip);
+        if m.len() >= MAX_KEYS && !m.contains_key(&key) {
             m.retain(|_, (_, last)| now.duration_since(*last) < LOCKOUT);
+            // Still full of live entries: stop counting new ones (the login bucket still applies).
+            if m.len() >= MAX_KEYS {
+                return;
+            }
         }
-        let e = m.entry(account(username)).or_insert((0, now));
+        let e = m.entry(key).or_insert((0, now));
         if now.duration_since(e.1) >= LOCKOUT {
             e.0 = 0;
         }
@@ -110,9 +117,9 @@ fn failed_at(username: &str, now: Instant) {
 }
 
 /// A successful login clears the count.
-pub fn login_succeeded(username: &str) {
+pub fn login_succeeded(username: &str, ip: &str) {
     if let Ok(mut m) = FAILED_LOGINS.lock() {
-        m.remove(&account(username));
+        m.remove(&account(username, ip));
     }
 }
 
@@ -166,20 +173,25 @@ mod tests {
     #[test]
     fn ten_failures_lock_the_account_for_fifteen_minutes() {
         let t0 = Instant::now();
+        let ip = "203.0.113.5";
         for i in 0..LOCK_AFTER {
-            assert!(!locked_at("Lock-Test", t0), "locked after {i}");
-            failed_at(" lock-test ", t0);
+            assert!(!locked_at("Lock-Test", ip, t0), "locked after {i}");
+            failed_at(" lock-test ", ip, t0);
         }
-        assert!(locked_at("lock-test", t0 + Duration::from_secs(60)));
-        assert!(!locked_at("other", t0));
-        assert!(!locked_at("lock-test", t0 + LOCKOUT));
-        login_succeeded("LOCK-TEST");
-        assert!(!locked_at("lock-test", t0));
+        assert!(locked_at("lock-test", ip, t0 + Duration::from_secs(60)));
+        assert!(!locked_at("other", ip, t0));
+        assert!(
+            !locked_at("lock-test", "203.0.113.6", t0),
+            "other clients still get in"
+        );
+        assert!(!locked_at("lock-test", ip, t0 + LOCKOUT));
+        login_succeeded("LOCK-TEST", ip);
+        assert!(!locked_at("lock-test", ip, t0));
         // failures far apart never add up
         for i in 0..LOCK_AFTER {
-            failed_at("slow", t0 + LOCKOUT * i);
+            failed_at("slow", ip, t0 + LOCKOUT * i);
         }
-        assert!(!locked_at("slow", t0 + LOCKOUT * (LOCK_AFTER - 1)));
+        assert!(!locked_at("slow", ip, t0 + LOCKOUT * (LOCK_AFTER - 1)));
     }
 
     #[test]
