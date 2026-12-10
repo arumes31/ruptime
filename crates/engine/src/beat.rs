@@ -133,6 +133,7 @@ pub(crate) async fn load_monitor(db: &PgPool, id: i64) -> anyhow::Result<Option<
             _ => Default::default(),
         },
         notification_ids,
+        notification_delays: Default::default(),
         tags,
         created_at: r.try_get("created_at")?,
         path_name: Some(path_name),
@@ -452,18 +453,210 @@ async fn send_notification(state: &AppState, first: bool, monitor: &Monitor, bea
     };
     // Same for every channel: built once.
     let ctx = notify_context(state, monitor, &hb, msg.clone()).await;
+    let links = links(&state.db, monitor.id).await;
+    let down = beat.status == Status::Down;
+    let outage = if down {
+        outage_start(&state.db, monitor.id, beat).await.map(|o| o.0)
+    } else {
+        None
+    };
+    let now = local_now(&ctx.timezone);
     for n in &list {
-        match crate::notify::send(state, n, ctx.clone()).await {
-            Ok(_) => crate::queue::superseded(&state.db, n.id, monitor.id, None).await,
-            Err(e) => {
-                tracing::error!(
-                    "Cannot send notification to {}: {e:#}; queued for retry",
-                    n.name
-                );
-                crate::queue::enqueue(&state.db, n.id, monitor.id, &hb, &msg, &e).await;
-            }
+        let link = links.get(&n.id).copied().unwrap_or_default();
+        let send = if down {
+            // Delayed links are alerted by `send_delayed`; resends reach them once they were alerted.
+            (link.delay == 0 || (link.alerted.is_some() && link.alerted == outage))
+                && channel_allows(n, monitor, now)
+        } else if beat.important {
+            // Recoveries only go where the DOWN went.
+            link.alerted.is_some()
+        } else {
+            // Notices on a steady beat (stable after flapping) go to the immediate channels.
+            link.delay == 0 && channel_allows(n, monitor, now)
+        };
+        if !send {
+            continue;
+        }
+        deliver(state, n, monitor, &hb, &msg, ctx.clone()).await;
+        if down && link.delay == 0 {
+            mark_alerted(&state.db, monitor.id, Some(n.id), outage).await;
         }
     }
+    if !down && beat.important {
+        mark_alerted(&state.db, monitor.id, None, None).await;
+    }
+}
+
+/// Sends one notification; a failure is queued for retry.
+async fn deliver(
+    state: &AppState,
+    n: &Notification,
+    monitor: &Monitor,
+    hb: &Heartbeat,
+    msg: &str,
+    ctx: NotifyContext,
+) {
+    match crate::notify::send(state, n, ctx).await {
+        Ok(_) => crate::queue::superseded(&state.db, n.id, monitor.id, None).await,
+        Err(e) => {
+            tracing::error!(
+                "Cannot send notification to {}: {e:#}; queued for retry",
+                n.name
+            );
+            crate::queue::enqueue(&state.db, n.id, monitor.id, hb, msg, &e).await;
+        }
+    }
+}
+
+/// Alerting state of one monitor/channel link.
+#[derive(Clone, Copy, Default)]
+struct Link {
+    delay: i32,
+    alerted: Option<i64>,
+}
+
+async fn links(db: &PgPool, monitor_id: i64) -> HashMap<i64, Link> {
+    sqlx::query_as::<_, (i64, i32, Option<i64>)>(
+        "SELECT notification_id, delay_minutes, alerted_down_id FROM monitor_notifications WHERE monitor_id = $1",
+    )
+    .bind(monitor_id)
+    .fetch_all(db)
+    .await
+    .inspect_err(|e| tracing::error!("monitor {monitor_id}: cannot load notification links: {e}"))
+    .unwrap_or_default()
+    .into_iter()
+    .map(|(id, delay, alerted)| (id, Link { delay, alerted }))
+    .collect()
+}
+
+/// Records that channel `nid` (every channel when `None`) was alerted about outage `outage`.
+async fn mark_alerted(db: &PgPool, monitor_id: i64, nid: Option<i64>, outage: Option<i64>) {
+    let res = sqlx::query(
+        "UPDATE monitor_notifications SET alerted_down_id = $3 WHERE monitor_id = $1 AND ($2::bigint IS NULL OR notification_id = $2)",
+    )
+    .bind(monitor_id)
+    .bind(nid)
+    .bind(outage)
+    .execute(db)
+    .await;
+    if let Err(e) = res {
+        tracing::error!("monitor {monitor_id}: cannot record alerted channels: {e}");
+    }
+}
+
+/// The important DOWN beat that opened the outage `beat` belongs to: (id, time).
+async fn outage_start(
+    db: &PgPool,
+    monitor_id: i64,
+    beat: &Heartbeat,
+) -> Option<(i64, DateTime<Utc>)> {
+    if beat.important {
+        return (beat.status == Status::Down).then_some((beat.id, beat.time));
+    }
+    sqlx::query_as::<_, (i64, DateTime<Utc>, i16)>(
+        "SELECT id, time, status FROM heartbeats WHERE monitor_id = $1 AND important AND time <= $2 ORDER BY time DESC, id DESC LIMIT 1",
+    )
+    .bind(monitor_id)
+    .bind(beat.time)
+    .fetch_optional(db)
+    .await
+    .inspect_err(|e| tracing::error!("monitor {monitor_id}: cannot load outage start: {e}"))
+    .ok()
+    .flatten()
+    .filter(|r| r.2 == Status::Down as i16)
+    .map(|r| (r.0, r.1))
+}
+
+/// Wall-clock time in the server timezone (active hours of channels).
+fn local_now(tz: &str) -> chrono::NaiveTime {
+    let now = Utc::now();
+    tz.parse::<chrono_tz::Tz>()
+        .map(|tz| now.with_timezone(&tz).time())
+        .unwrap_or_else(|_| now.time())
+}
+
+/// Per-channel rules: `filterTags` (only monitors with one of these tags) and active hours
+/// `activeFrom`..`activeTo` ("HH:MM", server time; may wrap past midnight).
+fn channel_allows(n: &Notification, monitor: &Monitor, now: chrono::NaiveTime) -> bool {
+    let tags: Vec<&str> = n
+        .config
+        .get("filterTags")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    if !tags.is_empty()
+        && !monitor
+            .tags
+            .iter()
+            .any(|t| tags.iter().any(|f| f.eq_ignore_ascii_case(&t.name)))
+    {
+        return false;
+    }
+    let time = |k: &str| {
+        n.config
+            .get(k)
+            .and_then(Value::as_str)
+            .and_then(|s| chrono::NaiveTime::parse_from_str(s, "%H:%M").ok())
+    };
+    match (time("activeFrom"), time("activeTo")) {
+        (Some(from), Some(to)) if from <= to => from <= now && now < to,
+        (Some(from), Some(to)) => now >= from || now < to,
+        _ => true,
+    }
+}
+
+/// While a monitor stays down: alerts the delayed links whose delay has passed (escalation).
+/// Runs on every DOWN beat that sends nothing else, so the delay resolves to the next beat after it.
+async fn send_delayed(state: &AppState, monitor: &Monitor, beat: &Heartbeat) {
+    let Some((outage, since)) = outage_start(&state.db, monitor.id, beat).await else {
+        return;
+    };
+    let minutes = (beat.time - since).num_minutes();
+    let due: Vec<i64> = links(&state.db, monitor.id)
+        .await
+        .into_iter()
+        .filter(|(_, l)| l.delay > 0 && i64::from(l.delay) <= minutes && l.alerted != Some(outage))
+        .map(|(id, _)| id)
+        .collect();
+    if due.is_empty() {
+        return;
+    }
+    let list = match notification_list(&state.db, monitor.id).await {
+        Ok(l) => l,
+        Err(e) => {
+            tracing::error!("monitor {}: cannot load notifications: {e:#}", monitor.id);
+            return;
+        }
+    };
+    let msg = format!(
+        "[{}] [🔴 Down] {} (down for {minutes} min)",
+        monitor.name, beat.msg
+    );
+    let mut hb = beat.clone();
+    if hb.msg.is_empty() {
+        hb.msg = "N/A".into();
+    }
+    let ctx = notify_context(state, monitor, &hb, msg.clone()).await;
+    let now = local_now(&ctx.timezone);
+    for n in list.iter().filter(|n| due.contains(&n.id)) {
+        // Outside active hours: tried again on the next beat.
+        if !channel_allows(n, monitor, now) {
+            continue;
+        }
+        deliver(state, n, monitor, &hb, &msg, ctx.clone()).await;
+        mark_alerted(&state.db, monitor.id, Some(n.id), Some(outage)).await;
+    }
+}
+
+/// `send_delayed` in the monitor's send order.
+fn spawn_delayed(state: &AppState, monitor: &Monitor, beat: &Heartbeat) {
+    let mut turn = take_turn(monitor.id);
+    let (state, monitor, beat) = (state.clone(), monitor.clone(), beat.clone());
+    tokio::spawn(async move {
+        turn.wait().await;
+        send_delayed(&state, &monitor, &beat).await;
+        drop(turn);
+    });
 }
 
 /// Everything a provider needs to render the message of `beat`.
@@ -949,9 +1142,13 @@ pub async fn process_push_with(
     if let Some(on) = flap {
         set_flapping(monitor.id, on);
     }
-    if let Some(mut n) = notify {
-        n.id = bean.id;
-        drop(spawn_notification(state, first, &monitor, n));
+    match notify {
+        Some(mut n) => {
+            n.id = bean.id;
+            drop(spawn_notification(state, first, &monitor, n));
+        }
+        None if bean.status == Status::Down => spawn_delayed(state, &monitor, &bean),
+        None => {}
     }
     emit(state, &bean).await;
     Ok(PushOutcome::Stored(bean))
@@ -1104,11 +1301,15 @@ pub async fn beat_once(
     }
     // Stored first: a failed store or an aborted task cannot resend this change next beat. The send
     // runs in its own task (an abort cannot cut it off) but is awaited to keep notifications in order.
-    if let Some(mut n) = notify {
-        n.id = bean.id;
-        if let Err(e) = spawn_notification(state, first, &monitor, n).await {
-            tracing::error!("monitor {}: notification task failed: {e}", monitor.id);
+    match notify {
+        Some(mut n) => {
+            n.id = bean.id;
+            if let Err(e) = spawn_notification(state, first, &monitor, n).await {
+                tracing::error!("monitor {}: notification task failed: {e}", monitor.id);
+            }
         }
+        None if bean.status == Status::Down => spawn_delayed(state, &monitor, &bean),
+        None => {}
     }
     // After the DOWN/UP notification and off the beat path: a slow RDAP server must not delay either.
     if bean.status != Status::Maintenance {
@@ -1170,6 +1371,30 @@ pub async fn beat_once(
 mod tests {
     //! The upstream truth tables of isImportantBeat / isImportantForNotification.
     use super::*;
+
+    #[test]
+    fn active_hours_include_start_exclude_end_and_wrap_midnight() {
+        let at = |h: u32, m: u32| chrono::NaiveTime::from_hms_opt(h, m, 0).unwrap_or_default();
+        let ch = |from: &str, to: &str| Notification {
+            config: serde_json::from_value(serde_json::json!({"activeFrom": from, "activeTo": to}))
+                .unwrap_or_default(),
+            ..Default::default()
+        };
+        let mon = Monitor::default();
+        let day = ch("08:00", "18:00");
+        assert!(channel_allows(&day, &mon, at(8, 0)));
+        assert!(!channel_allows(&day, &mon, at(18, 0)));
+        assert!(!channel_allows(&day, &mon, at(3, 0)));
+        let night = ch("22:00", "06:00");
+        assert!(
+            channel_allows(&night, &mon, at(23, 30)) && channel_allows(&night, &mon, at(5, 59))
+        );
+        assert!(!channel_allows(&night, &mon, at(12, 0)));
+        assert!(
+            channel_allows(&ch("", ""), &mon, at(12, 0)),
+            "no hours: always"
+        );
+    }
     use Status::{Down, Maintenance, Pending, Up};
 
     const ALL: [Status; 4] = [Down, Up, Pending, Maintenance];

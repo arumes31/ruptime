@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use ruptime_plugin::async_trait::async_trait;
 use ruptime_plugin::ruptime_core::Field;
-use ruptime_plugin::{CheckContext, CheckResult, MonitorType};
+use ruptime_plugin::{CheckContext, CheckResult, MonitorType, TlsInfo};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 
@@ -85,7 +85,14 @@ async fn tls(
     Ok(connector.connect(name, tcp).await?)
 }
 
-async fn verify(host: &str, port: u16, security: Security) -> anyhow::Result<()> {
+/// The verified chain of a TLS session, for certificate expiry (leaf first).
+fn chain(s: &BufReader<tokio_rustls::client::TlsStream<TcpStream>>) -> Option<TlsInfo> {
+    let certs = s.get_ref().get_ref().1.peer_certificates()?;
+    common::tls_info_from_chain(certs, true, chrono::Utc::now())
+}
+
+/// Verifies the server; returns its certificate when the session used TLS.
+async fn verify(host: &str, port: u16, security: Security) -> anyhow::Result<Option<TlsInfo>> {
     let tcp = TcpStream::connect((host, port)).await?;
     if security == Security::Secure {
         let mut s = BufReader::new(tls(tcp, host).await?);
@@ -93,7 +100,7 @@ async fn verify(host: &str, port: u16, security: Security) -> anyhow::Result<()>
         expect(code, 220, &text, "Greeting")?;
         hello(&mut s).await?;
         quit(&mut s).await;
-        return Ok(());
+        return Ok(chain(&s));
     }
     let mut s = BufReader::new(tcp);
     let (code, text) = reply(&mut s).await?;
@@ -111,14 +118,14 @@ async fn verify(host: &str, port: u16, security: Security) -> anyhow::Result<()>
     };
     if !upgrade {
         quit(&mut s).await;
-        return Ok(());
+        return Ok(None);
     }
     let (code, text) = command(&mut s, "STARTTLS").await?;
     expect(code, 220, &text, "STARTTLS")?;
     let mut s = BufReader::new(tls(s.into_inner(), host).await?);
     hello(&mut s).await?;
     quit(&mut s).await;
-    Ok(())
+    Ok(chain(&s))
 }
 
 #[async_trait]
@@ -159,11 +166,10 @@ impl MonitorType for Smtp {
             Ok(r) => r,
             Err(_) => Err(anyhow::anyhow!("Connection timeout")),
         };
-        res.map_err(|e| anyhow::anyhow!("SMTP connection doesn't verify: Error: {e}"))?;
-        Ok(CheckResult::up(
-            "SMTP connection verifies successfully",
-            None,
-        ))
+        let tls = res.map_err(|e| anyhow::anyhow!("SMTP connection doesn't verify: Error: {e}"))?;
+        let mut r = CheckResult::up("SMTP connection verifies successfully", None);
+        r.tls = tls;
+        Ok(r)
     }
 }
 

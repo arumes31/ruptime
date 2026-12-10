@@ -215,6 +215,7 @@ pub fn NotificationDialog(
                 </Show>
                 <FieldForm fields=fields value=config/>
                 <ProviderExtras provider=Signal::derive(move || edit.with(|n| n.provider.clone())) config/>
+                <ChannelRules provider=Signal::derive(move || edit.with(|n| n.provider.clone())) config/>
                 <div class="mb-3 form-check">
                     <input id="nd-default" type="checkbox" class="form-check-input"
                         prop:checked=move || edit.with(|n| n.is_default)
@@ -539,5 +540,134 @@ mod tests {
                 "Unable to load the WhatsApp group list (Error 500: Failed to load groups).".into()
             )
         );
+    }
+}
+
+/// Text of a config string value ("" when missing).
+fn cfg_text(config: RwSignal<JsonMap>, key: &'static str) -> String {
+    config.with(|c| {
+        c.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    })
+}
+
+/// Sets a config string value; an empty one removes the key.
+fn set_cfg(config: RwSignal<JsonMap>, key: &'static str, v: Value) {
+    config.update(|c| {
+        let empty = match &v {
+            Value::String(s) => s.trim().is_empty(),
+            Value::Array(a) => a.is_empty(),
+            _ => false,
+        };
+        if empty {
+            c.remove(key);
+        } else {
+            c.insert(key.into(), v);
+        }
+    });
+}
+
+/// Comma-separated tag names from a stored `filterTags` array.
+fn tags_text(v: Option<&Value>) -> String {
+    v.and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default()
+}
+
+/// `filterTags` array from comma-separated input.
+fn tags_value(text: &str) -> Value {
+    Value::Array(
+        text.split(',')
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(|t| Value::String(t.to_string()))
+            .collect(),
+    )
+}
+
+/// Rules every channel has (only monitors with these tags, active hours) and a template preview.
+#[component]
+pub fn ChannelRules(provider: Signal<String>, config: RwSignal<JsonMap>) -> impl IntoView {
+    let preview = RwSignal::new(None::<Vec<(String, String)>>);
+    let run_preview = move |_| {
+        let body = json!({ "provider": provider.get_untracked(), "config": config.get_untracked(), "name": "preview" });
+        spawn_local(async move {
+            match api::post::<_, Vec<Value>>("/api/notifications/preview", &body).await {
+                Ok(list) => preview.set(Some(
+                    list.iter()
+                        .map(|r| {
+                            let s = |k: &str| {
+                                r.get(k)
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_string()
+                            };
+                            (s("key"), s("output"))
+                        })
+                        .collect(),
+                )),
+                Err(e) => toast_error(e),
+            }
+        });
+    };
+    view! {
+        <details class="mb-3">
+            <summary>{move || t("Alert rules")}</summary>
+            <div class="mt-2 mb-3">
+                <label for="nd-filter-tags" class="form-label">{move || t("Only monitors with these tags")}</label>
+                <input id="nd-filter-tags" class="form-control" placeholder="production, db"
+                    prop:value=move || config.with(|c| tags_text(c.get("filterTags")))
+                    on:change=move |ev| set_cfg(config, "filterTags", tags_value(&event_target_value(&ev)))/>
+                <div class="form-text">{move || t("filterTagsHelp")}</div>
+            </div>
+            <div class="mb-3">
+                <label class="form-label" for="nd-active-from">{move || t("Active hours")}</label>
+                <div class="d-flex gap-2 align-items-center">
+                    <input id="nd-active-from" type="time" class="form-control" style="max-width: 9rem"
+                        prop:value=move || cfg_text(config, "activeFrom")
+                        on:change=move |ev| set_cfg(config, "activeFrom", Value::String(event_target_value(&ev)))/>
+                    <span>"–"</span>
+                    <input id="nd-active-to" type="time" class="form-control" style="max-width: 9rem" aria-label=move || t("Active hours end")
+                        prop:value=move || cfg_text(config, "activeTo")
+                        on:change=move |ev| set_cfg(config, "activeTo", Value::String(event_target_value(&ev)))/>
+                </div>
+                <div class="form-text">{move || t("activeHoursHelp")}</div>
+            </div>
+        </details>
+        <div class="mb-3">
+            <button type="button" class="btn btn-sm btn-outline-secondary" on:click=run_preview>{move || t("Preview")}</button>
+            {move || preview.get().map(|list| if list.is_empty() {
+                view! { <p class="form-text mt-2">{t("previewNoTemplate")}</p> }.into_any()
+            } else {
+                view! {
+                    <div class="mt-2">
+                        {list.into_iter().map(|(k, out)| view! {
+                            <div class="form-text">{k}</div>
+                            <pre class="code" style="white-space: pre-wrap">{out}</pre>
+                        }).collect::<Vec<_>>()}
+                    </div>
+                }.into_any()
+            })}
+        </div>
+    }
+}
+
+#[cfg(test)]
+mod rules_tests {
+    use super::*;
+
+    #[test]
+    fn tags_round_trip() {
+        let v = tags_value(" prod , ,db ");
+        assert_eq!(v, json!(["prod", "db"]));
+        assert_eq!(tags_text(Some(&v)), "prod, db");
+        assert_eq!(tags_text(None), "");
     }
 }

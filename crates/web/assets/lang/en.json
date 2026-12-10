@@ -1775,5 +1775,14 @@
     "audit-2fa.disable": "Disabled 2FA",
     "backupPasswordHint": "Backups contain every stored password and token, so export and import ask for your password again.",
     "Cannot create file": "Cannot create file",
-    "Host key fingerprint": "Host key fingerprint"
+    "Host key fingerprint": "Host key fingerprint",
+    "Alert rules": "Alert rules",
+    "Only monitors with these tags": "Only monitors with these tags",
+    "filterTagsHelp": "Comma-separated tag names. Empty: every linked monitor.",
+    "Active hours": "Active hours",
+    "Active hours end": "Active hours end",
+    "activeHoursHelp": "Server time. Outside these hours this channel gets no DOWN alerts; a delayed alert waits for the start. Recoveries of alerts it got are always sent. Empty: always.",
+    "Preview": "Preview",
+    "previewNoTemplate": "This channel has no custom message template; it sends the default message.",
+    "Alert after (minutes down)": "Alert after (minutes down)"
 }

@@ -1875,5 +1875,14 @@
     "audit-2fa.disable": "2FA deaktiviert",
     "backupPasswordHint": "Backups enthalten alle gespeicherten Passwörter und Tokens, deshalb fragen Export und Import erneut nach deinem Passwort.",
     "Cannot create file": "Datei kann nicht erstellt werden",
-    "Host key fingerprint": "Fingerabdruck des Host-Schlüssels"
+    "Host key fingerprint": "Fingerabdruck des Host-Schlüssels",
+    "Alert rules": "Alarmregeln",
+    "Only monitors with these tags": "Nur Monitore mit diesen Tags",
+    "filterTagsHelp": "Tag-Namen durch Kommas getrennt. Leer: alle verknüpften Monitore.",
+    "Active hours": "Aktive Zeiten",
+    "Active hours end": "Ende der aktiven Zeiten",
+    "activeHoursHelp": "Serverzeit. Ausserhalb dieser Zeiten bekommt dieser Kanal keine DOWN-Alarme; ein verzögerter Alarm wartet auf den Beginn. Entwarnungen zu erhaltenen Alarmen werden immer gesendet. Leer: immer.",
+    "Preview": "Vorschau",
+    "previewNoTemplate": "Dieser Kanal hat keine eigene Nachrichtenvorlage; er sendet die Standardnachricht.",
+    "Alert after (minutes down)": "Alarm nach (Minuten down)"
 }

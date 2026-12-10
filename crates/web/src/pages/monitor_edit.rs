@@ -818,7 +818,8 @@ fn EditForm(mode: Mode) -> impl IntoView {
                             </Show>
 
                             <h2 class="mt-4 mb-2">{move || t("Advanced")}</h2>
-                            <Show when=move || tls().1>
+                            // SMTP reports the certificate of SMTPS / STARTTLS sessions.
+                            <Show when=move || tls().1 || kind.get() == "smtp">
                                 {check("expiry-notification", "Certificate Expiry Notification", |m| m.expiry_notification, |m, v| m.expiry_notification = v, None)}
                             </Show>
                             <Show when=move || tls().0>
@@ -881,7 +882,7 @@ fn EditForm(mode: Mode) -> impl IntoView {
                                                 let on = event_target_checked(&e);
                                                 form.update(|m| if let Some(m) = m {
                                                     m.notification_ids.retain(|x| *x != nid);
-                                                    if on { m.notification_ids.push(nid); }
+                                                    if on { m.notification_ids.push(nid); } else { m.notification_delays.remove(&nid); }
                                                 });
                                             }/>
                                         <label class="form-check-label" for=id>
@@ -893,6 +894,21 @@ fn EditForm(mode: Mode) -> impl IntoView {
                                             editing_notification.set(s.notifications.with_untracked(|l| l.iter().find(|x| x.id == nid).cloned()));
                                             show_notification.set(true);
                                         }>{t("Edit")}</a>
+                                        // Escalation: alert this channel only when the monitor is still down after N minutes.
+                                        <Show when=move || form.with(|m| m.as_ref().is_some_and(|m| m.notification_ids.contains(&nid)))>
+                                            <div class="d-flex gap-2 align-items-center ms-4 mt-1">
+                                                <label class="form-text m-0" for=format!("notification-delay-{nid}")>{t("Alert after (minutes down)")}</label>
+                                                <input id=format!("notification-delay-{nid}") type="number" min="0" max="10080" step="1"
+                                                    class="form-control form-control-sm" style="max-width: 6rem"
+                                                    prop:value=move || form.with(|m| m.as_ref().and_then(|m| m.notification_delays.get(&nid).copied()).unwrap_or(0).to_string())
+                                                    on:change=move |e| {
+                                                        let v = event_target_value(&e).parse::<i32>().unwrap_or(0).clamp(0, 10080);
+                                                        form.update(|m| if let Some(m) = m {
+                                                            if v == 0 { m.notification_delays.remove(&nid); } else { m.notification_delays.insert(nid, v); }
+                                                        });
+                                                    }/>
+                                            </div>
+                                        </Show>
                                     </div>
                                 }
                             }).collect::<Vec<_>>()}
