@@ -201,7 +201,7 @@ pub fn NotificationsSettings() -> impl IntoView {
         <div class="notification-list my-4">
             <p>{move || t(if list.with(Vec::is_empty) { "Not available, please setup." } else { "notificationDescription" })}</p>
             <ul class="list-group mb-3">
-                <For each=move || list.get() key=|n| (n.id, n.name.clone(), n.is_default) let:n>
+                <For each=move || list.get() key=|n| (n.id, n.name.clone(), n.provider.clone(), n.is_default) let:n>
                     {
                         let id = n.id;
                         let provider = n.provider.clone();
