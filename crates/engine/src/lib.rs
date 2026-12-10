@@ -119,8 +119,16 @@ async fn check_clock(db: &PgPool) {
 /// Notification sends still running (see [`drain`]).
 static IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// Set by [`drain`]: the retry queue starts no new sends.
+static DRAINING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn draining() -> bool {
+    DRAINING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// Waits up to `limit` for running notification sends, so a shutdown does not cut them off.
 pub async fn drain(limit: Duration) {
+    DRAINING.store(true, std::sync::atomic::Ordering::SeqCst);
     let end = tokio::time::Instant::now() + limit;
     while IN_FLIGHT.load(std::sync::atomic::Ordering::SeqCst) > 0
         && tokio::time::Instant::now() < end

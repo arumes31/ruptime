@@ -361,18 +361,30 @@ fn flapping() -> &'static Mutex<std::collections::HashSet<i64>> {
     SET.get_or_init(Default::default)
 }
 
+/// Marks or clears a monitor as flapping; called once its beat is stored.
+fn set_flapping(monitor_id: i64, on: bool) {
+    if let Ok(mut s) = flapping().lock() {
+        if on {
+            s.insert(monitor_id);
+        } else {
+            s.remove(&monitor_id);
+        }
+    }
+}
+
 /// What flapping does to a pending notification of `bean` (not stored yet): an important change
 /// that starts a flap is sent once as a flapping notice, later ones are dropped; the first beat
-/// after the window went quiet sends the settled status.
+/// after the window went quiet sends the settled status. Returns the flapping state to record
+/// with [`set_flapping`] once the beat is stored (so a failed store cannot swallow the notice).
 async fn apply_flap(
     db: &PgPool,
     monitor_id: i64,
     bean: &Heartbeat,
     notify: &mut Option<Heartbeat>,
-) {
+) -> Option<bool> {
     let was = flapping().lock().is_ok_and(|s| s.contains(&monitor_id));
     if !bean.important && !was {
-        return;
+        return None;
     }
     let since = bean.time - chrono::Duration::minutes(FLAP_WINDOW_MIN);
     let earlier: i64 = match sqlx::query_scalar(
@@ -386,38 +398,32 @@ async fn apply_flap(
         Ok(n) => n,
         Err(e) => {
             tracing::warn!("monitor {monitor_id}: flap check failed: {e:#}");
-            return;
+            return None;
         }
     };
     let changes = earlier + i64::from(bean.important);
-    let set = |on: bool| {
-        if let Ok(mut s) = flapping().lock() {
-            if on {
-                s.insert(monitor_id)
-            } else {
-                s.remove(&monitor_id)
-            };
-        }
-    };
     match (was, changes >= FLAP_CHANGES) {
         (false, true) => {
-            set(true);
             if let Some(n) = notify.as_mut() {
                 n.msg = format!(
                     "Flapping: {changes} status changes in {FLAP_WINDOW_MIN} minutes, notifications paused until it is stable. {}",
                     n.msg
                 );
             }
+            Some(true)
         }
-        (false, false) => {}
+        (false, false) => None,
         // Quiet for a whole window (only this change, or none): report where it settled.
         (true, _) if changes <= i64::from(bean.important) => {
-            set(false);
             let mut n = bean.clone();
             n.msg = format!("Stable again after flapping. {}", bean.msg);
             *notify = Some(n);
+            Some(false)
         }
-        (true, _) => *notify = None,
+        (true, _) => {
+            *notify = None;
+            None
+        }
     }
 }
 
@@ -508,8 +514,25 @@ fn spawn_notification(
     monitor: &Monitor,
     beat: Heartbeat,
 ) -> tokio::task::JoinHandle<()> {
-    // Sends of one monitor go out in store order: each waits for the previous one to finish (or be dropped),
-    // so a slow DOWN cannot arrive after the UP of a push that came in right behind it.
+    let mut turn = take_turn(monitor.id);
+    let (state, monitor) = (state.clone(), monitor.clone());
+    tokio::spawn(async move {
+        turn.wait().await;
+        send_notification(&state, first, &monitor, &beat).await;
+        drop(turn);
+    })
+}
+
+/// A place in a monitor's send order. Sends of one monitor (live and retried) go out one after the
+/// other in the order their turns were taken, so a slow DOWN cannot arrive after the UP behind it.
+/// Counts as a running send for [`crate::drain`] until dropped.
+pub(crate) struct Turn {
+    prev: Option<tokio::sync::oneshot::Receiver<()>>,
+    _done: tokio::sync::oneshot::Sender<()>,
+}
+
+/// Takes the next turn of `monitor_id` (synchronously, so turns follow the caller's order).
+pub(crate) fn take_turn(monitor_id: i64) -> Turn {
     static LAST: OnceLock<Mutex<HashMap<i64, tokio::sync::oneshot::Receiver<()>>>> =
         OnceLock::new();
     let (done, wait) = tokio::sync::oneshot::channel::<()>();
@@ -517,17 +540,24 @@ fn spawn_notification(
         .get_or_init(Default::default)
         .lock()
         .ok()
-        .and_then(|mut m| m.insert(monitor.id, wait));
-    let (state, monitor) = (state.clone(), monitor.clone());
+        .and_then(|mut m| m.insert(monitor_id, wait));
     crate::IN_FLIGHT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    tokio::spawn(async move {
-        if let Some(prev) = prev {
+    Turn { prev, _done: done }
+}
+
+impl Turn {
+    /// Waits until the previous send of the monitor finished (or was dropped).
+    pub(crate) async fn wait(&mut self) {
+        if let Some(prev) = self.prev.take() {
             let _ = prev.await;
         }
-        send_notification(&state, first, &monitor, &beat).await;
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
         crate::IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-        drop(done);
-    })
+    }
 }
 
 /// A failed check: DOWN with `msg`, plus what the type reported in a `CheckFailure`.
@@ -883,10 +913,13 @@ pub async fn process_push_with(
             bean.down_count = 0;
         }
     }
-    apply_flap(&state.db, monitor.id, &bean, &mut notify).await;
+    let flap = apply_flap(&state.db, monitor.id, &bean, &mut notify).await;
     // Stored first, so a failed store cannot send the same change twice; sent detached, so the
     // caller's per-monitor push lock is not held while providers answer.
     store(state, &mut bean).await?;
+    if let Some(on) = flap {
+        set_flapping(monitor.id, on);
+    }
     if let Some(mut n) = notify {
         n.id = bean.id;
         drop(spawn_notification(state, first, &monitor, n));
@@ -1035,8 +1068,11 @@ pub async fn beat_once(
         interval = i64::from(monitor.retry_interval);
     }
 
-    apply_flap(db, monitor.id, &bean, &mut notify).await;
+    let flap = apply_flap(db, monitor.id, &bean, &mut notify).await;
     store(state, &mut bean).await?;
+    if let Some(on) = flap {
+        set_flapping(monitor.id, on);
+    }
     // Stored first: a failed store or an aborted task cannot resend this change next beat. The send
     // runs in its own task (an abort cannot cut it off) but is awaited to keep notifications in order.
     if let Some(mut n) = notify {

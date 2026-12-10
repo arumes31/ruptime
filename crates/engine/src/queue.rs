@@ -97,9 +97,12 @@ async fn retry_due(state: &AppState) -> anyhow::Result<()> {
             delete().await?;
             continue;
         }
-        // A live send that went out since this batch was read clears the row: do not send it after that.
-        // shortcut: a live send landing between this check and the send below can still be overtaken;
-        // the window is one provider call, sharing the live sends' per-monitor ordering would close it.
+        if crate::draining() {
+            return Ok(());
+        }
+        // In line with the monitor's live sends; one that went out meanwhile cleared the row.
+        let mut turn = crate::beat::take_turn(monitor_id);
+        turn.wait().await;
         let still_queued: Option<i64> =
             sqlx::query_scalar("SELECT id FROM notification_queue WHERE id = $1")
                 .bind(id)
