@@ -42,12 +42,19 @@ pub(crate) async fn enqueue(
 }
 
 /// A newer send to this channel for this monitor went out: older queued ones would arrive out of order.
-pub(crate) async fn superseded(db: &PgPool, notification_id: i64, monitor_id: i64) {
+/// `up_to`: only rows up to this queue id (a retry that succeeded); `None` for a live send (all rows).
+pub(crate) async fn superseded(
+    db: &PgPool,
+    notification_id: i64,
+    monitor_id: i64,
+    up_to: Option<i64>,
+) {
     let res = sqlx::query(
-        "DELETE FROM notification_queue WHERE notification_id = $1 AND monitor_id = $2",
+        "DELETE FROM notification_queue WHERE notification_id = $1 AND monitor_id = $2 AND ($3::bigint IS NULL OR id <= $3)",
     )
     .bind(notification_id)
     .bind(monitor_id)
+    .bind(up_to)
     .execute(db)
     .await;
     if let Err(e) = res {
@@ -83,6 +90,24 @@ async fn retry_due(state: &AppState) -> anyhow::Result<()> {
                 .bind(id)
                 .execute(&state.db)
         };
+        if Utc::now() - created > GIVE_UP {
+            tracing::error!(
+                "giving up on queued notification {notification_id} for monitor {monitor_id} after {attempts} tries"
+            );
+            delete().await?;
+            continue;
+        }
+        // A live send that went out since this batch was read clears the row: do not send it after that.
+        // shortcut: a live send landing between this check and the send below can still be overtaken;
+        // the window is one provider call, sharing the live sends' per-monitor ordering would close it.
+        let still_queued: Option<i64> =
+            sqlx::query_scalar("SELECT id FROM notification_queue WHERE id = $1")
+                .bind(id)
+                .fetch_optional(&state.db)
+                .await?;
+        if still_queued.is_none() {
+            continue;
+        }
         // Unlinked channel or deleted monitor: nothing to retry.
         let channel = crate::beat::notification_list(&state.db, monitor_id)
             .await?
@@ -118,14 +143,8 @@ async fn retry_due(state: &AppState) -> anyhow::Result<()> {
         match crate::notify::send(state, &n, ctx).await {
             Ok(_) => {
                 tracing::info!("notification to {} sent on retry {attempts}", n.name);
-                delete().await?;
-            }
-            Err(e) if Utc::now() - created > GIVE_UP => {
-                tracing::error!(
-                    "giving up on notification to {} after {attempts} tries: {e:#}",
-                    n.name
-                );
-                delete().await?;
+                // Older queued news for this channel would now arrive after this one.
+                superseded(&state.db, notification_id, monitor_id, Some(id)).await;
             }
             Err(e) => {
                 sqlx::query(

@@ -447,7 +447,7 @@ async fn send_notification(state: &AppState, first: bool, monitor: &Monitor, bea
     let ctx = notify_context(state, monitor, &hb, msg.clone()).await;
     for n in &list {
         match crate::notify::send(state, n, ctx.clone()).await {
-            Ok(_) => crate::queue::superseded(&state.db, n.id, monitor.id).await,
+            Ok(_) => crate::queue::superseded(&state.db, n.id, monitor.id, None).await,
             Err(e) => {
                 tracing::error!(
                     "Cannot send notification to {}: {e:#}; queued for retry",
@@ -470,8 +470,10 @@ pub(crate) async fn notify_context(
     let last_down_time = if beat.status == Status::Down && beat.important {
         Some(beat.time)
     } else {
-        sqlx::query_scalar("SELECT time FROM heartbeats WHERE monitor_id = $1 AND status = 0 AND important ORDER BY time DESC LIMIT 1")
+        // Bounded by the beat's time: a retried send must not pick up a later outage.
+        sqlx::query_scalar("SELECT time FROM heartbeats WHERE monitor_id = $1 AND status = 0 AND important AND time <= $2 ORDER BY time DESC LIMIT 1")
             .bind(monitor.id)
+            .bind(beat.time)
             .fetch_optional(&state.db)
             .await
             .unwrap_or_else(|e| {
@@ -751,6 +753,13 @@ pub(crate) fn set_next_beat(monitor_id: i64, at: Option<DateTime<Utc>>) {
             None => map.remove(&monitor_id),
         };
     }
+}
+
+/// Seconds the most overdue running monitor is past its scheduled beat (negative: none is due yet);
+/// `None` when no monitor loop runs.
+pub(crate) fn most_overdue_secs(now: DateTime<Utc>) -> Option<i64> {
+    let map = next_beats().lock().ok()?;
+    map.values().map(|t| (now - *t).num_seconds()).max()
 }
 
 fn next_beat(monitor_id: i64) -> Option<DateTime<Utc>> {

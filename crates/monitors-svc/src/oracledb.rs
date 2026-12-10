@@ -18,8 +18,8 @@ fn run(
     single: bool,
     timeout: std::time::Duration,
 ) -> anyhow::Result<String> {
-    // The oracle crate has no connect timeout: `watched` gives up on a hung connect and caps how many
-    // such threads may pile up; the call timeout bounds every round trip after it.
+    // The oracle crate has no connect timeout: `watched` gives up waiting on a hung connect and caps how many
+    // driver threads may run at once; the call timeout bounds every round trip after it.
     let c = oracle::Connection::connect(user.trim(), pass.trim(), conn.trim())?;
     c.set_call_timeout(Some(timeout))?;
     let rows: Vec<oracle::Row> = c.query(query, &[])?.collect::<Result<_, _>>()?;
@@ -32,41 +32,44 @@ fn run(
     Ok(v.unwrap_or_else(|| "null".into()))
 }
 
-/// Blocking driver calls still running after their check gave up (a hung connect has no timeout).
-static STUCK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-/// More stuck threads than this and new checks fail at once instead of tying up another thread.
-const MAX_STUCK: usize = 4;
+/// Blocking driver calls running now, hung ones included (a hung connect has no timeout and cannot be
+/// cancelled). Counted from before the spawn until the call returns, so neither concurrent checks nor
+/// aborted ones can get past [`MAX_RUNNING`].
+static RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// More driver calls than this at once and new checks fail at once instead of tying up another thread.
+const MAX_RUNNING: usize = 16;
 
-/// Runs `f` on a blocking thread, giving up after `limit`. A thread that is
-/// still stuck counts against [`MAX_STUCK`] until the driver returns.
+/// Releases its slot in [`RUNNING`] when dropped (the blocking call returned or panicked).
+struct Slot;
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        RUNNING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Runs `f` on a blocking thread and gives up waiting after `limit`; the thread keeps its slot
+/// until `f` returns.
 #[cfg_attr(not(feature = "oracle"), allow(dead_code))]
 async fn watched<T: Send + 'static>(
     limit: std::time::Duration,
     f: impl FnOnce() -> T + Send + 'static,
 ) -> anyhow::Result<T> {
     use std::sync::atomic::Ordering::SeqCst;
-    use std::sync::{Arc, atomic::AtomicBool};
-    if STUCK.load(SeqCst) >= MAX_STUCK {
-        anyhow::bail!("{MAX_STUCK} earlier Oracle connections still hang; not starting another");
+    let taken = RUNNING.try_update(SeqCst, SeqCst, |n| (n < MAX_RUNNING).then_some(n + 1));
+    if taken.is_err() {
+        anyhow::bail!(
+            "{MAX_RUNNING} Oracle connections are still running or hang; not starting another"
+        );
     }
-    let gave_up = Arc::new(AtomicBool::new(false));
-    let flag = gave_up.clone();
+    let slot = Slot;
     let task = tokio::task::spawn_blocking(move || {
-        let out = f();
-        // Only a call the check gave up on was counted as stuck.
-        if flag.swap(true, SeqCst) {
-            STUCK.fetch_sub(1, SeqCst);
-        }
-        out
+        let _slot = slot;
+        f()
     });
     match tokio::time::timeout(limit, task).await {
         Ok(joined) => Ok(joined?),
-        Err(_) => {
-            if !gave_up.swap(true, SeqCst) {
-                STUCK.fetch_add(1, SeqCst);
-            }
-            anyhow::bail!("Database connection timed out")
-        }
+        Err(_) => anyhow::bail!("Database connection timed out"),
     }
 }
 
@@ -139,30 +142,42 @@ mod tests {
     use std::time::Duration;
 
     #[tokio::test]
-    async fn hung_calls_are_capped_and_released() {
+    async fn hung_and_aborted_calls_keep_their_slot() {
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
-        for _ in 0..super::MAX_STUCK {
+        let block = || {
             let rx = rx.clone();
-            let r = super::watched(Duration::from_millis(1), move || {
+            move || {
                 let _ = rx.lock().map(|r| r.recv());
-            })
-            .await;
-            assert!(r.is_err());
+            }
+        };
+        // Half time out, half are aborted while waiting (a monitor edit stops its check task).
+        for i in 0..super::MAX_RUNNING {
+            if i % 2 == 0 {
+                assert!(
+                    super::watched(Duration::from_millis(1), block())
+                        .await
+                        .is_err()
+                );
+            } else {
+                let t = tokio::spawn(super::watched(Duration::from_secs(60), block()));
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                t.abort();
+            }
         }
-        assert_eq!(super::STUCK.load(SeqCst), super::MAX_STUCK);
+        assert_eq!(super::RUNNING.load(SeqCst), super::MAX_RUNNING);
         let refused = super::watched(Duration::from_millis(1), || ()).await;
-        assert!(refused.is_err_and(|e| e.to_string().contains("still hang")));
-        for _ in 0..super::MAX_STUCK {
+        assert!(refused.is_err_and(|e| e.to_string().contains("still running")));
+        for _ in 0..super::MAX_RUNNING {
             let _ = tx.send(());
         }
         for _ in 0..200 {
-            if super::STUCK.load(SeqCst) == 0 {
+            if super::RUNNING.load(SeqCst) == 0 {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert_eq!(super::STUCK.load(SeqCst), 0);
+        assert_eq!(super::RUNNING.load(SeqCst), 0);
         assert_eq!(
             super::watched(Duration::from_secs(1), || 7).await.ok(),
             Some(7)

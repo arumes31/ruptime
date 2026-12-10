@@ -60,32 +60,18 @@ pub(crate) async fn server_tz(db: &PgPool) -> chrono_tz::Tz {
         .unwrap_or(chrono_tz::Tz::UTC)
 }
 
-/// Unix seconds of the last finished beat of any monitor (or of the engine start).
-static LAST_BEAT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+/// How far a running monitor may be past its scheduled beat before the engine counts as stuck. Checks
+/// bound themselves by their timeout, so a beat this late means a hung loop or a starved runtime.
+const STALL_SECS: i64 = 600;
 
-fn mark_beat() {
-    LAST_BEAT.store(
-        chrono::Utc::now().timestamp(),
-        std::sync::atomic::Ordering::Relaxed,
-    );
+/// Seconds the most overdue monitor loop is past its scheduled beat; `None` when no loop runs.
+pub fn seconds_overdue() -> Option<i64> {
+    beat::most_overdue_secs(chrono::Utc::now())
 }
 
-/// Seconds since a monitor last finished a beat, `None` before the engine started.
-pub fn seconds_since_beat() -> Option<i64> {
-    match LAST_BEAT.load(std::sync::atomic::Ordering::Relaxed) {
-        0 => None,
-        t => Some(chrono::Utc::now().timestamp() - t),
-    }
-}
-
-/// Whether the engine looks stuck: no beat for three intervals of the fastest active monitor plus
-/// five minutes (a check may take up to about twice its interval before the guard stops it).
-pub fn is_stalled(since_beat: Option<i64>, min_active_interval: Option<i32>) -> bool {
-    match (since_beat, min_active_interval) {
-        (Some(s), Some(i)) => s > 3 * i64::from(i.max(1)) + 300,
-        // Not started yet, or nothing to check.
-        _ => false,
-    }
+/// Whether the engine looks stuck, from [`seconds_overdue`].
+pub fn is_stalled(overdue: Option<i64>) -> bool {
+    overdue.is_some_and(|s| s > STALL_SECS)
 }
 
 /// Logs once a minute while the engine looks stuck (`/healthz` reports it too), and hourly while
@@ -94,18 +80,11 @@ async fn dead_man(db: PgPool) {
     let mut minute = 0u64;
     loop {
         tokio::time::sleep(Duration::from_secs(60)).await;
-        let min: Option<i32> =
-            sqlx::query_scalar("SELECT min(interval) FROM monitors WHERE active")
-                .fetch_one(&db)
-                .await
-                .unwrap_or_else(|e| {
-                    tracing::warn!("engine: liveness check cannot read monitors: {e:#}");
-                    None
-                });
-        if is_stalled(seconds_since_beat(), min) {
+        let overdue = seconds_overdue();
+        if is_stalled(overdue) {
             tracing::error!(
-                "engine: no monitor finished a beat for {} s; checks are stuck",
-                seconds_since_beat().unwrap_or_default()
+                "engine: a monitor is {} s past its scheduled check; checks are stuck",
+                overdue.unwrap_or_default()
             );
         }
         if minute.is_multiple_of(60) {
@@ -212,7 +191,6 @@ pub async fn run_staggered(
     let _retention = tokio::spawn(retention::run(state.clone()));
     let _queue = tokio::spawn(queue::run(state.clone()));
     let _dead_man = tokio::spawn(dead_man(state.db.clone()));
-    mark_beat();
 
     let mut boot: VecDeque<i64> =
         match sqlx::query_scalar::<_, i64>("SELECT id FROM monitors WHERE active ORDER BY id")
@@ -316,7 +294,6 @@ async fn monitor_loop(state: AppState, monitor: ruptime_core::Monitor) {
                 interval
             }
         };
-        mark_beat();
         beat::set_next_beat(
             monitor.id,
             chrono::Duration::from_std(delay)
@@ -355,11 +332,11 @@ mod tests {
     }
 
     #[test]
-    fn stalled_needs_monitors_and_three_intervals() {
-        assert!(!is_stalled(None, Some(60)));
-        assert!(!is_stalled(Some(10_000), None));
-        assert!(!is_stalled(Some(480), Some(60)));
-        assert!(is_stalled(Some(481), Some(60)));
+    fn stalled_means_a_beat_ten_minutes_overdue() {
+        assert!(!is_stalled(None));
+        assert!(!is_stalled(Some(-30)));
+        assert!(!is_stalled(Some(600)));
+        assert!(is_stalled(Some(601)));
     }
 
     #[test]
