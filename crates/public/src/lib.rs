@@ -75,6 +75,7 @@ pub fn router() -> Router<AppState> {
     [
         ("/api/entry", get(status_page::entry)),
         ("/api/entry-page", get(status_page::entry_page)),
+        ("/healthz", get(healthz)),
         ("/api/push/{token}", any(push::push)),
         ("/metrics", get(metrics::metrics)),
         ("/robots.txt", get(robots)),
@@ -323,6 +324,33 @@ Disallow:"
 Disallow: /"
     };
     ([(axum::http::header::CONTENT_TYPE, "text/plain")], txt)
+}
+
+/// Liveness for container health checks: 200 when the database answers and the engine is not
+/// stuck, else 503. Says nothing about monitors being up.
+async fn healthz(axum::extract::State(s): axum::extract::State<AppState>) -> Response {
+    let min: Result<Option<i32>, _> =
+        sqlx::query_scalar("SELECT min(interval) FROM monitors WHERE active")
+            .fetch_one(&s.db)
+            .await;
+    let since = ruptime_engine::seconds_since_beat();
+    let (code, db, engine) = match min {
+        Err(e) => {
+            tracing::warn!("healthz: database: {e}");
+            (StatusCode::SERVICE_UNAVAILABLE, "down", "unknown")
+        }
+        Ok(min) if ruptime_engine::is_stalled(since, min) => {
+            (StatusCode::SERVICE_UNAVAILABLE, "ok", "stalled")
+        }
+        Ok(_) => (StatusCode::OK, "ok", "ok"),
+    };
+    let body = serde_json::json!({"ok": code == StatusCode::OK, "db": db, "engine": engine, "secondsSinceBeat": since});
+    (
+        code,
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(body),
+    )
+        .into_response()
 }
 
 #[cfg(test)]

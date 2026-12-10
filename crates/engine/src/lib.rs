@@ -17,6 +17,7 @@ pub mod conditions;
 pub mod domain_expiry;
 pub mod maintenance;
 pub mod notify;
+mod queue;
 pub mod retention;
 mod tls;
 pub mod uptime;
@@ -57,6 +58,97 @@ pub(crate) async fn server_tz(db: &PgPool) -> chrono_tz::Tz {
         .await
         .parse()
         .unwrap_or(chrono_tz::Tz::UTC)
+}
+
+/// Unix seconds of the last finished beat of any monitor (or of the engine start).
+static LAST_BEAT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+fn mark_beat() {
+    LAST_BEAT.store(
+        chrono::Utc::now().timestamp(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// Seconds since a monitor last finished a beat, `None` before the engine started.
+pub fn seconds_since_beat() -> Option<i64> {
+    match LAST_BEAT.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => None,
+        t => Some(chrono::Utc::now().timestamp() - t),
+    }
+}
+
+/// Whether the engine looks stuck: no beat for three intervals of the fastest active monitor plus
+/// five minutes (a check may take up to about twice its interval before the guard stops it).
+pub fn is_stalled(since_beat: Option<i64>, min_active_interval: Option<i32>) -> bool {
+    match (since_beat, min_active_interval) {
+        (Some(s), Some(i)) => s > 3 * i64::from(i.max(1)) + 300,
+        // Not started yet, or nothing to check.
+        _ => false,
+    }
+}
+
+/// Logs once a minute while the engine looks stuck (`/healthz` reports it too), and hourly while
+/// this host's clock and the database's differ by more than [`MAX_DRIFT_SECS`].
+async fn dead_man(db: PgPool) {
+    let mut minute = 0u64;
+    loop {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let min: Option<i32> =
+            sqlx::query_scalar("SELECT min(interval) FROM monitors WHERE active")
+                .fetch_one(&db)
+                .await
+                .unwrap_or(None);
+        if is_stalled(seconds_since_beat(), min) {
+            tracing::error!(
+                "engine: no monitor finished a beat for {} s; checks are stuck",
+                seconds_since_beat().unwrap_or_default()
+            );
+        }
+        if minute.is_multiple_of(60) {
+            check_clock(&db).await;
+        }
+        minute = minute.wrapping_add(1);
+    }
+}
+
+/// Heartbeat times come from this host, time windows in queries from the database's `now()`.
+const MAX_DRIFT_SECS: f64 = 5.0;
+
+async fn check_clock(db: &PgPool) {
+    let before = chrono::Utc::now();
+    let Ok(db_now) = sqlx::query_scalar::<_, chrono::DateTime<chrono::Utc>>("SELECT now()")
+        .fetch_one(db)
+        .await
+    else {
+        return;
+    };
+    let after = chrono::Utc::now();
+    let local = before + (after - before) / 2;
+    let drift = (db_now - local).num_milliseconds() as f64 / 1000.0;
+    if drift.abs() > MAX_DRIFT_SECS {
+        tracing::warn!(
+            "clock drift: the database clock is {drift:+.1} s off this host's; uptime windows and \
+             retries will be skewed (check NTP on both)"
+        );
+    }
+}
+
+/// Notification sends still running (see [`drain`]).
+static IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Waits up to `limit` for running notification sends, so a shutdown does not cut them off.
+pub async fn drain(limit: Duration) {
+    let end = tokio::time::Instant::now() + limit;
+    while IN_FLIGHT.load(std::sync::atomic::Ordering::SeqCst) > 0
+        && tokio::time::Instant::now() < end
+    {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let left = IN_FLIGHT.load(std::sync::atomic::Ordering::SeqCst);
+    if left > 0 {
+        tracing::warn!("shutdown: {left} notification sends still running, cut off");
+    }
 }
 
 /// Runs forever: starts every active monitor, then applies commands.
@@ -115,6 +207,9 @@ pub async fn run_staggered(
 ) {
     let mut tasks: HashMap<i64, JoinHandle<()>> = HashMap::new();
     let _retention = tokio::spawn(retention::run(state.clone()));
+    let _queue = tokio::spawn(queue::run(state.clone()));
+    let _dead_man = tokio::spawn(dead_man(state.db.clone()));
+    mark_beat();
 
     let mut boot: VecDeque<i64> =
         match sqlx::query_scalar::<_, i64>("SELECT id FROM monitors WHERE active ORDER BY id")
@@ -218,6 +313,7 @@ async fn monitor_loop(state: AppState, monitor: ruptime_core::Monitor) {
                 interval
             }
         };
+        mark_beat();
         beat::set_next_beat(
             monitor.id,
             chrono::Duration::from_std(delay)
@@ -253,6 +349,14 @@ mod tests {
         assert_eq!(tz(Some("Not/AZone"), Some("Asia/Tokyo")), "Asia/Tokyo");
         assert_eq!(tz(Some(""), Some("nope")), "UTC");
         assert_eq!(tz(None, None), "UTC");
+    }
+
+    #[test]
+    fn stalled_needs_monitors_and_three_intervals() {
+        assert!(!is_stalled(None, Some(60)));
+        assert!(!is_stalled(Some(10_000), None));
+        assert!(!is_stalled(Some(480), Some(60)));
+        assert!(is_stalled(Some(481), Some(60)));
     }
 
     #[test]

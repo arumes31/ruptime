@@ -47,5 +47,5 @@ USER ruptime
 VOLUME /app/data
 EXPOSE 3001
 HEALTHCHECK --interval=60s --timeout=10s --start-period=60s --retries=3 \
-    CMD curl -fsS "http://127.0.0.1:${RUPTIME_PORT}/api/entry-page" >/dev/null || exit 1
+    CMD curl -fsS "http://127.0.0.1:${RUPTIME_PORT}/healthz" >/dev/null || exit 1
 ENTRYPOINT ["tini", "--", "ruptime"]

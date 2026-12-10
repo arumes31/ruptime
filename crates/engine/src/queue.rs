@@ -1,0 +1,152 @@
+//! Retry queue for notification sends that failed: backoff from 30 s up to an hour, given up after a day.
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use ruptime_state::AppState;
+use sqlx::{PgPool, Row};
+
+/// A failed send older than this is dropped (logged): the news is stale by then.
+const GIVE_UP: chrono::Duration = chrono::Duration::hours(24);
+const TICK: Duration = Duration::from_secs(30);
+
+/// Wait before retry number `attempts` (1-based): 30 s, 2 min, 8 min, 32 min, then hourly.
+pub(crate) fn backoff(attempts: i32) -> chrono::Duration {
+    let exp = u32::try_from(attempts.clamp(1, 5) - 1).unwrap_or(0);
+    chrono::Duration::seconds((30 * 4_i64.pow(exp)).min(3600))
+}
+
+/// Queues a failed send of `msg` for heartbeat `heartbeat_id`.
+pub(crate) async fn enqueue(
+    db: &PgPool,
+    notification_id: i64,
+    monitor_id: i64,
+    heartbeat_id: i64,
+    msg: &str,
+    err: &anyhow::Error,
+) {
+    let res = sqlx::query(
+        "INSERT INTO notification_queue (notification_id, monitor_id, heartbeat_id, msg, last_error, next_try)
+         VALUES ($1, $2, NULLIF($3, 0), $4, $5, $6)",
+    )
+    .bind(notification_id)
+    .bind(monitor_id)
+    .bind(heartbeat_id)
+    .bind(msg)
+    .bind(format!("{err:#}"))
+    .bind(Utc::now() + backoff(1))
+    .execute(db)
+    .await;
+    if let Err(e) = res {
+        tracing::error!("cannot queue notification {notification_id} for retry: {e:#}");
+    }
+}
+
+/// A newer send to this channel for this monitor went out: older queued ones would arrive out of order.
+pub(crate) async fn superseded(db: &PgPool, notification_id: i64, monitor_id: i64) {
+    let res = sqlx::query(
+        "DELETE FROM notification_queue WHERE notification_id = $1 AND monitor_id = $2",
+    )
+    .bind(notification_id)
+    .bind(monitor_id)
+    .execute(db)
+    .await;
+    if let Err(e) = res {
+        tracing::warn!("cannot clear queued notifications: {e:#}");
+    }
+}
+
+/// Runs forever: retries due sends.
+pub(crate) async fn run(state: AppState) {
+    loop {
+        tokio::time::sleep(TICK).await;
+        if let Err(e) = retry_due(&state).await {
+            tracing::error!("notification queue: {e:#}");
+        }
+    }
+}
+
+async fn retry_due(state: &AppState) -> anyhow::Result<()> {
+    let rows = sqlx::query(
+        "SELECT id, notification_id, monitor_id, heartbeat_id, msg, attempts, created_at
+         FROM notification_queue WHERE next_try <= now() ORDER BY id LIMIT 50",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    for r in rows {
+        let id: i64 = r.try_get("id")?;
+        let notification_id: i64 = r.try_get("notification_id")?;
+        let monitor_id: i64 = r.try_get("monitor_id")?;
+        let attempts: i32 = r.try_get("attempts")?;
+        let created: DateTime<Utc> = r.try_get("created_at")?;
+        let delete = || {
+            sqlx::query("DELETE FROM notification_queue WHERE id = $1")
+                .bind(id)
+                .execute(&state.db)
+        };
+        // Unlinked channel or deleted monitor: nothing to retry.
+        let channel = crate::beat::notification_list(&state.db, monitor_id)
+            .await?
+            .into_iter()
+            .find(|n| n.id == notification_id);
+        let monitor = crate::beat::load_monitor(&state.db, monitor_id).await?;
+        let (Some(n), Some(monitor)) = (channel, monitor) else {
+            delete().await?;
+            continue;
+        };
+        let beat = match r.try_get::<Option<i64>, _>("heartbeat_id")? {
+            Some(hb) => crate::beat::heartbeat_by_id(&state.db, hb).await?,
+            None => None,
+        };
+        let msg: String = r.try_get("msg")?;
+        let mut ctx = match &beat {
+            Some(b) => crate::beat::notify_context(state, &monitor, b, msg).await,
+            None => ruptime_plugin::NotifyContext {
+                msg,
+                monitor: Some(monitor.clone()),
+                heartbeat: None,
+                http: state.http.clone(),
+                base_url: crate::beat::setting_string(&state.db, "primaryBaseURL").await,
+                timezone: crate::server_timezone(&state.db).await,
+                last_down_time: None,
+            },
+        };
+        if let Some(hb) = ctx.heartbeat.as_mut()
+            && hb.msg.is_empty()
+        {
+            hb.msg = "N/A".into();
+        }
+        match crate::notify::send(state, &n, ctx).await {
+            Ok(_) => {
+                tracing::info!("notification to {} sent on retry {attempts}", n.name);
+                delete().await?;
+            }
+            Err(e) if Utc::now() - created > GIVE_UP => {
+                tracing::error!(
+                    "giving up on notification to {} after {attempts} tries: {e:#}",
+                    n.name
+                );
+                delete().await?;
+            }
+            Err(e) => {
+                sqlx::query(
+                    "UPDATE notification_queue SET attempts = attempts + 1, last_error = $2, next_try = $3 WHERE id = $1",
+                )
+                .bind(id)
+                .bind(format!("{e:#}"))
+                .bind(Utc::now() + backoff(attempts + 1))
+                .execute(&state.db)
+                .await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn backoff_grows_then_caps() {
+        let secs: Vec<i64> = (1..=7).map(|a| super::backoff(a).num_seconds()).collect();
+        assert_eq!(secs, [30, 120, 480, 1920, 3600, 3600, 3600]);
+    }
+}
