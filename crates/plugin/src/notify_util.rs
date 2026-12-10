@@ -33,6 +33,15 @@ pub fn extract_address(monitor: Option<&Monitor>) -> String {
 /// carry credentials. A value that does not parse as a URL is returned as it is.
 pub fn redact_url(u: &str) -> String {
     match reqwest::Url::parse(u) {
+        // Nothing to strip: keep the text as written (parsing would add a trailing "/").
+        Ok(url)
+            if url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none() =>
+        {
+            u.to_string()
+        }
         Ok(mut url) if url.has_host() => {
             let _ = url.set_username("");
             let _ = url.set_password(None);
@@ -481,6 +490,7 @@ mod tests {
             "https://h.example:8443/health"
         );
         assert_eq!(redact_url("https://"), "https://");
+        assert_eq!(redact_url("https://example.com"), "https://example.com");
         assert_eq!(redact_url(""), "");
     }
 
