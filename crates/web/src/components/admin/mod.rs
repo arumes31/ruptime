@@ -4,6 +4,7 @@ pub mod crud;
 pub mod settings_about;
 pub mod settings_api_keys;
 pub mod settings_appearance;
+pub mod settings_audit;
 pub mod settings_backup;
 pub mod settings_docker;
 pub mod settings_general;

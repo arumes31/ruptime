@@ -24,12 +24,15 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
 mod api_keys;
+pub mod audit;
 mod leak_check;
 mod rate_limit;
 mod settings;
 pub mod update_check;
 
-pub use api_keys::{BETTER_AUTH_KEY_PREFIX, better_auth_key_hash, verify_api_key};
+pub use api_keys::{
+    BETTER_AUTH_KEY_PREFIX, KeyAuth, SCOPES, better_auth_key_hash, verify_api_key, verify_key,
+};
 pub use rate_limit::{
     MESSAGE as RATE_LIMIT_MESSAGE, api_ip_pass, api_key_failed, api_pass, docs_pass,
 };
@@ -95,6 +98,12 @@ pub fn router() -> Router<AppState> {
         .route("/api/auth/me", get(me))
         .route("/api/auth/password", post(change_password))
         .route("/api/auth/logout-others", post(logout_others))
+        .route("/api/auth/sessions", get(sessions))
+        .route(
+            "/api/auth/sessions/{id}",
+            axum::routing::delete(delete_session),
+        )
+        .route("/api/audit-log", get(audit::list))
         .route("/api/auth/2fa/prepare", post(twofa_prepare))
         .route("/api/auth/2fa/enable", post(twofa_enable))
         .route("/api/auth/2fa/disable", post(twofa_disable))
@@ -769,6 +778,12 @@ async fn login(
     if !rate_limit::login_pass(&ip) {
         return Err(err(StatusCode::TOO_MANY_REQUESTS, rate_limit::MESSAGE));
     }
+    if rate_limit::login_locked(&req.username) {
+        return Err(err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many failed logins for this account, try again in 15 minutes.",
+        ));
+    }
 
     #[derive(sqlx::FromRow)]
     struct Row {
@@ -795,6 +810,17 @@ async fn login(
             "Incorrect username or password for user {:?} from {ip}",
             req.username
         );
+        rate_limit::login_failed(&req.username);
+        audit::record(
+            &state.db,
+            None,
+            req.username.trim(),
+            "login.failed",
+            "",
+            json!({}),
+            Some(&ip),
+        )
+        .await;
         return Err(err(
             StatusCode::UNAUTHORIZED,
             "Incorrect username or password.",
@@ -821,11 +847,33 @@ async fn login(
                 .rows_affected()
                 == 1;
         if !valid {
+            rate_limit::login_failed(&req.username);
+            audit::record(
+                &state.db,
+                Some(user.id),
+                req.username.trim(),
+                "login.failed",
+                "",
+                json!({"reason": "2fa"}),
+                Some(&ip),
+            )
+            .await;
             return Err(err(StatusCode::UNAUTHORIZED, "Invalid Token!"));
         }
     }
     // Only once every factor passed.
     upgrade_hash(&state.db, user.id, &req.password, &user.password_hash).await;
+    rate_limit::login_succeeded(&req.username);
+    audit::record(
+        &state.db,
+        Some(user.id),
+        req.username.trim(),
+        "login",
+        "",
+        json!({}),
+        Some(&ip),
+    )
+    .await;
 
     let cookie = create_session(&state, user.id, req.remember, &headers, &ip).await?;
     let me = load_me(&state.db, user.id).await?;
@@ -876,6 +924,16 @@ async fn change_password(
         .execute(&state.db)
         .await?;
     revoke_other_sessions(&state.db, user.id, &headers).await?;
+    audit::record(
+        &state.db,
+        Some(user.id),
+        &user.username,
+        "password.change",
+        "",
+        json!({}),
+        None,
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -885,6 +943,91 @@ async fn logout_others(
     headers: HeaderMap,
 ) -> Result<StatusCode> {
     revoke_other_sessions(&state.db, user.id, &headers).await?;
+    audit::record(
+        &state.db,
+        Some(user.id),
+        &user.username,
+        "sessions.revoke_others",
+        "",
+        json!({}),
+        None,
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Public id of a session: the start of its token hash (enough to tell sessions apart, useless as a cookie).
+fn session_id(token_hash: &str) -> &str {
+    token_hash.get(..16).unwrap_or(token_hash)
+}
+
+/// GET /api/auth/sessions: the user's live sessions, newest first; `current` marks this browser's.
+async fn sessions(
+    State(state): State<AppState>,
+    user: AuthUser,
+    headers: HeaderMap,
+) -> Result<Json<Value>> {
+    let rows = sqlx::query_as::<
+        _,
+        (
+            String,
+            chrono::DateTime<chrono::Utc>,
+            chrono::DateTime<chrono::Utc>,
+            Option<String>,
+            Option<String>,
+        ),
+    >(
+        "SELECT token_hash, created_at, expires_at, user_agent, ip FROM sessions
+         WHERE user_id = $1 AND expires_at > now() ORDER BY created_at DESC",
+    )
+    .bind(user.id)
+    .fetch_all(&state.db)
+    .await?;
+    let current = session_hash(&headers);
+    let list: Vec<Value> = rows
+        .iter()
+        .map(|(hash, created, expires, agent, ip)| {
+            json!({
+                "id": session_id(hash),
+                "createdAt": created,
+                "expiresAt": expires,
+                "userAgent": agent,
+                "ip": ip,
+                "current": current.as_deref() == Some(hash.as_str()),
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "sessions": list })))
+}
+
+/// DELETE /api/auth/sessions/{id}: logs that device out.
+async fn delete_session(
+    State(state): State<AppState>,
+    user: AuthUser,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<StatusCode> {
+    if id.len() != 16 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(err(StatusCode::BAD_REQUEST, "Invalid session id"));
+    }
+    let n = sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND left(token_hash, 16) = $2")
+        .bind(user.id)
+        .bind(&id)
+        .execute(&state.db)
+        .await?
+        .rows_affected();
+    if n == 0 {
+        return Err(err(StatusCode::NOT_FOUND, "Session not found"));
+    }
+    audit::record(
+        &state.db,
+        Some(user.id),
+        &user.username,
+        "session.revoke",
+        &id,
+        json!({}),
+        None,
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -957,6 +1100,16 @@ async fn twofa_enable(
         .bind(user.id)
         .execute(&state.db)
         .await?;
+    audit::record(
+        &state.db,
+        Some(user.id),
+        &user.username,
+        "2fa.enable",
+        "",
+        json!({}),
+        None,
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -970,6 +1123,16 @@ async fn twofa_disable(
         .bind(user.id)
         .execute(&state.db)
         .await?;
+    audit::record(
+        &state.db,
+        Some(user.id),
+        &user.username,
+        "2fa.disable",
+        "",
+        json!({}),
+        None,
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 

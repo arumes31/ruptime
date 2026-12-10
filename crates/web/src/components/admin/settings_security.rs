@@ -48,10 +48,12 @@ pub fn SecuritySettings() -> impl IntoView {
         });
     };
     let logout = move |_| spawn_local(logout());
+    let sessions_changed = RwSignal::new(0u32);
     let logout_others = move |_| {
         spawn_local(async move {
             let res = api::post::<_, ()>("/api/auth/logout-others", &()).await;
             let _ = toast_result(res, &t("Logged out other sessions."));
+            sessions_changed.update(|n| *n += 1);
         })
     };
 
@@ -82,6 +84,8 @@ pub fn SecuritySettings() -> impl IntoView {
                         {move || t("Log out other sessions")}
                     </button>
                 </p>
+                <h5 class="my-4 settings-subheading">{move || t("Active sessions")}</h5>
+                <Sessions changed=sessions_changed/>
                 <h5 class="my-4 settings-subheading">{move || t("Change Password")}</h5>
                 <form class="mb-3" on:submit=save_password>
                     <div class="mb-3">
@@ -235,5 +239,89 @@ fn TwoFa(me: RwSignal<Me>, load_me: impl Fn() + Copy + Send + Sync + 'static) ->
                 </div>
             </Show>
         </Modal>
+    }
+}
+
+/// Browser-ish label of a user agent: enough to recognise a device.
+fn device_label(agent: &str) -> String {
+    let browser = ["Edg/", "Firefox/", "Chrome/", "Safari/"]
+        .iter()
+        .find(|b| agent.contains(*b))
+        .map_or("", |b| b.trim_end_matches('/'));
+    let os = ["Windows", "Android", "iPhone", "iPad", "Mac OS", "Linux"]
+        .iter()
+        .find(|o| agent.contains(*o))
+        .copied()
+        .unwrap_or("");
+    match (browser, os) {
+        ("", "") => agent.chars().take(60).collect(),
+        ("Edg", o) => format!("Edge · {o}"),
+        (b, o) => format!("{b} · {o}"),
+    }
+}
+
+/// The user's live sessions, each with "Log out" (not for this browser).
+#[component]
+fn Sessions(changed: RwSignal<u32>) -> impl IntoView {
+    let list = RwSignal::new(Vec::<Value>::new());
+    let load = move || {
+        spawn_local(async move {
+            match api::get::<Value>("/api/auth/sessions").await {
+                Ok(v) => list.set(v["sessions"].as_array().cloned().unwrap_or_default()),
+                Err(e) => toast_error(e),
+            }
+        })
+    };
+    Effect::new(move |_| {
+        changed.track();
+        load();
+    });
+    let revoke = move |id: String| {
+        spawn_local(async move {
+            let res = api::delete(&format!("/api/auth/sessions/{id}")).await;
+            let _ = toast_result(res, &t("Logged out."));
+            load();
+        })
+    };
+    let when = |v: &Value| {
+        v.as_str()
+            .and_then(|s| s.parse::<chrono::DateTime<chrono::Utc>>().ok())
+            .map(|d| crate::components::format::fmt_datetime(&d))
+            .unwrap_or_default()
+    };
+    view! {
+        <ul class="list-group mb-3">
+            {move || list.get().into_iter().map(|s| {
+                let id = s["id"].as_str().unwrap_or_default().to_string();
+                let current = s["current"] == true;
+                let agent = s["userAgent"].as_str().map(device_label).unwrap_or_else(|| t("Unknown device"));
+                let ip = s["ip"].as_str().unwrap_or_default().to_string();
+                let since = when(&s["createdAt"]);
+                view! {
+                    <li class="list-group-item d-flex justify-content-between align-items-center flex-wrap gap-2">
+                        <div>
+                            <strong>{agent}</strong>
+                            {current.then(|| view! { <span class="badge bg-primary ms-2">{t("This device")}</span> })}
+                            <div class="small text-muted">{format!("{ip} · {}", t("signedInAt").replace("{date}", &since))}</div>
+                        </div>
+                        {(!current).then(|| view! {
+                            <button class="btn btn-sm btn-outline-danger" type="button" on:click=move |_| revoke(id.clone())>{move || t("Logout")}</button>
+                        })}
+                    </li>
+                }
+            }).collect_view()}
+        </ul>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn device_labels() {
+        let chrome = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36";
+        assert_eq!(super::device_label(chrome), "Chrome · Windows");
+        let edge = format!("{chrome} Edg/140.0");
+        assert_eq!(super::device_label(&edge), "Edge · Windows");
+        assert_eq!(super::device_label("curl/8.0"), "curl/8.0");
     }
 }

@@ -64,6 +64,58 @@ pub fn docs_pass(ip: &str) -> bool {
     take(&mut map, ip, Instant::now(), API_TOKENS)
 }
 
+/// Account lockout: this many failed logins for one username, each less than [`LOCKOUT`] after
+/// the previous one, lock that username for [`LOCKOUT`] after the last of them.
+const LOCK_AFTER: u32 = 10;
+const LOCKOUT: Duration = Duration::from_secs(15 * 60);
+static FAILED_LOGINS: LazyLock<Mutex<HashMap<String, (u32, Instant)>>> =
+    LazyLock::new(Default::default);
+
+fn account(username: &str) -> String {
+    username.trim().to_lowercase()
+}
+
+/// Whether `username` is locked out. Any name can be locked, existing or not, so it tells nothing.
+pub fn login_locked(username: &str) -> bool {
+    locked_at(username, Instant::now())
+}
+
+fn locked_at(username: &str, now: Instant) -> bool {
+    FAILED_LOGINS.lock().is_ok_and(|m| {
+        m.get(&account(username))
+            .is_some_and(|(n, last)| *n >= LOCK_AFTER && now.duration_since(*last) < LOCKOUT)
+    })
+}
+
+/// A failed login for `username`.
+pub fn login_failed(username: &str) {
+    failed_at(username, Instant::now());
+}
+
+fn failed_at(username: &str, now: Instant) {
+    if let Ok(mut m) = FAILED_LOGINS.lock() {
+        if m.len() >= MAX_KEYS {
+            m.retain(|_, (_, last)| now.duration_since(*last) < LOCKOUT);
+        }
+        let e = m.entry(account(username)).or_insert((0, now));
+        if now.duration_since(e.1) >= LOCKOUT {
+            e.0 = 0;
+        }
+        e.0 += 1;
+        e.1 = now;
+        if e.0 == LOCK_AFTER {
+            tracing::warn!(target: "rate-limit", "login for {username:?} locked for 15 minutes after {LOCK_AFTER} failures");
+        }
+    }
+}
+
+/// A successful login clears the count.
+pub fn login_succeeded(username: &str) {
+    if let Ok(mut m) = FAILED_LOGINS.lock() {
+        m.remove(&account(username));
+    }
+}
+
 /// The bucket of `key`, refilled up to `now`.
 fn refill<'a>(
     map: &'a mut HashMap<String, (f64, Instant)>,
@@ -109,6 +161,25 @@ mod tests {
         assert!(!api_ip_pass("198.51.100.7"));
         assert!(api_ip_pass("198.51.100.8"));
         const { assert!(API_IP_TOKENS < API_TOKENS) };
+    }
+
+    #[test]
+    fn ten_failures_lock_the_account_for_fifteen_minutes() {
+        let t0 = Instant::now();
+        for i in 0..LOCK_AFTER {
+            assert!(!locked_at("Lock-Test", t0), "locked after {i}");
+            failed_at(" lock-test ", t0);
+        }
+        assert!(locked_at("lock-test", t0 + Duration::from_secs(60)));
+        assert!(!locked_at("other", t0));
+        assert!(!locked_at("lock-test", t0 + LOCKOUT));
+        login_succeeded("LOCK-TEST");
+        assert!(!locked_at("lock-test", t0));
+        // failures far apart never add up
+        for i in 0..LOCK_AFTER {
+            failed_at("slow", t0 + LOCKOUT * i);
+        }
+        assert!(!locked_at("slow", t0 + LOCKOUT * (LOCK_AFTER - 1)));
     }
 
     #[test]

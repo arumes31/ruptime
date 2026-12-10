@@ -531,6 +531,8 @@ pub struct ApiKey {
     pub created_date: Option<DateTime<Utc>>,
     /// Only returned once, on creation: "uk<id>_<secret>".
     pub key: Option<String>,
+    /// `rest_read`, `mcp_read`, `mcp_write`. Empty on create means read-only on both.
+    pub scopes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

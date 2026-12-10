@@ -32,6 +32,14 @@ async fn clear_heartbeat_data(db: &PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The audit log is kept a year, whatever keepDataPeriodDays says.
+async fn clear_audit_log(db: &PgPool) -> anyhow::Result<()> {
+    sqlx::query("DELETE FROM audit_log WHERE time < now() - interval '365 days'")
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 /// Upper bound of `keepDataPeriodDays` used here (100 years), so the interval math cannot overflow.
 const MAX_KEEP_PERIOD: i64 = 36500;
 
@@ -113,5 +121,6 @@ pub async fn clear_old_data(db: &PgPool) -> anyhow::Result<()> {
         Err(e) => step("reading keepDataPeriodDays", Err(e)),
     }
     step("stat cleanup", clear_fine_stats(db).await);
+    step("audit log cleanup", clear_audit_log(db).await);
     first_err.map_or(Ok(()), Err)
 }

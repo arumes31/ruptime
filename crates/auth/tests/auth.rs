@@ -1072,3 +1072,55 @@ async fn imported_better_auth_key_rows_never_match_the_uk_format() {
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn session_list_revoke_and_audit() {
+    let _g = SERIAL.lock().await;
+    let (app, state) = app().await;
+    let first = setup_admin(&app).await;
+    let (_, c, _) = call(
+        &app,
+        "POST",
+        "/api/auth/login",
+        None,
+        Some(json!({"username": "admin", "password": "password123"})),
+    )
+    .await;
+    let second = cookie_pair(&c.expect("cookie"));
+
+    let (s, _, body) = call(&app, "GET", "/api/auth/sessions", Some(&second), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let list = body["sessions"].as_array().expect("sessions").clone();
+    assert_eq!(list.len(), 2, "{body}");
+    assert_eq!(list.iter().filter(|x| x["current"] == true).count(), 1);
+    let other = list
+        .iter()
+        .find(|x| x["current"] == false)
+        .and_then(|x| x["id"].as_str())
+        .expect("other id")
+        .to_string();
+    assert_eq!(other.len(), 16);
+
+    let (s, _, _) = call(&app, "DELETE", "/api/auth/sessions/zz", Some(&second), None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let path = format!("/api/auth/sessions/{other}");
+    let (s, _, _) = call(&app, "DELETE", &path, Some(&second), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _, _) = call(&app, "GET", "/api/auth/me", Some(&first), None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED, "that device is logged out");
+    let (s, _, _) = call(&app, "DELETE", &path, Some(&second), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    let (s, _, body) = call(&app, "GET", "/api/audit-log?limit=10", Some(&second), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let actions: Vec<&str> = body["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .filter_map(|e| e["action"].as_str())
+        .collect();
+    assert_eq!(actions[..2], ["session.revoke", "login"], "{body}");
+    let (s, _, _) = call(&app, "GET", "/api/audit-log", None, None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    drop(state);
+}

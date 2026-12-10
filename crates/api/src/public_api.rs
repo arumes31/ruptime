@@ -61,12 +61,18 @@ pub(crate) async fn require_api_key(s: &AppState, parts: &mut Parts) -> Result<i
     if !api_enabled(s).await? {
         return Err(Box::new(fail(StatusCode::FORBIDDEN, "The API is disabled")));
     }
-    check_api_key(s, parts).await
+    check_api_key(s, parts, "rest_read")
+        .await
+        .map(|k| k.user_id)
 }
 
 /// Rate limit (rejected requests count too), then a valid API key. Never accepts a session cookie.
 /// A per-IP bucket comes first, so one client sending junk keys cannot drain the shared one.
-async fn check_api_key(s: &AppState, parts: &mut Parts) -> Result<i64, Box<Response>> {
+async fn check_api_key(
+    s: &AppState,
+    parts: &mut Parts,
+    scope: &str,
+) -> Result<ruptime_auth::KeyAuth, Box<Response>> {
     let ip = ruptime_auth::client_ip(s, parts).await;
     if !ruptime_auth::api_ip_pass(&ip) || !ruptime_auth::api_pass() {
         return Err(Box::new(fail(
@@ -78,11 +84,19 @@ async fn check_api_key(s: &AppState, parts: &mut Parts) -> Result<i64, Box<Respo
         ruptime_auth::api_key_failed(&ip);
         return Err(Box::new(fail(StatusCode::UNAUTHORIZED, "Missing API key")));
     };
-    let user = ruptime_auth::verify_api_key(&s.db, key).await;
-    if user.is_none() {
+    let Some(auth) = ruptime_auth::verify_key(&s.db, key).await else {
         ruptime_auth::api_key_failed(&ip);
+        return Err(Box::new(fail(StatusCode::UNAUTHORIZED, "Invalid API key")));
+    };
+    if !auth.can(scope) {
+        let msg = if scope == "rest_read" {
+            "This API key may not use the REST API (scope rest_read)"
+        } else {
+            "This API key may not use MCP (scope mcp_read)"
+        };
+        return Err(Box::new(fail(StatusCode::FORBIDDEN, msg)));
     }
-    user.ok_or_else(|| Box::new(fail(StatusCode::UNAUTHORIZED, "Invalid API key")))
+    Ok(auth)
 }
 
 /// Upstream hasApiAccess: a dashboard session or a valid API key.
@@ -695,9 +709,10 @@ async fn mcp_h(State(s): State<AppState>, mut parts: Parts, body: axum::body::By
         Ok(false) => return fail(StatusCode::FORBIDDEN, "MCP is disabled"),
         Err(r) => return *r,
     }
-    if let Err(r) = check_api_key(&s, &mut parts).await {
-        return *r;
-    }
+    let caller = match check_api_key(&s, &mut parts, "mcp_read").await {
+        Ok(k) => k,
+        Err(r) => return *r,
+    };
     let (method, headers) = (parts.method, parts.headers);
     // DNS rebinding guard required by the transport spec.
     let trust_proxy = ruptime_state::get_setting(&s.db, "trustProxy")
@@ -727,7 +742,7 @@ async fn mcp_h(State(s): State<AppState>, mut parts: Parts, body: axum::body::By
         )
             .into_response();
     };
-    match mcp_message(&s, &headers, msg).await {
+    match mcp_message(&s, &caller, &headers, msg).await {
         Some((status, reply)) => (status, Json(reply)).into_response(),
         None => StatusCode::ACCEPTED.into_response(),
     }
@@ -814,7 +829,12 @@ fn validate_modern(
 }
 
 /// One JSON-RPC message. `None`: a notification or response, answered with 202 and no body.
-async fn mcp_message(s: &AppState, headers: &HeaderMap, msg: Value) -> Option<(StatusCode, Value)> {
+async fn mcp_message(
+    s: &AppState,
+    caller: &ruptime_auth::KeyAuth,
+    headers: &HeaderMap,
+    msg: Value,
+) -> Option<(StatusCode, Value)> {
     let invalid = || {
         Some((
             StatusCode::BAD_REQUEST,
@@ -859,7 +879,7 @@ async fn mcp_message(s: &AppState, headers: &HeaderMap, msg: Value) -> Option<(S
         return invalid();
     }
     if modern {
-        return Some(modern_request(s, id, method, &params).await);
+        return Some(modern_request(s, caller, id, method, &params).await);
     }
     let reply = match method {
         "initialize" => {
@@ -878,7 +898,7 @@ async fn mcp_message(s: &AppState, headers: &HeaderMap, msg: Value) -> Option<(S
         }
         "ping" => rpc_result(id, json!({})),
         "tools/list" => rpc_result(id, json!({ "tools": tool_list() })),
-        "tools/call" => match call_tool(s, &params).await {
+        "tools/call" => match call_tool(s, caller, &params).await {
             Ok(result) => rpc_result(id, result),
             Err(msg) => rpc_error(id, -32602, &msg),
         },
@@ -890,6 +910,7 @@ async fn mcp_message(s: &AppState, headers: &HeaderMap, msg: Value) -> Option<(S
 /// A 2026-07-28 request (headers already validated): results carry `resultType` and the server identity.
 async fn modern_request(
     s: &AppState,
+    caller: &ruptime_auth::KeyAuth,
     id: Value,
     method: &str,
     params: &Value,
@@ -902,7 +923,7 @@ async fn modern_request(
             "cacheScope": "private",
         }),
         "tools/list" => json!({ "tools": tool_list(), "ttlMs": TTL_MS, "cacheScope": "private" }),
-        "tools/call" => match call_tool(s, params).await {
+        "tools/call" => match call_tool(s, caller, params).await {
             Ok(r) => r,
             Err(msg) => return (StatusCode::OK, rpc_error(id, -32602, &msg)),
         },
@@ -944,14 +965,18 @@ fn tool_list() -> Vec<Value> {
 }
 
 /// CallToolResult with one pretty-JSON text block; `Err` (-32602) for an unknown tool.
-async fn call_tool(s: &AppState, params: &Value) -> std::result::Result<Value, String> {
+async fn call_tool(
+    s: &AppState,
+    caller: &ruptime_auth::KeyAuth,
+    params: &Value,
+) -> std::result::Result<Value, String> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
         .unwrap_or_default();
     let args = params.get("arguments").unwrap_or(&Value::Null);
     let outcome = match resolve(s, name).await {
-        None => crate::mcp_tools::call(s, name, args).await,
+        None => crate::mcp_tools::call(s, caller, name, args).await,
         found => found,
     };
     match outcome {
