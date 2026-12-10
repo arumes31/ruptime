@@ -93,11 +93,12 @@ fn from_row(r: &PgRow) -> sqlx::Result<Monitor> {
         notification_ids: vec![],
         tags: vec![],
         path_name: None,
+        group_names: vec![],
         created_at: Some(r.try_get("created_at")?),
     })
 }
 
-/// Fill `notification_ids`, `tags` and `path_name`.
+/// Fill `notification_ids`, `tags`, `path_name` and `group_names`.
 async fn attach(conn: &mut PgConnection, monitors: &mut [Monitor]) -> sqlx::Result<()> {
     let ids: Vec<i64> = monitors.iter().map(|m| m.id).collect();
     let mut notifs: HashMap<i64, Vec<i64>> = HashMap::new();
@@ -141,14 +142,19 @@ async fn attach(conn: &mut PgConnection, monitors: &mut [Monitor]) -> sqlx::Resu
     for m in monitors {
         m.notification_ids = notifs.remove(&m.id).unwrap_or_default();
         m.tags = tags.remove(&m.id).unwrap_or_default();
-        m.path_name = Some(path_name(&tree, m));
+        let mut names = ancestors(&tree, m);
+        names.push(m.name.clone());
+        m.path_name = Some(names.join(" / "));
+        names.pop();
+        m.group_names = names;
     }
     Ok(())
 }
 
-/// Upstream pathName: "Parent / Child / Name". Stops at a missing parent or a cycle.
-fn path_name(tree: &HashMap<i64, (String, Option<i64>)>, m: &Monitor) -> String {
-    let mut parts = vec![m.name.clone()];
+/// Names of the ancestor groups, outermost first (upstream pathName without the monitor's own name).
+/// Stops at a missing parent or a cycle.
+fn ancestors(tree: &HashMap<i64, (String, Option<i64>)>, m: &Monitor) -> Vec<String> {
+    let mut parts = vec![];
     let mut seen = vec![m.id];
     let mut next = m.parent_id;
     while let Some(id) = next {
@@ -160,7 +166,7 @@ fn path_name(tree: &HashMap<i64, (String, Option<i64>)>, m: &Monitor) -> String 
         next = *parent;
     }
     parts.reverse();
-    parts.join(" / ")
+    parts
 }
 
 async fn load(conn: &mut PgConnection, ids: Option<&[i64]>) -> Result<Vec<Monitor>> {

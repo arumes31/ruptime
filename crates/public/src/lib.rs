@@ -75,6 +75,7 @@ pub fn router() -> Router<AppState> {
     [
         ("/api/entry", get(status_page::entry)),
         ("/api/entry-page", get(status_page::entry_page)),
+        ("/healthz", get(healthz)),
         ("/api/push/{token}", any(push::push)),
         ("/metrics", get(metrics::metrics)),
         ("/robots.txt", get(robots)),
@@ -323,6 +324,34 @@ Disallow:"
 Disallow: /"
     };
     ([(axum::http::header::CONTENT_TYPE, "text/plain")], txt)
+}
+
+/// Liveness for container health checks: 200 when the database answers and the engine is not
+/// stuck, else 503. Says nothing about monitors being up.
+async fn healthz(axum::extract::State(s): axum::extract::State<AppState>) -> Response {
+    let ping: Result<i32, _> = sqlx::query_scalar("SELECT 1").fetch_one(&s.db).await;
+    let overdue = ruptime_engine::seconds_overdue();
+    let stalled = ruptime_engine::is_stalled(overdue);
+    if let Err(e) = &ping {
+        tracing::warn!("healthz: database: {e}");
+    }
+    let code = if ping.is_ok() && !stalled {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    let body = serde_json::json!({
+        "ok": code == StatusCode::OK,
+        "db": if ping.is_ok() { "ok" } else { "down" },
+        "engine": if stalled { "stalled" } else { "ok" },
+        "secondsOverdue": overdue.map(|s| s.max(0)),
+    });
+    (
+        code,
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(body),
+    )
+        .into_response()
 }
 
 #[cfg(test)]

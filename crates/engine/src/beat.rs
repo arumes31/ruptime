@@ -70,16 +70,19 @@ pub(crate) async fn load_monitor(db: &PgPool, id: i64) -> anyhow::Result<Option<
     };
     let config: Value = r.try_get("config")?;
     // Upstream getAllPath: "Grandparent / Parent / Name".
-    let path_name: String = sqlx::query_scalar(
+    let mut group_names: Vec<String> = sqlx::query_scalar(
         "WITH RECURSIVE chain(id, parent_id, name, depth) AS (
              SELECT id, parent_id, name, 0 FROM monitors WHERE id = $1
              UNION ALL
              SELECT m.id, m.parent_id, m.name, c.depth + 1 FROM monitors m JOIN chain c ON m.id = c.parent_id WHERE c.depth < 100
-         ) SELECT string_agg(name, ' / ' ORDER BY depth DESC) FROM chain",
+         ) SELECT name FROM chain ORDER BY depth DESC",
     )
     .bind(id)
-    .fetch_one(db)
+    .fetch_all(db)
     .await?;
+    let path_name = group_names.join(" / ");
+    // The last element is the monitor itself.
+    group_names.pop();
     let notification_ids = sqlx::query_scalar("SELECT notification_id FROM monitor_notifications WHERE monitor_id = $1 ORDER BY notification_id")
         .bind(id)
         .fetch_all(db)
@@ -133,6 +136,7 @@ pub(crate) async fn load_monitor(db: &PgPool, id: i64) -> anyhow::Result<Option<
         tags,
         created_at: r.try_get("created_at")?,
         path_name: Some(path_name),
+        group_names,
     }))
 }
 
@@ -347,6 +351,83 @@ pub(crate) async fn setting_string(db: &PgPool, key: &str) -> Option<String> {
     }
 }
 
+/// Flap detection: this many status changes inside [`FLAP_WINDOW_MIN`] minutes mute the monitor's
+/// notifications until it has gone that long without a change.
+const FLAP_CHANGES: i64 = 4;
+const FLAP_WINDOW_MIN: i64 = 10;
+
+fn flapping() -> &'static Mutex<std::collections::HashSet<i64>> {
+    static SET: OnceLock<Mutex<std::collections::HashSet<i64>>> = OnceLock::new();
+    SET.get_or_init(Default::default)
+}
+
+/// Marks or clears a monitor as flapping; called once its beat is stored.
+fn set_flapping(monitor_id: i64, on: bool) {
+    if let Ok(mut s) = flapping().lock() {
+        if on {
+            s.insert(monitor_id);
+        } else {
+            s.remove(&monitor_id);
+        }
+    }
+}
+
+/// What flapping does to a pending notification of `bean` (not stored yet): an important change
+/// that starts a flap is sent once as a flapping notice, later ones are dropped; the first beat
+/// after the window went quiet sends the settled status. Returns the flapping state to record
+/// with [`set_flapping`] once the beat is stored (so a failed store cannot swallow the notice).
+async fn apply_flap(
+    db: &PgPool,
+    monitor_id: i64,
+    bean: &Heartbeat,
+    notify: &mut Option<Heartbeat>,
+) -> Option<bool> {
+    let was = flapping().lock().is_ok_and(|s| s.contains(&monitor_id));
+    if !bean.important && !was {
+        return None;
+    }
+    let since = bean.time - chrono::Duration::minutes(FLAP_WINDOW_MIN);
+    let earlier: i64 = match sqlx::query_scalar(
+        "SELECT count(*) FROM heartbeats WHERE monitor_id = $1 AND important AND time > $2",
+    )
+    .bind(monitor_id)
+    .bind(since)
+    .fetch_one(db)
+    .await
+    {
+        Ok(n) => n,
+        Err(e) => {
+            tracing::warn!("monitor {monitor_id}: flap check failed: {e:#}");
+            return None;
+        }
+    };
+    let changes = earlier + i64::from(bean.important);
+    match (was, changes >= FLAP_CHANGES) {
+        // Muting starts only with a notice; a change that sends nothing (e.g. into maintenance) waits.
+        (false, true) if notify.is_some() => {
+            if let Some(n) = notify.as_mut() {
+                n.msg = format!(
+                    "Flapping: {changes} status changes in {FLAP_WINDOW_MIN} minutes, notifications paused until it is stable. {}",
+                    n.msg
+                );
+            }
+            Some(true)
+        }
+        (false, _) => None,
+        // Quiet for a whole window (only this change, or none): report where it settled.
+        (true, _) if changes <= i64::from(bean.important) => {
+            let mut n = bean.clone();
+            n.msg = format!("Stable again after flapping. {}", bean.msg);
+            *notify = Some(n);
+            Some(false)
+        }
+        (true, _) => {
+            *notify = None;
+            None
+        }
+    }
+}
+
 /// Upstream `Monitor.sendNotification`.
 async fn send_notification(state: &AppState, first: bool, monitor: &Monitor, beat: &Heartbeat) {
     if first && beat.status != Status::Down {
@@ -369,14 +450,37 @@ async fn send_notification(state: &AppState, first: bool, monitor: &Monitor, bea
             return;
         }
     };
-    let base_url = setting_string(&state.db, "primaryBaseURL").await;
-    let timezone = crate::server_timezone(&state.db).await;
+    // Same for every channel: built once.
+    let ctx = notify_context(state, monitor, &hb, msg.clone()).await;
+    for n in &list {
+        match crate::notify::send(state, n, ctx.clone()).await {
+            Ok(_) => crate::queue::superseded(&state.db, n.id, monitor.id, None).await,
+            Err(e) => {
+                tracing::error!(
+                    "Cannot send notification to {}: {e:#}; queued for retry",
+                    n.name
+                );
+                crate::queue::enqueue(&state.db, n.id, monitor.id, &hb, &msg, &e).await;
+            }
+        }
+    }
+}
+
+/// Everything a provider needs to render the message of `beat`.
+pub(crate) async fn notify_context(
+    state: &AppState,
+    monitor: &Monitor,
+    beat: &Heartbeat,
+    msg: String,
+) -> NotifyContext {
     // Start of the current DOWN period: this beat when it opens one, else the last important DOWN beat.
     let last_down_time = if beat.status == Status::Down && beat.important {
         Some(beat.time)
     } else {
-        sqlx::query_scalar("SELECT time FROM heartbeats WHERE monitor_id = $1 AND status = 0 AND important ORDER BY time DESC LIMIT 1")
+        // Bounded by the beat's time: a retried send must not pick up a later outage.
+        sqlx::query_scalar("SELECT time FROM heartbeats WHERE monitor_id = $1 AND status = 0 AND important AND time <= $2 ORDER BY time DESC LIMIT 1")
             .bind(monitor.id)
+            .bind(beat.time)
             .fetch_optional(&state.db)
             .await
             .unwrap_or_else(|e| {
@@ -384,20 +488,24 @@ async fn send_notification(state: &AppState, first: bool, monitor: &Monitor, bea
                 None
             })
     };
-    for n in &list {
-        let ctx = NotifyContext {
-            msg: msg.clone(),
-            monitor: Some(monitor.clone()),
-            heartbeat: Some(hb.clone()),
-            http: state.http.clone(),
-            base_url: base_url.clone(),
-            timezone: timezone.clone(),
-            last_down_time,
-        };
-        if let Err(e) = crate::notify::send(state, n, ctx).await {
-            tracing::error!("Cannot send notification to {}: {e:#}", n.name);
-        }
+    NotifyContext {
+        msg,
+        monitor: Some(monitor.clone()),
+        heartbeat: Some(beat.clone()),
+        http: state.http.clone(),
+        base_url: setting_string(&state.db, "primaryBaseURL").await,
+        timezone: crate::server_timezone(&state.db).await,
+        last_down_time,
     }
+}
+
+/// A stored heartbeat by id, `None` when it is gone (pruned, monitor cleared).
+pub(crate) async fn heartbeat_by_id(db: &PgPool, id: i64) -> anyhow::Result<Option<Heartbeat>> {
+    let row = sqlx::query("SELECT * FROM heartbeats WHERE id = $1")
+        .bind(id)
+        .fetch_optional(db)
+        .await?;
+    row.as_ref().map(row_heartbeat).transpose()
 }
 
 /// `send_notification` in its own task: aborting the beat task (monitor edit) cannot cut it off.
@@ -407,8 +515,25 @@ fn spawn_notification(
     monitor: &Monitor,
     beat: Heartbeat,
 ) -> tokio::task::JoinHandle<()> {
-    // Sends of one monitor go out in store order: each waits for the previous one to finish (or be dropped),
-    // so a slow DOWN cannot arrive after the UP of a push that came in right behind it.
+    let mut turn = take_turn(monitor.id);
+    let (state, monitor) = (state.clone(), monitor.clone());
+    tokio::spawn(async move {
+        turn.wait().await;
+        send_notification(&state, first, &monitor, &beat).await;
+        drop(turn);
+    })
+}
+
+/// A place in a monitor's send order. Sends of one monitor (live and retried) go out one after the
+/// other in the order their turns were taken, so a slow DOWN cannot arrive after the UP behind it.
+/// Counts as a running send for [`crate::drain`] until dropped.
+pub(crate) struct Turn {
+    prev: Option<tokio::sync::oneshot::Receiver<()>>,
+    _done: tokio::sync::oneshot::Sender<()>,
+}
+
+/// Takes the next turn of `monitor_id` (synchronously, so turns follow the caller's order).
+pub(crate) fn take_turn(monitor_id: i64) -> Turn {
     static LAST: OnceLock<Mutex<HashMap<i64, tokio::sync::oneshot::Receiver<()>>>> =
         OnceLock::new();
     let (done, wait) = tokio::sync::oneshot::channel::<()>();
@@ -416,15 +541,24 @@ fn spawn_notification(
         .get_or_init(Default::default)
         .lock()
         .ok()
-        .and_then(|mut m| m.insert(monitor.id, wait));
-    let (state, monitor) = (state.clone(), monitor.clone());
-    tokio::spawn(async move {
-        if let Some(prev) = prev {
+        .and_then(|mut m| m.insert(monitor_id, wait));
+    crate::IN_FLIGHT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    Turn { prev, _done: done }
+}
+
+impl Turn {
+    /// Waits until the previous send of the monitor finished (or was dropped).
+    pub(crate) async fn wait(&mut self) {
+        if let Some(prev) = self.prev.take() {
             let _ = prev.await;
         }
-        send_notification(&state, first, &monitor, &beat).await;
-        drop(done);
-    })
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        crate::IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// A failed check: DOWN with `msg`, plus what the type reported in a `CheckFailure`.
@@ -652,6 +786,41 @@ pub(crate) fn set_next_beat(monitor_id: i64, at: Option<DateTime<Utc>>) {
     }
 }
 
+/// Per running monitor loop: by when its next beat must have finished (scheduled start, plus the
+/// longest a check may run, plus slack). Only liveness reads it.
+fn deadlines() -> &'static Mutex<HashMap<i64, DateTime<Utc>>> {
+    static D: OnceLock<Mutex<HashMap<i64, DateTime<Utc>>>> = OnceLock::new();
+    D.get_or_init(Default::default)
+}
+
+/// Arms the deadline of `monitor`'s next beat, due `after` from now; `None` clears it (loop stopped).
+pub(crate) fn set_deadline(monitor: &Monitor, after: Option<StdDuration>) {
+    if let Ok(mut map) = deadlines().lock() {
+        match after.map(|a| a + check_guard(monitor) + StdDuration::from_secs(300)) {
+            Some(d) => {
+                let at = chrono::Duration::from_std(d).ok().map(|d| Utc::now() + d);
+                map.insert(monitor.id, at.unwrap_or(DateTime::<Utc>::MAX_UTC));
+            }
+            None => {
+                map.remove(&monitor.id);
+            }
+        }
+    }
+}
+
+pub(crate) fn clear_deadline(monitor_id: i64) {
+    if let Ok(mut map) = deadlines().lock() {
+        map.remove(&monitor_id);
+    }
+}
+
+/// Seconds the most overdue running monitor loop is past its deadline (negative: none is);
+/// `None` when no monitor loop runs.
+pub(crate) fn most_overdue_secs(now: DateTime<Utc>) -> Option<i64> {
+    let map = deadlines().lock().ok()?;
+    map.values().map(|t| (now - *t).num_seconds()).max()
+}
+
 fn next_beat(monitor_id: i64) -> Option<DateTime<Utc>> {
     next_beats().lock().ok()?.get(&monitor_id).copied()
 }
@@ -773,9 +942,13 @@ pub async fn process_push_with(
             bean.down_count = 0;
         }
     }
+    let flap = apply_flap(&state.db, monitor.id, &bean, &mut notify).await;
     // Stored first, so a failed store cannot send the same change twice; sent detached, so the
     // caller's per-monitor push lock is not held while providers answer.
     store(state, &mut bean).await?;
+    if let Some(on) = flap {
+        set_flapping(monitor.id, on);
+    }
     if let Some(mut n) = notify {
         n.id = bean.id;
         drop(spawn_notification(state, first, &monitor, n));
@@ -924,7 +1097,11 @@ pub async fn beat_once(
         interval = i64::from(monitor.retry_interval);
     }
 
+    let flap = apply_flap(db, monitor.id, &bean, &mut notify).await;
     store(state, &mut bean).await?;
+    if let Some(on) = flap {
+        set_flapping(monitor.id, on);
+    }
     // Stored first: a failed store or an aborted task cannot resend this change next beat. The send
     // runs in its own task (an abort cannot cut it off) but is awaited to keep notifications in order.
     if let Some(mut n) = notify {

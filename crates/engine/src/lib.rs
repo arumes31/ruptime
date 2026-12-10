@@ -17,6 +17,7 @@ pub mod conditions;
 pub mod domain_expiry;
 pub mod maintenance;
 pub mod notify;
+mod queue;
 pub mod retention;
 mod tls;
 pub mod uptime;
@@ -57,6 +58,84 @@ pub(crate) async fn server_tz(db: &PgPool) -> chrono_tz::Tz {
         .await
         .parse()
         .unwrap_or(chrono_tz::Tz::UTC)
+}
+
+/// Seconds the most overdue monitor loop is past its deadline (scheduled beat + the longest its check
+/// may run + 5 min); `None` when no loop runs.
+pub fn seconds_overdue() -> Option<i64> {
+    beat::most_overdue_secs(chrono::Utc::now())
+}
+
+/// Whether the engine looks stuck: a monitor loop missed its deadline (a hung loop or a starved runtime).
+pub fn is_stalled(overdue: Option<i64>) -> bool {
+    overdue.is_some_and(|s| s > 0)
+}
+
+/// Logs once a minute while the engine looks stuck (`/healthz` reports it too), and hourly while
+/// this host's clock and the database's differ by more than [`MAX_DRIFT_SECS`].
+async fn dead_man(db: PgPool) {
+    let mut minute = 0u64;
+    loop {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let overdue = seconds_overdue();
+        if is_stalled(overdue) {
+            tracing::error!(
+                "engine: a monitor loop is {} s past its deadline; checks are stuck",
+                overdue.unwrap_or_default()
+            );
+        }
+        if minute.is_multiple_of(60) {
+            check_clock(&db).await;
+        }
+        minute = minute.wrapping_add(1);
+    }
+}
+
+/// Heartbeat times come from this host, time windows in queries from the database's `now()`.
+const MAX_DRIFT_SECS: f64 = 5.0;
+
+async fn check_clock(db: &PgPool) {
+    let before = chrono::Utc::now();
+    let Ok(db_now) = sqlx::query_scalar::<_, chrono::DateTime<chrono::Utc>>("SELECT now()")
+        .fetch_one(db)
+        .await
+    else {
+        return;
+    };
+    let after = chrono::Utc::now();
+    let local = before + (after - before) / 2;
+    let drift = (db_now - local).num_milliseconds() as f64 / 1000.0;
+    if drift.abs() > MAX_DRIFT_SECS {
+        tracing::warn!(
+            "clock drift: the database clock is {drift:+.1} s off this host's clock; uptime windows and \
+             retries will be skewed (check NTP on both)"
+        );
+    }
+}
+
+/// Notification sends still running (see [`drain`]).
+static IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Set by [`drain`]: the retry queue starts no new sends.
+static DRAINING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn draining() -> bool {
+    DRAINING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Waits up to `limit` for running notification sends, so a shutdown does not cut them off.
+pub async fn drain(limit: Duration) {
+    DRAINING.store(true, std::sync::atomic::Ordering::SeqCst);
+    let end = tokio::time::Instant::now() + limit;
+    while IN_FLIGHT.load(std::sync::atomic::Ordering::SeqCst) > 0
+        && tokio::time::Instant::now() < end
+    {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let left = IN_FLIGHT.load(std::sync::atomic::Ordering::SeqCst);
+    if left > 0 {
+        tracing::warn!("shutdown: {left} notification sends still running, cut off");
+    }
 }
 
 /// Runs forever: starts every active monitor, then applies commands.
@@ -104,6 +183,7 @@ fn stop(tasks: &mut HashMap<i64, JoinHandle<()>>, id: i64) {
         t.abort();
     }
     beat::set_next_beat(id, None);
+    beat::clear_deadline(id);
 }
 
 /// `run` with the boot delay between monitor starts given in milliseconds (tests pass `0..=0`).
@@ -115,6 +195,8 @@ pub async fn run_staggered(
 ) {
     let mut tasks: HashMap<i64, JoinHandle<()>> = HashMap::new();
     let _retention = tokio::spawn(retention::run(state.clone()));
+    let _queue = tokio::spawn(queue::run(state.clone()));
+    let _dead_man = tokio::spawn(dead_man(state.db.clone()));
 
     let mut boot: VecDeque<i64> =
         match sqlx::query_scalar::<_, i64>("SELECT id FROM monitors WHERE active ORDER BY id")
@@ -197,6 +279,14 @@ async fn monitor_loop(state: AppState, monitor: ruptime_core::Monitor) {
     let interval = Duration::from_secs(u64::try_from(monitor.interval.max(1)).unwrap_or(1));
     let mut ls = beat::LoopState::default();
     // Push monitors wait one interval before the first check.
+    beat::set_deadline(
+        &monitor,
+        Some(if monitor.kind == "push" {
+            interval
+        } else {
+            Duration::ZERO
+        }),
+    );
     if monitor.kind == "push" {
         beat::set_next_beat(
             monitor.id,
@@ -224,6 +314,7 @@ async fn monitor_loop(state: AppState, monitor: ruptime_core::Monitor) {
                 .ok()
                 .map(|d| chrono::Utc::now() + d),
         );
+        beat::set_deadline(&monitor, Some(delay));
         tokio::time::sleep(delay).await;
     }
 }
@@ -253,6 +344,14 @@ mod tests {
         assert_eq!(tz(Some("Not/AZone"), Some("Asia/Tokyo")), "Asia/Tokyo");
         assert_eq!(tz(Some(""), Some("nope")), "UTC");
         assert_eq!(tz(None, None), "UTC");
+    }
+
+    #[test]
+    fn stalled_means_a_missed_deadline() {
+        assert!(!is_stalled(None));
+        assert!(!is_stalled(Some(-30)));
+        assert!(!is_stalled(Some(0)));
+        assert!(is_stalled(Some(1)));
     }
 
     #[test]

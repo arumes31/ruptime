@@ -247,6 +247,10 @@ pub struct Monitor {
     pub created_at: Option<DateTime<Utc>>,
     /// Read-only, filled by the server: "Parent / Child / Name".
     pub path_name: Option<String>,
+    /// Read-only, filled by the server: names of the ancestor groups, outermost first. Unlike splitting
+    /// `path_name`, a group named "A / B" stays one element.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub group_names: Vec<String>,
 }
 
 impl Default for Monitor {
@@ -281,6 +285,7 @@ impl Default for Monitor {
             tags: vec![],
             created_at: None,
             path_name: None,
+            group_names: vec![],
         }
     }
 }

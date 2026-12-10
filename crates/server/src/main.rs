@@ -269,6 +269,7 @@ async fn run(cmd: Cmd) -> anyhow::Result<()> {
     }
     let handle = axum_server::Handle::new();
     let served = serve(app, addr, tls, handle, shutdown_signal()).await;
+    ruptime_engine::drain(Duration::from_secs(20)).await;
     ruptime_api::cloudflared::shutdown().await;
     served
 }

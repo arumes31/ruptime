@@ -116,10 +116,14 @@ pub fn group_path(m: &Monitor) -> Option<&str> {
 /// `ignoreTls`, ...), without the sensitive keys.
 pub fn monitor_json(m: &Monitor) -> Value {
     let mut o = m.config.clone();
-    // shortcut: ancestors come from the joined path, so a group named "A / B" becomes two elements.
-    let mut path: Vec<&str> = group_path(m)
-        .map(|g| g.split(" / ").collect())
-        .unwrap_or_default();
+    // Ancestors from the server's list; a monitor built without it falls back to splitting the path.
+    let mut path: Vec<&str> = if m.group_names.is_empty() {
+        group_path(m)
+            .map(|g| g.split(" / ").collect())
+            .unwrap_or_default()
+    } else {
+        m.group_names.iter().map(String::as_str).collect()
+    };
     path.push(&m.name);
     let tags: Vec<Value> = m
         .tags
@@ -624,6 +628,14 @@ mod tests {
         assert_eq!(monitor_json(&m("x", None))["path"], json!(["x"]));
         // a path that does not end in the name is not guessed at
         assert_eq!(group_path(&m("x", Some("G / y"))), None);
+        // a group whose own name contains the separator stays one element
+        let slash_group = Monitor {
+            name: "x".into(),
+            path_name: Some("A / B / x".into()),
+            group_names: vec!["A / B".into()],
+            ..Default::default()
+        };
+        assert_eq!(monitor_json(&slash_group)["path"], json!(["A / B", "x"]));
     }
 
     #[test]

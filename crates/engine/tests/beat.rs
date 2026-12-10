@@ -129,6 +129,22 @@ impl Notifier for Recorder {
     }
 }
 
+/// A provider that always fails, for the retry queue.
+struct Failing;
+
+#[async_trait]
+impl Notifier for Failing {
+    fn id(&self) -> &'static str {
+        "failing"
+    }
+    fn name(&self) -> &'static str {
+        "Failing"
+    }
+    async fn send(&self, _config: &JsonMap, _ctx: &NotifyContext) -> anyhow::Result<String> {
+        anyhow::bail!("503 Service Unavailable")
+    }
+}
+
 async fn setup() -> anyhow::Result<(AppState, Arc<Recorder>)> {
     setup_db("agent_engine").await
 }
@@ -162,7 +178,8 @@ async fn setup_db(name: &str) -> anyhow::Result<(AppState, Arc<Recorder>)> {
             Arc::new(Fake("group")) as Arc<dyn MonitorType>,
         ])),
         notifiers: Arc::new(NotifierRegistry::from_providers([
-            recorder.clone() as Arc<dyn Notifier>
+            recorder.clone() as Arc<dyn Notifier>,
+            Arc::new(Failing) as Arc<dyn Notifier>,
         ])),
         events,
         engine,
@@ -999,5 +1016,56 @@ async fn server_timezone_reads_the_setting() -> anyhow::Result<()> {
     sqlx::query("DELETE FROM settings WHERE key = 'serverTimezone'")
         .execute(&state.db)
         .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn flapping_is_reported_once_then_muted_until_stable() -> anyhow::Result<()> {
+    let (state, rec) = setup().await?;
+    let mut m = monitor(&state.db, "fake", 0, 0, false).await?;
+    let mut ls = LoopState::default();
+    for r in ["down", "up", "down", "up", "down", "up"] {
+        set(&mut m, r);
+        beat_once(&state, &m, &mut ls).await?;
+    }
+    let msgs = sent(&rec);
+    assert_eq!(msgs.len(), 4, "{msgs:?}");
+    assert!(msgs[3].contains("Flapping: 4 status changes"), "{msgs:?}");
+    // Ten quiet minutes later the next beat reports where it settled.
+    sqlx::query("UPDATE heartbeats SET time = time - interval '11 minutes' WHERE monitor_id = $1")
+        .bind(m.id)
+        .execute(&state.db)
+        .await?;
+    beat_once(&state, &m, &mut ls).await?;
+    let msgs = sent(&rec);
+    assert_eq!(msgs.len(), 5, "{msgs:?}");
+    assert!(
+        msgs[4].contains("Stable again after flapping. ok"),
+        "{msgs:?}"
+    );
+    beat_once(&state, &m, &mut ls).await?;
+    assert_eq!(sent(&rec).len(), 5, "back to normal: no change, no send");
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_send_is_queued_for_retry() -> anyhow::Result<()> {
+    let (state, _rec) = setup().await?;
+    let mut m = monitor(&state.db, "fake", 0, 0, false).await?;
+    sqlx::query("UPDATE notifications SET provider = 'failing' WHERE id IN (SELECT notification_id FROM monitor_notifications WHERE monitor_id = $1)")
+        .bind(m.id)
+        .execute(&state.db)
+        .await?;
+    set(&mut m, "down");
+    beat_once(&state, &m, &mut LoopState::default()).await?;
+    let (msg, err, attempts): (String, String, i32) = sqlx::query_as(
+        "SELECT msg, last_error, attempts FROM notification_queue WHERE monitor_id = $1",
+    )
+    .bind(m.id)
+    .fetch_one(&state.db)
+    .await?;
+    assert_eq!(msg, "[Site] [🔴 Down] Down");
+    assert!(err.contains("503"), "{err}");
+    assert_eq!(attempts, 1);
     Ok(())
 }

@@ -75,8 +75,27 @@ pub async fn connect(database_url: &str) -> anyhow::Result<PgPool> {
         .max_connections(max)
         .connect(database_url)
         .await?;
-    sqlx::migrate!("../../migrations").run(&pool).await?;
+    sqlx::migrate!("../../migrations")
+        .run(&pool)
+        .await
+        .map_err(migrate_hint)?;
     Ok(pool)
+}
+
+/// Adds a hint on what to do to migration errors an operator can hit after an upgrade or a bad build.
+fn migrate_hint(e: sqlx::migrate::MigrateError) -> anyhow::Error {
+    use sqlx::migrate::MigrateError::{VersionMismatch, VersionMissing};
+    let hint = match &e {
+        VersionMismatch(_) => {
+            "this build's copy of an already applied migration differs from the one the database ran \
+             (often CRLF line endings from a Windows checkout); build from a clean LF checkout or roll back"
+        }
+        VersionMissing(_) => {
+            "the database was migrated by a newer ruptime than this one; deploy that version or restore a backup"
+        }
+        _ => return e.into(),
+    };
+    anyhow::anyhow!("{e}: {hint}")
 }
 
 /// Read a setting value (settings.value is JSONB). Missing -> None.
@@ -94,4 +113,13 @@ pub async fn set_setting(db: &PgPool, key: &str, value: &serde_json::Value) -> s
         .execute(db)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod migrate_tests {
+    #[test]
+    fn mismatch_gets_a_hint() {
+        let e = super::migrate_hint(sqlx::migrate::MigrateError::VersionMismatch(20261201000000));
+        assert!(e.to_string().contains("CRLF"), "{e}");
+    }
 }
