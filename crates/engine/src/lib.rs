@@ -98,7 +98,10 @@ async fn dead_man(db: PgPool) {
             sqlx::query_scalar("SELECT min(interval) FROM monitors WHERE active")
                 .fetch_one(&db)
                 .await
-                .unwrap_or(None);
+                .unwrap_or_else(|e| {
+                    tracing::warn!("engine: liveness check cannot read monitors: {e:#}");
+                    None
+                });
         if is_stalled(seconds_since_beat(), min) {
             tracing::error!(
                 "engine: no monitor finished a beat for {} s; checks are stuck",
@@ -128,7 +131,7 @@ async fn check_clock(db: &PgPool) {
     let drift = (db_now - local).num_milliseconds() as f64 / 1000.0;
     if drift.abs() > MAX_DRIFT_SECS {
         tracing::warn!(
-            "clock drift: the database clock is {drift:+.1} s off this host's; uptime windows and \
+            "clock drift: the database clock is {drift:+.1} s off this host's clock; uptime windows and \
              retries will be skewed (check NTP on both)"
         );
     }

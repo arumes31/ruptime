@@ -443,9 +443,10 @@ async fn send_notification(state: &AppState, first: bool, monitor: &Monitor, bea
             return;
         }
     };
+    // Same for every channel: built once.
+    let ctx = notify_context(state, monitor, &hb, msg.clone()).await;
     for n in &list {
-        let ctx = notify_context(state, monitor, &hb, msg.clone()).await;
-        match crate::notify::send(state, n, ctx).await {
+        match crate::notify::send(state, n, ctx.clone()).await {
             Ok(_) => crate::queue::superseded(&state.db, n.id, monitor.id).await,
             Err(e) => {
                 tracing::error!(

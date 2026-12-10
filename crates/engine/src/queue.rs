@@ -1,4 +1,4 @@
-//! Retry queue for notification sends that failed: backoff from 30 s up to an hour, given up after a day.
+//! Retry queue for failed notification sends: backoff from 30 s up to an hour; a send is dropped after a day.
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -55,7 +55,7 @@ pub(crate) async fn superseded(db: &PgPool, notification_id: i64, monitor_id: i6
     }
 }
 
-/// Runs forever: retries due sends.
+/// Runs forever: retries the sends whose next try is due.
 pub(crate) async fn run(state: AppState) {
     loop {
         tokio::time::sleep(TICK).await;

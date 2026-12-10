@@ -98,7 +98,7 @@ fn from_row(r: &PgRow) -> sqlx::Result<Monitor> {
     })
 }
 
-/// Fill `notification_ids`, `tags` and `path_name`.
+/// Fill `notification_ids`, `tags`, `path_name` and `group_names`.
 async fn attach(conn: &mut PgConnection, monitors: &mut [Monitor]) -> sqlx::Result<()> {
     let ids: Vec<i64> = monitors.iter().map(|m| m.id).collect();
     let mut notifs: HashMap<i64, Vec<i64>> = HashMap::new();

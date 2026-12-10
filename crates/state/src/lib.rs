@@ -82,7 +82,7 @@ pub async fn connect(database_url: &str) -> anyhow::Result<PgPool> {
     Ok(pool)
 }
 
-/// Adds what to do to the migration errors an operator can hit after an upgrade or a bad build.
+/// Adds a hint on what to do to migration errors an operator can hit after an upgrade or a bad build.
 fn migrate_hint(e: sqlx::migrate::MigrateError) -> anyhow::Error {
     use sqlx::migrate::MigrateError::{VersionMismatch, VersionMissing};
     let hint = match &e {
