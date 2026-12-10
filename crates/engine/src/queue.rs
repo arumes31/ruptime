@@ -57,6 +57,8 @@ pub(crate) async fn superseded(
     .bind(up_to)
     .execute(db)
     .await;
+    // shortcut: a failed delete is only logged; the retry worker reads the same database, so it
+    // fails too until the database is back. Track pending invalidations if that ever proves wrong.
     if let Err(e) = res {
         tracing::warn!("cannot clear queued notifications: {e:#}");
     }
@@ -79,6 +81,9 @@ async fn retry_due(state: &AppState) -> anyhow::Result<()> {
     )
     .fetch_all(&state.db)
     .await?;
+    // A channel that failed in this batch would most likely fail again: its other rows wait for their
+    // next step instead of each holding up the batch for a provider timeout.
+    let mut failing = std::collections::HashSet::new();
     for r in rows {
         let id: i64 = r.try_get("id")?;
         let notification_id: i64 = r.try_get("notification_id")?;
@@ -95,6 +100,14 @@ async fn retry_due(state: &AppState) -> anyhow::Result<()> {
                 "giving up on queued notification {notification_id} for monitor {monitor_id} after {attempts} tries"
             );
             delete().await?;
+            continue;
+        }
+        if failing.contains(&notification_id) {
+            sqlx::query("UPDATE notification_queue SET next_try = $2 WHERE id = $1")
+                .bind(id)
+                .bind(Utc::now() + backoff(attempts))
+                .execute(&state.db)
+                .await?;
             continue;
         }
         if crate::draining() {
@@ -150,6 +163,7 @@ async fn retry_due(state: &AppState) -> anyhow::Result<()> {
                 superseded(&state.db, notification_id, monitor_id, Some(id)).await;
             }
             Err(e) => {
+                failing.insert(notification_id);
                 sqlx::query(
                     "UPDATE notification_queue SET attempts = attempts + 1, last_error = $2, next_try = $3 WHERE id = $1",
                 )
