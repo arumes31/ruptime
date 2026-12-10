@@ -29,6 +29,21 @@ pub fn extract_address(monitor: Option<&Monitor>) -> String {
         .unwrap_or_default()
 }
 
+/// A monitor URL fit for notifications and metrics: without userinfo, query or fragment, which may
+/// carry credentials. A value that does not parse as a URL is returned as it is.
+pub fn redact_url(u: &str) -> String {
+    match reqwest::Url::parse(u) {
+        Ok(mut url) if url.has_host() => {
+            let _ = url.set_username("");
+            let _ = url.set_password(None);
+            url.set_query(None);
+            url.set_fragment(None);
+            url.to_string()
+        }
+        _ => u.to_string(),
+    }
+}
+
 /// `extractAddress` over an upstream-shaped `monitorJSON` (`null` gives "").
 fn extract_address_json(m: &Value) -> String {
     let s = |k: &str| match m.get(k) {
@@ -136,7 +151,7 @@ pub fn monitor_json(m: &Monitor) -> Value {
         "description": m.description,
         "parent": m.parent_id,
         "type": m.kind,
-        "url": m.url.clone().unwrap_or_default(),
+        "url": m.url.as_deref().map(redact_url).unwrap_or_default(),
         "hostname": m.hostname,
         "port": m.port,
         "maxretries": m.max_retries,
@@ -458,6 +473,16 @@ pub const USER_AGENT: &str = concat!("ruptime/", env!("CARGO_PKG_VERSION"));
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redact_url_drops_credentials_and_query() {
+        assert_eq!(
+            redact_url("https://user:pw@h.example:8443/health?token=abc#x"),
+            "https://h.example:8443/health"
+        );
+        assert_eq!(redact_url("https://"), "https://");
+        assert_eq!(redact_url(""), "");
+    }
 
     #[test]
     fn cfg_flag_vs_cfg_bool() {

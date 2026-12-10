@@ -13,6 +13,21 @@ pub fn BackupSettings() -> impl IntoView {
     let mode = RwSignal::new("skip".to_string());
     let file = RwSignal::new_local(None::<web_sys::File>);
     let processing = RwSignal::new(false);
+    // Export and import both ask for the password again (backups hold every stored secret).
+    let password = RwSignal::new(String::new());
+    let export = move |_| {
+        let body = serde_json::json!({ "password": password.get_untracked() });
+        spawn_local(async move {
+            processing.set(true);
+            let res = api::post::<_, Value>("/api/backup/export", &body)
+                .await
+                .and_then(|data| download_json("ruptime-backup.json", &data));
+            processing.set(false);
+            if let Err(e) = res {
+                toast_error(e);
+            }
+        });
+    };
     let import = move |_| {
         let Some(f) = file.get_untracked() else {
             toast_error(t("Please choose a file to import."));
@@ -30,7 +45,7 @@ pub fn BackupSettings() -> impl IntoView {
                 .and_then(|v| v.as_string());
             let res = match text.map(|t| serde_json::from_str::<Value>(&t)) {
                 Some(Ok(data)) => {
-                    let body = serde_json::json!({ "data": data, "mode": mode });
+                    let body = serde_json::json!({ "data": data, "mode": mode, "password": password.get_untracked() });
                     api::post::<_, ()>("/api/backup/import", &body).await
                 }
                 Some(Err(e)) => Err(format!("{}: {e}", t("Invalid JSON"))),
@@ -44,8 +59,13 @@ pub fn BackupSettings() -> impl IntoView {
         <div class="my-4">
             <h4 class="mt-4 mb-2">{move || t("Export Backup")}</h4>
             <p>{move || t("backupDescription")}</p>
-            // The session cookie rides along with a plain link.
-            <a class="btn btn-primary" href="/api/backup/export" download="ruptime-backup.json">{move || t("Export")}</a>
+            <div class="mb-3" style="max-width: 24rem">
+                <label class="form-label" for="backup-password">{move || t("Current Password")}</label>
+                <input id="backup-password" type="password" class="form-control" autocomplete="current-password"
+                    prop:value=move || password.get() on:input=move |ev| password.set(event_target_value(&ev))/>
+                <div class="form-text">{move || t("backupPasswordHint")}</div>
+            </div>
+            <button type="button" class="btn btn-primary" disabled=move || processing.get() on:click=export>{move || t("Export")}</button>
 
             <h4 class="mt-5 mb-2">{move || t("Import Backup")}</h4>
             <div class="mb-3">
@@ -68,4 +88,26 @@ pub fn BackupSettings() -> impl IntoView {
             <button type="button" class="btn btn-outline-primary" disabled=move || processing.get() on:click=import>{move || t("Import")}</button>
         </div>
     }
+}
+
+/// Saves `data` as a JSON file through a temporary object URL.
+fn download_json(name: &str, data: &Value) -> Result<(), String> {
+    use wasm_bindgen::JsCast;
+    let text = serde_json::to_string_pretty(data).map_err(|e| e.to_string())?;
+    let parts = js_sys::Array::of1(&text.into());
+    let opts = web_sys::BlobPropertyBag::new();
+    opts.set_type("application/json");
+    let blob = web_sys::Blob::new_with_str_sequence_and_options(&parts, &opts)
+        .map_err(|_| t("Cannot create file"))?;
+    let url =
+        web_sys::Url::create_object_url_with_blob(&blob).map_err(|_| t("Cannot create file"))?;
+    let a = document()
+        .create_element("a")
+        .map_err(|_| t("Cannot create file"))?
+        .unchecked_into::<web_sys::HtmlAnchorElement>();
+    a.set_href(&url);
+    a.set_download(name);
+    a.click();
+    let _ = web_sys::Url::revoke_object_url(&url);
+    Ok(())
 }

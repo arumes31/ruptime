@@ -20,8 +20,17 @@ use ruptime_core::{ApiError, LiveEvent};
 use ruptime_state::{AppState, EngineCmd};
 
 /// Auth extractor for every route. Production uses `ruptime_auth::AuthUser`; tests plug in one that always passes.
-pub(crate) trait Auth: FromRequestParts<AppState> + Send + 'static {}
-impl<T: FromRequestParts<AppState> + Send + 'static> Auth for T {}
+pub(crate) trait Auth: FromRequestParts<AppState> + Send + 'static {
+    /// The signed-in user, for re-authentication and the audit log; `None` for test extractors.
+    fn user(&self) -> Option<&ruptime_auth::AuthUser> {
+        None
+    }
+}
+impl Auth for ruptime_auth::AuthUser {
+    fn user(&self) -> Option<&ruptime_auth::AuthUser> {
+        Some(self)
+    }
+}
 
 pub fn router() -> Router<AppState> {
     routes::<ruptime_auth::AuthUser>()
@@ -82,23 +91,21 @@ impl From<sqlx::Error> for Error {
 
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
-        let status = match &self {
-            Error::BadRequest(_) => StatusCode::BAD_REQUEST,
-            Error::NotFound(_) => StatusCode::NOT_FOUND,
-            Error::Conflict(_) => StatusCode::CONFLICT,
-            Error::Forbidden(_) => StatusCode::FORBIDDEN,
+        let (status, error) = match &self {
+            Error::BadRequest(m) => (StatusCode::BAD_REQUEST, m.clone()),
+            Error::NotFound(m) => (StatusCode::NOT_FOUND, m.clone()),
+            Error::Conflict(m) => (StatusCode::CONFLICT, m.clone()),
+            Error::Forbidden(m) => (StatusCode::FORBIDDEN, m.clone()),
+            // Logged in full; the client gets no internals (SQL, paths, hosts).
             Error::Internal(e) => {
                 tracing::error!("api error: {e:#}");
-                StatusCode::INTERNAL_SERVER_ERROR
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Internal server error".to_string(),
+                )
             }
         };
-        (
-            status,
-            Json(ApiError {
-                error: self.to_string(),
-            }),
-        )
-            .into_response()
+        (status, Json(ApiError { error })).into_response()
     }
 }
 

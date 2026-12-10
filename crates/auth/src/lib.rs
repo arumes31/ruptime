@@ -74,8 +74,9 @@ const SESSION_SECS: i64 = 24 * 3600;
 const TOTP_ISSUER: &str = "ruptime";
 const SETUP_EXPIRED: &str = "Setup has expired. Please restart the server";
 
-/// (window, first time `/api/auth/status` offered setup). Upstream better-auth-router.ts: setup closes
-/// 10 minutes after it was first offered, until the server restarts.
+/// (window, when the clock started). Upstream starts it when `/api/auth/status` first offers setup;
+/// here it starts with the server (see `router`), so an untouched install is not claimable for ever.
+/// Setup stays closed until the server restarts.
 static SETUP: Mutex<(Duration, Option<Instant>)> = Mutex::new((Duration::from_secs(600), None));
 
 /// `offer` starts the clock on first use. True once the window has passed.
@@ -90,6 +91,8 @@ fn setup_expired(offer: bool) -> bool {
 }
 
 pub fn router() -> Router<AppState> {
+    // Starts the setup window with the server.
+    let _ = setup_expired(true);
     Router::new()
         .route("/api/auth/status", get(status))
         .route("/api/auth/setup", post(setup))
@@ -404,22 +407,28 @@ async fn upgrade_hash(db: &PgPool, user_id: i64, password: &str, hash: &str) {
 }
 
 pub(crate) async fn check_password(db: &PgPool, user_id: i64, password: &str) -> Result<()> {
-    let hash = sqlx::query_scalar::<_, String>("SELECT password_hash FROM users WHERE id = $1")
-        .bind(user_id)
-        .fetch_optional(db)
-        .await?;
-    if verify_secret(password.to_string(), hash).await {
+    if password_matches(db, user_id, password).await? {
         Ok(())
     } else {
         Err(err(StatusCode::BAD_REQUEST, "Incorrect current password"))
     }
 }
 
-/// Username + password check against the active user (for /metrics basic auth). Unknown users burn the
-/// same argon2 time. Rate limiting is the caller's job.
+/// Whether `password` is user `user_id`'s current password (re-authentication before sensitive actions).
+pub async fn password_matches(db: &PgPool, user_id: i64, password: &str) -> sqlx::Result<bool> {
+    let hash = sqlx::query_scalar::<_, String>("SELECT password_hash FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_optional(db)
+        .await?;
+    Ok(verify_secret(password.to_string(), hash).await)
+}
+
+/// Username + password check against the active user (for /metrics basic auth). Users with 2FA never
+/// pass: a password alone must not unlock an account that needs a second factor (use an API key).
+/// Unknown users burn the same argon2 time. Rate limiting is the caller's job.
 pub async fn verify_password(db: &PgPool, username: &str, password: &str) -> anyhow::Result<bool> {
     let hash = sqlx::query_scalar::<_, String>(
-        "SELECT password_hash FROM users WHERE TRIM(username) = $1 AND active ORDER BY id LIMIT 1",
+        "SELECT password_hash FROM users WHERE TRIM(username) = $1 AND active AND NOT twofa_enabled ORDER BY id LIMIT 1",
     )
     .bind(username.trim())
     .fetch_optional(db)
@@ -734,6 +743,18 @@ async fn setup(
         tracing::error!("{SETUP_EXPIRED}");
         return Err(err(StatusCode::FORBIDDEN, SETUP_EXPIRED));
     }
+    if !rate_limit::login_pass(&ip) {
+        return Err(err(StatusCode::TOO_MANY_REQUESTS, rate_limit::MESSAGE));
+    }
+    const INITIALIZED: &str =
+        "ruptime has been initialized. If you want to run setup again, please delete the database.";
+    // Cheap answer for initialized instances before the leak check and hashing (rechecked under the lock).
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users)")
+        .fetch_one(&state.db)
+        .await?;
+    if exists {
+        return Err(err(StatusCode::CONFLICT, INITIALIZED));
+    }
     validate_password(&req.password)?;
     reject_leaked(&state, &req.password).await?;
     let hash = hash_secret(req.password).await?;
@@ -747,10 +768,7 @@ async fn setup(
         .fetch_one(&mut *tx)
         .await?;
     if exists {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "ruptime has been initialized. If you want to run setup again, please delete the database.",
-        ));
+        return Err(err(StatusCode::CONFLICT, INITIALIZED));
     }
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO users (username, password_hash) VALUES ($1, $2) RETURNING id",
@@ -899,7 +917,11 @@ async fn me(State(state): State<AppState>, user: AuthUser) -> Result<Json<Me>> {
     Ok(Json(load_me(&state.db, user.id).await?))
 }
 
-async fn revoke_other_sessions(db: &PgPool, user_id: i64, headers: &HeaderMap) -> Result<()> {
+async fn revoke_other_sessions(
+    db: impl sqlx::PgExecutor<'_>,
+    user_id: i64,
+    headers: &HeaderMap,
+) -> Result<()> {
     sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND token_hash IS DISTINCT FROM $2")
         .bind(user_id)
         .bind(session_hash(headers))
@@ -918,12 +940,15 @@ async fn change_password(
     validate_password(&req.new_password)?;
     reject_leaked(&state, &req.new_password).await?;
     let hash = hash_secret(req.new_password).await?;
+    // One transaction: other sessions never outlive the old password.
+    let mut tx = state.db.begin().await?;
     sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2")
         .bind(hash)
         .bind(user.id)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
-    revoke_other_sessions(&state.db, user.id, &headers).await?;
+    revoke_other_sessions(&mut *tx, user.id, &headers).await?;
+    tx.commit().await?;
     audit::record(
         &state.db,
         Some(user.id),

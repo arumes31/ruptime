@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::StatusCode;
-use axum::routing::{get, post};
+use axum::routing::post;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use ruptime_core::{
@@ -21,7 +21,7 @@ use crate::{
 
 pub(crate) fn routes<A: Auth>() -> Router<AppState> {
     Router::new()
-        .route("/api/backup/export", get(export_h::<A>))
+        .route("/api/backup/export", post(export_h::<A>))
         // Backups can be far larger than the 2 MB default body limit.
         .route(
             "/api/backup/import",
@@ -364,21 +364,76 @@ pub(crate) async fn import(s: &AppState, mut data: Backup, mode: &str) -> Result
     Ok(())
 }
 
-async fn export_h<A: Auth>(_: A, State(s): State<AppState>) -> Result<Json<Backup>> {
-    Ok(Json(export(&s).await?))
+/// Backups hold every stored secret: export and import ask for the password again and are audited.
+async fn reauth(
+    s: &AppState,
+    user: Option<&ruptime_auth::AuthUser>,
+    password: &str,
+    action: &str,
+    details: serde_json::Value,
+) -> Result<()> {
+    let Some(u) = user else {
+        return Ok(());
+    };
+    if !ruptime_auth::password_matches(&s.db, u.id, password).await? {
+        return Err(bad("Incorrect current password"));
+    }
+    ruptime_auth::audit::record(&s.db, Some(u.id), &u.username, action, "", details, None).await;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct ExportRequest {
+    #[serde(default)]
+    password: String,
+}
+
+async fn export_h<A: Auth>(
+    a: A,
+    State(s): State<AppState>,
+    Body(req): Body<ExportRequest>,
+) -> Result<impl axum::response::IntoResponse> {
+    reauth(
+        &s,
+        a.user(),
+        &req.password,
+        "backup.export",
+        serde_json::json!({}),
+    )
+    .await?;
+    Ok((
+        [
+            (axum::http::header::CACHE_CONTROL, "no-store"),
+            (
+                axum::http::header::CONTENT_DISPOSITION,
+                "attachment; filename=\"ruptime-backup.json\"",
+            ),
+        ],
+        Json(export(&s).await?),
+    ))
 }
 
 #[derive(Deserialize)]
 struct ImportRequest {
     data: Backup,
     mode: String,
+    #[serde(default)]
+    password: String,
 }
 
 async fn import_h<A: Auth>(
-    _: A,
+    a: A,
     State(s): State<AppState>,
     Body(req): Body<ImportRequest>,
 ) -> Result<StatusCode> {
+    reauth(
+        &s,
+        a.user(),
+        &req.password,
+        "backup.import",
+        serde_json::json!({ "mode": req.mode }),
+    )
+    .await?;
     import(&s, req.data, &req.mode).await?;
     Ok(StatusCode::NO_CONTENT)
 }

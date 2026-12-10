@@ -320,11 +320,27 @@ fn app(state: AppState, frame_sameorigin: bool) -> axum::Router {
         .fallback(static_or_spa)
         .with_state(state)
         .layer(tower_http::compression::CompressionLayer::new())
+        .layer(axum::middleware::map_response(security_headers))
         .layer(tower_http::trace::TraceLayer::new_for_http());
     if frame_sameorigin {
         app = app.layer(axum::middleware::map_response(frame_options));
     }
     app
+}
+
+/// Headers every response gets unless a handler set its own. No script-src: status pages may load the
+/// configured analytics script, and HSTS belongs to whatever terminates HTTPS.
+async fn security_headers(mut res: Response) -> Response {
+    let h = res.headers_mut();
+    h.entry(header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert(HeaderValue::from_static("nosniff"));
+    h.entry(header::REFERRER_POLICY)
+        .or_insert(HeaderValue::from_static("strict-origin-when-cross-origin"));
+    h.entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert(HeaderValue::from_static(
+            "object-src 'none'; base-uri 'self'",
+        ));
+    res
 }
 
 async fn frame_options(mut res: Response) -> Response {
@@ -432,6 +448,8 @@ mod tests {
         let res = get(&app, "/api/does/not/exist").await;
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
         assert_eq!(res.headers()[header::X_FRAME_OPTIONS], "SAMEORIGIN");
+        assert_eq!(res.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert!(res.headers().contains_key(header::CONTENT_SECURITY_POLICY));
         let body = axum::body::to_bytes(res.into_body(), usize::MAX)
             .await
             .expect("body");
