@@ -20,6 +20,9 @@ COPY --from=planner /src/recipe.json recipe.json
 RUN cargo chef cook --release --locked -p ruptime-server --recipe-path recipe.json \
  && cargo chef cook --release --locked --target wasm32-unknown-unknown -p ruptime-web --recipe-path recipe.json
 COPY . .
+# sqlx checksums migrations byte for byte: one checked out with CRLF (a Windows build) would refuse to
+# start against a database migrated by an LF build.
+RUN if grep -l "$(printf '\r')" migrations/*.sql; then echo "migrations must use LF line endings" >&2; exit 1; fi
 RUN cargo build --release --locked -p ruptime-server \
  && cp target/release/ruptime /ruptime \
  && cd crates/web && trunk build --release --locked
