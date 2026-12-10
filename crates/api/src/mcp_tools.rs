@@ -1,5 +1,5 @@
 //! MCP tools beyond upstream's get_info / get_monitors: status checks and monitor configuration for AI
-//! assistants. Reads need the "API and MCP" setting; changes also need "Allow changes" (`apiWriteEnabled`).
+//! assistants. Reads need the MCP setting (`mcpEnabled`); changes also need "Allow changes" (`mcpWriteEnabled`).
 //! Password-type config fields are masked on read, and the mask is ignored on write.
 use anyhow::{anyhow, bail};
 use ruptime_core::{FieldKind, Monitor};
@@ -126,11 +126,9 @@ pub(crate) async fn call(s: &AppState, name: &str, args: &Value) -> Option<anyho
 
 async fn run(s: &AppState, tool: &Tool, args: &Value) -> anyhow::Result<Value> {
     if tool.4
-        && ruptime_state::get_setting(&s.db, "apiWriteEnabled").await? != Some(Value::Bool(true))
+        && ruptime_state::get_setting(&s.db, "mcpWriteEnabled").await? != Some(Value::Bool(true))
     {
-        bail!(
-            "Changes through the API are disabled. Enable \"Allow changes\" under Settings -> General -> API and MCP."
-        );
+        bail!("Changes through MCP are disabled. Enable \"Allow changes\" under Settings -> MCP.");
     }
     let id = || {
         args.get("id")

@@ -137,9 +137,9 @@ pub fn ApiKeysSettings() -> impl IntoView {
                     }
                 }).collect_view()}
             </ul>
-            // Upstream links the docs from General > "API and MCP"; repeated here next to the keys they need.
+            // The keys serve the REST API (General > API) and the MCP server (Settings > MCP); linked here next to them.
             <div class="text-center mt-3 small">
-                {move || t("apiDescription")}<br/>
+                {move || t("restApiDescription")}<br/>
                 {move || t("apiDocumentation")} ": "
                 <a href="/api/docs" target="_blank" rel="noopener">"/api/docs"</a>
                 " · MCP: " <code>"/mcp"</code>

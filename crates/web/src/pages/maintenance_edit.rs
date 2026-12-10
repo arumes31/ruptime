@@ -450,7 +450,7 @@ fn Editor() -> impl IntoView {
                     <Show when=move || strategy() == "recurring-weekday">
                         <div class="my-3">
                             <label class="form-label">{move || t("dayOfWeek")}</label>
-                            <div class="weekday-picker d-flex gap-3">
+                            <div class="weekday-picker d-flex flex-wrap gap-3">
                                 {WEEKDAYS.iter().map(|(v, key)| {
                                     let v = *v;
                                     let id = format!("weekday{v}");

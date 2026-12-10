@@ -47,21 +47,32 @@ fn StatusPageList() -> impl IntoView {
             <div>
                 <A href="/add-status-page" attr:class="btn btn-primary mb-3">"+ " {move || t("New Status Page")}</A>
             </div>
-            <div class="shadow-box">
+            <div class="shadow-box spl-list">
                 {move || match pages.get() {
                     None => view! { <p class="p-3">"…"</p> }.into_any(),
                     Some(p) if p.is_empty() => view! { <div class="text-center p-3">{t("No status pages")}</div> }.into_any(),
-                    Some(p) => p.into_iter().map(|sp| view! {
-                        <div class="item d-flex align-items-center gap-3 p-3">
-                            <a href=format!("/status/{}", sp.slug) class="d-flex align-items-center gap-3 flex-grow-1">
-                                {sp.icon.clone().filter(|i| !i.is_empty()).map(|src| view! { <img src=src alt="" width="40" height="40"/> })}
-                                <div class="info">
-                                    <div class="title">{sp.title.clone()}</div>
-                                    <div class="slug">{format!("/status/{}", sp.slug)}</div>
+                    Some(p) => p.into_iter().enumerate().map(|(i, sp)| {
+                        let url = format!("/status/{}", sp.slug);
+                        let icon = match sp.icon.clone().filter(|i| !i.is_empty()) {
+                            Some(src) => view! { <img class="spl-icon" src=src alt=""/> }.into_any(),
+                            None => {
+                                let letter = sp.title.chars().next().unwrap_or('?').to_uppercase().to_string();
+                                view! { <span class=format!("spl-icon spl-tint-{}", i % 3) aria-hidden="true">{letter}</span> }.into_any()
+                            }
+                        };
+                        view! {
+                            <div class="spl-row">
+                                {icon}
+                                <div class="spl-info">
+                                    <a href=url.clone() class="spl-title">{sp.title.clone()}</a>
+                                    <span class="spl-slug">{url.clone()}</span>
                                 </div>
-                            </a>
-                            <a href=format!("/status/{}/edit", sp.slug) class="btn btn-sm btn-normal">{t("Edit")}</a>
-                        </div>
+                                <div class="spl-actions">
+                                    <a href=url class="btn btn-sm btn-normal">{t("Open")}</a>
+                                    <a href=format!("/status/{}/edit", sp.slug) class="btn btn-sm btn-ghost">{t("Edit")}</a>
+                                </div>
+                            </div>
+                        }
                     }).collect_view().into_any(),
                 }}
             </div>

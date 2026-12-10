@@ -107,22 +107,24 @@ fn List() -> impl IntoView {
             <div>
                 <A href="/add-maintenance" attr:class="btn btn-primary mb-3">"+ " {move || t("Schedule Maintenance")}</A>
             </div>
-            <div class="shadow-box">
+            <div class="shadow-box mt-list">
                 {move || match items.get() {
                     None => view! { <p class="p-3">"…"</p> }.into_any(),
                     Some(v) if v.is_empty() => view! { <div class="text-center p-3">{t("No Maintenance")}</div> }.into_any(),
-                    Some(v) => v.into_iter().map(|m| {
+                    Some(v) => view! {
+                        <div class="mt-head" aria-hidden="true">
+                            <span>{t("Status")}</span><span>{t("Title")}</span><span>{t("Window")}</span>
+                        </div>
+                        {v.into_iter().map(|m| {
                         let cls = maintenance_status_badge(&m.status);
                         let id = m.id;
                         let pills = window_pills(&m);
                         view! {
-                            <div class="item d-flex justify-content-between align-items-center flex-wrap gap-2 p-3">
-                                <div class="info">
-                                    <span class=format!("badge {cls} me-2")>{t(&format!("maintenanceStatus-{}", if m.status.is_empty() { "unknown" } else { &m.status }))}</span>
-                                    <strong class="title">{m.title.clone()}</strong>
-                                    <div>{pills.into_iter().map(|p| view! { <span class="timeslot">{p}</span> }).collect_view()}</div>
-                                </div>
-                                <div class="buttons d-flex gap-2">
+                            <div class="mt-row">
+                                <span><span class=format!("badge rounded-pill {cls}")>{t(&format!("maintenanceStatus-{}", if m.status.is_empty() { "unknown" } else { &m.status }))}</span></span>
+                                <strong class="mt-title">{m.title.clone()}</strong>
+                                <div class="mt-window">{pills.into_iter().map(|p| view! { <span>{p}</span> }).collect_view()}</div>
+                                <div class="mt-actions">
                                     {if m.active {
                                         view! { <button type="button" class="btn btn-sm btn-normal" on:click=move |_| act(id, "pause")>{t("Pause")}</button> }.into_any()
                                     } else {
@@ -134,7 +136,8 @@ fn List() -> impl IntoView {
                                 </div>
                             </div>
                         }
-                    }).collect_view().into_any(),
+                    }).collect_view()}
+                    }.into_any(),
                 }}
             </div>
         </div>
