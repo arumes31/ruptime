@@ -245,6 +245,20 @@ mod tests {
                 .collect();
             missing.sort();
             assert!(missing.is_empty(), "{name} lacks {missing:?}");
+            // `{0}`, `{here}` ... must survive translation, or the value is never filled in.
+            let holes = |s: &str| {
+                let mut v: Vec<String> = s
+                    .split('{')
+                    .skip(1)
+                    .filter_map(|p| p.split_once('}'))
+                    .map(|(h, _)| h.to_string())
+                    .collect();
+                v.sort();
+                v
+            };
+            for (k, v) in &en {
+                assert_eq!(holes(v), holes(&de[k]), "{name}: placeholders of {k:?}");
+            }
         }
     }
 
