@@ -44,7 +44,7 @@ fn read_api_key(headers: &HeaderMap) -> Option<&str> {
     v.trim().split(' ').next_back().filter(|k| !k.is_empty())
 }
 
-/// The REST API is off unless switched on; the MCP server is on unless switched off.
+/// The REST API is off unless switched on; the MCP server is on unless switched off. A non-boolean value counts as unset.
 async fn setting_on(s: &AppState, key: &str, default: bool) -> Result<bool, Box<Response>> {
     ruptime_state::get_setting(&s.db, key)
         .await
