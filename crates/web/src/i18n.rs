@@ -230,6 +230,24 @@ pub fn plural(s: &str, n: i64) -> String {
 mod tests {
     use super::*;
 
+    /// English and German are fully supported: every English string has a German translation.
+    #[test]
+    fn german_is_complete() {
+        let en = parse(include_str!("../assets/lang/en.json"));
+        for (name, src) in [
+            ("de-DE", include_str!("../assets/lang/de-DE.json")),
+            ("de-CH", include_str!("../assets/lang/de-CH.json")),
+        ] {
+            let de = parse(src);
+            let mut missing: Vec<_> = en
+                .keys()
+                .filter(|k| de.get(*k).is_none_or(String::is_empty))
+                .collect();
+            missing.sort();
+            assert!(missing.is_empty(), "{name} lacks {missing:?}");
+        }
+    }
+
     /// Literal keys passed to `t(`, `tf(` or `tn(` in Rust source (comment lines are skipped).
     fn literal_keys(src: &str) -> Vec<String> {
         let code: String = src
