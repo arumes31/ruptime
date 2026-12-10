@@ -438,7 +438,7 @@ pub fn markdown_html(src: &str) -> String {
 
 /// Settings defaults the upstream Settings page fills in for missing keys.
 pub fn apply_settings_defaults(s: &mut JsonMap) {
-    let defaults: [(&str, Value); 11] = [
+    let defaults: [(&str, Value); 12] = [
         ("checkUpdate", true.into()),
         ("searchEngineIndex", false.into()),
         ("entryPage", "dashboard".into()),
@@ -449,7 +449,8 @@ pub fn apply_settings_defaults(s: &mut JsonMap) {
         ("domainExpiryNotifyDays", serde_json::json!([7, 14, 21])),
         ("trustProxy", false.into()),
         ("apiEnabled", false.into()),
-        ("apiWriteEnabled", false.into()),
+        ("mcpEnabled", true.into()),
+        ("mcpWriteEnabled", false.into()),
     ];
     for (k, v) in defaults {
         if s.get(k).is_none_or(Value::is_null) {

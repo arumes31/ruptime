@@ -8,6 +8,7 @@ pub mod settings_backup;
 pub mod settings_docker;
 pub mod settings_general;
 pub mod settings_history;
+pub mod settings_mcp;
 pub mod settings_notifications;
 pub mod settings_proxies;
 pub mod settings_remote_browsers;

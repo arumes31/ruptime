@@ -44,20 +44,29 @@ fn read_api_key(headers: &HeaderMap) -> Option<&str> {
     v.trim().split(' ').next_back().filter(|k| !k.is_empty())
 }
 
-async fn api_enabled(s: &AppState) -> Result<bool, Box<Response>> {
-    ruptime_state::get_setting(&s.db, "apiEnabled")
+/// The REST API is off unless switched on; the MCP server is on unless switched off.
+async fn setting_on(s: &AppState, key: &str, default: bool) -> Result<bool, Box<Response>> {
+    ruptime_state::get_setting(&s.db, key)
         .await
-        .map(|v| v == Some(Value::Bool(true)))
+        .map(|v| v.and_then(|v| v.as_bool()).unwrap_or(default))
         .map_err(|e| Box::new(internal("Internal server error", e)))
 }
 
-/// Upstream requireApiKey: API enabled, rate limit (rejected requests count too), then a valid API key.
-/// Never accepts a session cookie.
-/// A per-IP bucket comes first, so one client sending junk keys cannot drain the shared one.
+async fn api_enabled(s: &AppState) -> Result<bool, Box<Response>> {
+    setting_on(s, "apiEnabled", false).await
+}
+
+/// Upstream requireApiKey: API enabled, then [`check_api_key`].
 pub(crate) async fn require_api_key(s: &AppState, parts: &mut Parts) -> Result<i64, Box<Response>> {
     if !api_enabled(s).await? {
         return Err(Box::new(fail(StatusCode::FORBIDDEN, "The API is disabled")));
     }
+    check_api_key(s, parts).await
+}
+
+/// Rate limit (rejected requests count too), then a valid API key. Never accepts a session cookie.
+/// A per-IP bucket comes first, so one client sending junk keys cannot drain the shared one.
+async fn check_api_key(s: &AppState, parts: &mut Parts) -> Result<i64, Box<Response>> {
     let ip = ruptime_auth::client_ip(s, parts).await;
     if !ruptime_auth::api_ip_pass(&ip) || !ruptime_auth::api_pass() {
         return Err(Box::new(fail(
@@ -633,7 +642,7 @@ async fn docs_h<A: Auth>(State(s): State<AppState>, mut parts: Parts) -> Respons
         Ok(false) => {
             return text(
                 StatusCode::FORBIDDEN,
-                "The API is disabled. Enable \"API and MCP\" in Settings -> General to use the API and this documentation.",
+                "The API is disabled. Enable \"API\" in Settings -> General to use the API and this documentation.",
             );
         }
         Err(r) => return *r,
@@ -681,7 +690,12 @@ fn server_info_json() -> Value {
 }
 
 async fn mcp_h(State(s): State<AppState>, mut parts: Parts, body: axum::body::Bytes) -> Response {
-    if let Err(r) = require_api_key(&s, &mut parts).await {
+    match setting_on(&s, "mcpEnabled", true).await {
+        Ok(true) => {}
+        Ok(false) => return fail(StatusCode::FORBIDDEN, "MCP is disabled"),
+        Err(r) => return *r,
+    }
+    if let Err(r) = check_api_key(&s, &mut parts).await {
         return *r;
     }
     let (method, headers) = (parts.method, parts.headers);

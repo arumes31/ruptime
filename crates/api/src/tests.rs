@@ -2178,6 +2178,33 @@ async fn public_api_and_mcp_with_api_key() {
         let (st, h, b) = call_with(app, "POST", "/mcp", &auth, Some(body)).await;
         (st, h, json_of(&b))
     };
+    // MCP has its own switch: on by default, independent of the REST API.
+    ruptime_state::set_setting(db, "apiEnabled", &json!(false))
+        .await
+        .expect("setting");
+    sqlx::query("DELETE FROM settings WHERE key = 'mcpEnabled'")
+        .execute(db)
+        .await
+        .expect("reset");
+    let ping = json!({"jsonrpc": "2.0", "id": 0, "method": "ping"});
+    assert_eq!(mcp(ping.clone()).await.0, StatusCode::OK);
+    ruptime_state::set_setting(db, "mcpEnabled", &json!(false))
+        .await
+        .expect("setting");
+    let (st, _, r) = mcp(ping).await;
+    assert_eq!(
+        (st, r),
+        (
+            StatusCode::FORBIDDEN,
+            json!({"ok": false, "msg": "MCP is disabled"})
+        )
+    );
+    ruptime_state::set_setting(db, "mcpEnabled", &json!(true))
+        .await
+        .expect("setting");
+    ruptime_state::set_setting(db, "apiEnabled", &json!(true))
+        .await
+        .expect("setting");
     let (st, h, r) = mcp(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
         "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}})).await;
     assert_eq!(st, StatusCode::OK);
@@ -2208,7 +2235,7 @@ async fn public_api_and_mcp_with_api_key() {
     assert!(text.contains('\n'), "pretty JSON");
     assert!(json_of(text.as_bytes())["monitors"].is_array());
 
-    // Monitor tools: changes need apiWriteEnabled; password fields are masked and survive an update.
+    // Monitor tools: changes need mcpWriteEnabled; password fields are masked and survive an update.
     let tool = |name: &'static str, arguments: Value| async move {
         let (_, _, r) = mcp(json!({"jsonrpc": "2.0", "id": 30, "method": "tools/call",
             "params": {"name": name, "arguments": arguments}}))
@@ -2221,12 +2248,12 @@ async fn public_api_and_mcp_with_api_key() {
     };
     let new = json!({"monitor": {"name": "mcp", "type": "http", "url": "https://example.com", "active": false,
         "config": {"basic_auth_user": "u", "basic_auth_pass": "s3cret"}}});
-    ruptime_state::set_setting(db, "apiWriteEnabled", &json!(false))
+    ruptime_state::set_setting(db, "mcpWriteEnabled", &json!(false))
         .await
         .expect("setting");
     let (failed, text) = tool("create_monitor", new.clone()).await;
     assert!(failed && text.contains("Allow changes"), "{text}");
-    ruptime_state::set_setting(db, "apiWriteEnabled", &json!(true))
+    ruptime_state::set_setting(db, "mcpWriteEnabled", &json!(true))
         .await
         .expect("setting");
     let (failed, text) = tool("create_monitor", new).await;
@@ -2254,7 +2281,7 @@ async fn public_api_and_mcp_with_api_key() {
     assert!(json_of(text.as_bytes())["fields"].is_array());
     assert!(!tool("delete_monitor", json!({"id": mid})).await.0);
     assert!(tool("get_monitor", json!({"id": mid})).await.0, "deleted");
-    ruptime_state::set_setting(db, "apiWriteEnabled", &json!(false))
+    ruptime_state::set_setting(db, "mcpWriteEnabled", &json!(false))
         .await
         .expect("setting");
     let (_, _, r) =

@@ -204,17 +204,23 @@ pub fn NotificationsSettings() -> impl IntoView {
                 <For each=move || list.get() key=|n| (n.id, n.name.clone(), n.is_default) let:n>
                     {
                         let id = n.id;
+                        let provider = n.provider.clone();
+                        let provider_name = move || providers.with(|p| {
+                            p.iter().find(|x| x.id == provider).map_or_else(|| provider.clone(), |x| x.name.clone())
+                        });
                         view! {
-                            <li class="list-group-item">
-                                {n.name.clone()}
-                                {n.is_default.then(|| view! { <span class="badge bg-primary ms-2">{move || t("Default")}</span> })}
-                                <br/>
-                                <a href="#" on:click=move |ev| { ev.prevent_default();
+                            <li class="list-group-item d-flex align-items-center justify-content-between gap-2">
+                                <div class="flex-grow-1">
+                                    <strong>{n.name.clone()}</strong>
+                                    {n.is_default.then(|| view! { <span class="badge bg-primary ms-2">{move || t("Default")}</span> })}
+                                    <div class="small text-muted">{provider_name}</div>
+                                </div>
+                                <button type="button" class="btn btn-sm btn-normal" on:click=move |_| {
                                     // Look up the current row: a kept keyed row would hold a stale config.
                                     if let Some(n) = list.with_untracked(|l| l.iter().find(|x| x.id == id).cloned()) {
                                         show(Some(n))
                                     }
-                                }>{move || t("Edit")}</a>
+                                }>{move || t("Edit")}</button>
                             </li>
                         }
                     }

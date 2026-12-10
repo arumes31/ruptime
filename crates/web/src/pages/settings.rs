@@ -18,6 +18,7 @@ const MENU: &[(&str, &str)] = &[
     ("remote-browsers", "Remote Browsers"),
     ("security", "Security"),
     ("api-keys", "API Keys"),
+    ("mcp", "MCP"),
     ("proxies", "Proxies"),
     ("backup", "Backup"),
     ("about", "About"),
@@ -84,6 +85,7 @@ fn sub_page(page: &str) -> AnyView {
         }
         "security" => view! { <settings_security::SecuritySettings/> }.into_any(),
         "api-keys" => view! { <settings_api_keys::ApiKeysSettings/> }.into_any(),
+        "mcp" => view! { <settings_mcp::McpSettings/> }.into_any(),
         "proxies" => view! { <settings_proxies::ProxiesSettings/> }.into_any(),
         "backup" => view! { <settings_backup::BackupSettings/> }.into_any(),
         "about" => view! { <settings_about::AboutSettings/> }.into_any(),
