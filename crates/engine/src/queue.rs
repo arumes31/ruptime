@@ -15,25 +15,26 @@ pub(crate) fn backoff(attempts: i32) -> chrono::Duration {
     chrono::Duration::seconds((30 * 4_i64.pow(exp)).min(3600))
 }
 
-/// Queues a failed send of `msg` for heartbeat `heartbeat_id`.
+/// Queues a failed send of `msg` for `beat` (as sent, flap notices included).
 pub(crate) async fn enqueue(
     db: &PgPool,
     notification_id: i64,
     monitor_id: i64,
-    heartbeat_id: i64,
+    beat: &ruptime_core::Heartbeat,
     msg: &str,
     err: &anyhow::Error,
 ) {
     let res = sqlx::query(
-        "INSERT INTO notification_queue (notification_id, monitor_id, heartbeat_id, msg, last_error, next_try)
-         VALUES ($1, $2, NULLIF($3, 0), $4, $5, $6)",
+        "INSERT INTO notification_queue (notification_id, monitor_id, heartbeat_id, msg, last_error, next_try, heartbeat_msg)
+         VALUES ($1, $2, NULLIF($3, 0), $4, $5, $6, $7)",
     )
     .bind(notification_id)
     .bind(monitor_id)
-    .bind(heartbeat_id)
+    .bind(beat.id)
     .bind(msg)
     .bind(format!("{err:#}"))
     .bind(Utc::now() + backoff(1))
+    .bind(&beat.msg)
     .execute(db)
     .await;
     if let Err(e) = res {
@@ -76,7 +77,7 @@ pub(crate) async fn run(state: AppState) {
 
 async fn retry_due(state: &AppState) -> anyhow::Result<()> {
     let rows = sqlx::query(
-        "SELECT id, notification_id, monitor_id, heartbeat_id, msg, attempts, created_at
+        "SELECT id, notification_id, monitor_id, heartbeat_id, msg, attempts, created_at, heartbeat_msg
          FROM notification_queue WHERE next_try <= now() ORDER BY id LIMIT 50",
     )
     .fetch_all(&state.db)
@@ -116,6 +117,11 @@ async fn retry_due(state: &AppState) -> anyhow::Result<()> {
         // In line with the monitor's live sends; one that went out meanwhile cleared the row.
         let mut turn = crate::beat::take_turn(monitor_id);
         turn.wait().await;
+        // The wait may have taken a while.
+        if Utc::now() - created > GIVE_UP {
+            delete().await?;
+            continue;
+        }
         let still_queued: Option<i64> =
             sqlx::query_scalar("SELECT id FROM notification_queue WHERE id = $1")
                 .bind(id)
@@ -151,10 +157,13 @@ async fn retry_due(state: &AppState) -> anyhow::Result<()> {
                 last_down_time: None,
             },
         };
-        if let Some(hb) = ctx.heartbeat.as_mut()
-            && hb.msg.is_empty()
-        {
-            hb.msg = "N/A".into();
+        if let Some(hb) = ctx.heartbeat.as_mut() {
+            if let Some(sent) = r.try_get::<Option<String>, _>("heartbeat_msg")? {
+                hb.msg = sent;
+            }
+            if hb.msg.is_empty() {
+                hb.msg = "N/A".into();
+            }
         }
         match crate::notify::send(state, &n, ctx).await {
             Ok(_) => {

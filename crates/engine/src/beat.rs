@@ -403,7 +403,8 @@ async fn apply_flap(
     };
     let changes = earlier + i64::from(bean.important);
     match (was, changes >= FLAP_CHANGES) {
-        (false, true) => {
+        // Muting starts only with a notice; a change that sends nothing (e.g. into maintenance) waits.
+        (false, true) if notify.is_some() => {
             if let Some(n) = notify.as_mut() {
                 n.msg = format!(
                     "Flapping: {changes} status changes in {FLAP_WINDOW_MIN} minutes, notifications paused until it is stable. {}",
@@ -412,7 +413,7 @@ async fn apply_flap(
             }
             Some(true)
         }
-        (false, false) => None,
+        (false, _) => None,
         // Quiet for a whole window (only this change, or none): report where it settled.
         (true, _) if changes <= i64::from(bean.important) => {
             let mut n = bean.clone();
@@ -459,7 +460,7 @@ async fn send_notification(state: &AppState, first: bool, monitor: &Monitor, bea
                     "Cannot send notification to {}: {e:#}; queued for retry",
                     n.name
                 );
-                crate::queue::enqueue(&state.db, n.id, monitor.id, hb.id, &msg, &e).await;
+                crate::queue::enqueue(&state.db, n.id, monitor.id, &hb, &msg, &e).await;
             }
         }
     }
@@ -785,10 +786,38 @@ pub(crate) fn set_next_beat(monitor_id: i64, at: Option<DateTime<Utc>>) {
     }
 }
 
-/// Seconds the most overdue running monitor is past its scheduled beat (negative: none is due yet);
+/// Per running monitor loop: by when its next beat must have finished (scheduled start, plus the
+/// longest a check may run, plus slack). Only liveness reads it.
+fn deadlines() -> &'static Mutex<HashMap<i64, DateTime<Utc>>> {
+    static D: OnceLock<Mutex<HashMap<i64, DateTime<Utc>>>> = OnceLock::new();
+    D.get_or_init(Default::default)
+}
+
+/// Arms the deadline of `monitor`'s next beat, due `after` from now; `None` clears it (loop stopped).
+pub(crate) fn set_deadline(monitor: &Monitor, after: Option<StdDuration>) {
+    if let Ok(mut map) = deadlines().lock() {
+        match after.map(|a| a + check_guard(monitor) + StdDuration::from_secs(300)) {
+            Some(d) => {
+                let at = chrono::Duration::from_std(d).ok().map(|d| Utc::now() + d);
+                map.insert(monitor.id, at.unwrap_or(DateTime::<Utc>::MAX_UTC));
+            }
+            None => {
+                map.remove(&monitor.id);
+            }
+        }
+    }
+}
+
+pub(crate) fn clear_deadline(monitor_id: i64) {
+    if let Ok(mut map) = deadlines().lock() {
+        map.remove(&monitor_id);
+    }
+}
+
+/// Seconds the most overdue running monitor loop is past its deadline (negative: none is);
 /// `None` when no monitor loop runs.
 pub(crate) fn most_overdue_secs(now: DateTime<Utc>) -> Option<i64> {
-    let map = next_beats().lock().ok()?;
+    let map = deadlines().lock().ok()?;
     map.values().map(|t| (now - *t).num_seconds()).max()
 }
 

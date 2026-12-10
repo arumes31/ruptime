@@ -5,6 +5,8 @@ CREATE TABLE notification_queue (
     monitor_id      BIGINT NOT NULL REFERENCES monitors(id) ON DELETE CASCADE,
     heartbeat_id    BIGINT,
     msg             TEXT NOT NULL,
+    -- The heartbeat message as sent (flap notices change it), restored on retry.
+    heartbeat_msg   TEXT,
     attempts        INT NOT NULL DEFAULT 1,
     last_error      TEXT NOT NULL DEFAULT '',
     next_try        TIMESTAMPTZ NOT NULL,

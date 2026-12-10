@@ -60,18 +60,15 @@ pub(crate) async fn server_tz(db: &PgPool) -> chrono_tz::Tz {
         .unwrap_or(chrono_tz::Tz::UTC)
 }
 
-/// How far a running monitor may be past its scheduled beat before the engine counts as stuck. Checks
-/// bound themselves by their timeout, so a beat this late means a hung loop or a starved runtime.
-const STALL_SECS: i64 = 600;
-
-/// Seconds the most overdue monitor loop is past its scheduled beat; `None` when no loop runs.
+/// Seconds the most overdue monitor loop is past its deadline (scheduled beat + the longest its check
+/// may run + 5 min); `None` when no loop runs.
 pub fn seconds_overdue() -> Option<i64> {
     beat::most_overdue_secs(chrono::Utc::now())
 }
 
-/// Whether the engine looks stuck, from [`seconds_overdue`].
+/// Whether the engine looks stuck: a monitor loop missed its deadline (a hung loop or a starved runtime).
 pub fn is_stalled(overdue: Option<i64>) -> bool {
-    overdue.is_some_and(|s| s > STALL_SECS)
+    overdue.is_some_and(|s| s > 0)
 }
 
 /// Logs once a minute while the engine looks stuck (`/healthz` reports it too), and hourly while
@@ -83,7 +80,7 @@ async fn dead_man(db: PgPool) {
         let overdue = seconds_overdue();
         if is_stalled(overdue) {
             tracing::error!(
-                "engine: a monitor is {} s past its scheduled check; checks are stuck",
+                "engine: a monitor loop is {} s past its deadline; checks are stuck",
                 overdue.unwrap_or_default()
             );
         }
@@ -186,6 +183,7 @@ fn stop(tasks: &mut HashMap<i64, JoinHandle<()>>, id: i64) {
         t.abort();
     }
     beat::set_next_beat(id, None);
+    beat::clear_deadline(id);
 }
 
 /// `run` with the boot delay between monitor starts given in milliseconds (tests pass `0..=0`).
@@ -281,6 +279,14 @@ async fn monitor_loop(state: AppState, monitor: ruptime_core::Monitor) {
     let interval = Duration::from_secs(u64::try_from(monitor.interval.max(1)).unwrap_or(1));
     let mut ls = beat::LoopState::default();
     // Push monitors wait one interval before the first check.
+    beat::set_deadline(
+        &monitor,
+        Some(if monitor.kind == "push" {
+            interval
+        } else {
+            Duration::ZERO
+        }),
+    );
     if monitor.kind == "push" {
         beat::set_next_beat(
             monitor.id,
@@ -308,6 +314,7 @@ async fn monitor_loop(state: AppState, monitor: ruptime_core::Monitor) {
                 .ok()
                 .map(|d| chrono::Utc::now() + d),
         );
+        beat::set_deadline(&monitor, Some(delay));
         tokio::time::sleep(delay).await;
     }
 }
@@ -340,11 +347,11 @@ mod tests {
     }
 
     #[test]
-    fn stalled_means_a_beat_ten_minutes_overdue() {
+    fn stalled_means_a_missed_deadline() {
         assert!(!is_stalled(None));
         assert!(!is_stalled(Some(-30)));
-        assert!(!is_stalled(Some(600)));
-        assert!(is_stalled(Some(601)));
+        assert!(!is_stalled(Some(0)));
+        assert!(is_stalled(Some(1)));
     }
 
     #[test]
