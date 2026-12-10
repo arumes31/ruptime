@@ -292,22 +292,98 @@ const OPERATIONS: [(&str, &str, &str, &str, &str); 2] = [
     ),
 ];
 
-/// Runs an operation: `{info}` or `{monitors}` (without the `ok` flag). `None` for an unknown id.
-async fn resolve(s: &AppState, operation_id: &str) -> Option<anyhow::Result<Value>> {
+/// Narrows a monitor list (`get_monitors`, `/api/uptime`): query string on REST, tool arguments on MCP.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct Filter {
+    limit: Option<usize>,
+    offset: Option<usize>,
+    /// Tag name, case-insensitive.
+    tag: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    /// Last heartbeat status (only `/api/uptime` entries carry one).
+    status: Option<i64>,
+    active: Option<bool>,
+}
+
+impl Filter {
+    fn from_query(uri: &axum::http::Uri) -> Result<Self, Box<Response>> {
+        axum::extract::Query::<Self>::try_from_uri(uri)
+            .map(|q| q.0)
+            .map_err(|_| Box::new(fail(StatusCode::BAD_REQUEST, "Invalid query parameters")))
+    }
+
+    /// `(page, total matching)`, in list order.
+    fn apply(&self, list: Vec<Value>) -> (Vec<Value>, usize) {
+        let tag = self.tag.as_deref().map(str::to_lowercase);
+        let matching: Vec<Value> = list
+            .into_iter()
+            .filter(|m| self.kind.as_deref().is_none_or(|k| m["type"] == k))
+            .filter(|m| self.active.is_none_or(|a| m["active"] == a))
+            .filter(|m| self.status.is_none_or(|st| m["status"] == st))
+            .filter(|m| {
+                tag.as_deref().is_none_or(|t| {
+                    m["tags"].as_array().is_some_and(|tags| {
+                        tags.iter()
+                            .any(|x| x["name"].as_str().is_some_and(|n| n.to_lowercase() == t))
+                    })
+                })
+            })
+            .collect();
+        let total = matching.len();
+        let page = matching
+            .into_iter()
+            .skip(self.offset.unwrap_or(0))
+            .take(self.limit.unwrap_or(usize::MAX))
+            .collect();
+        (page, total)
+    }
+}
+
+/// JSON Schema of [`Filter`] (MCP inputs).
+fn filter_schema(with_status: bool) -> Value {
+    let mut p = json!({
+        "limit": { "type": "integer", "minimum": 1 },
+        "offset": { "type": "integer", "minimum": 0 },
+        "tag": { "type": "string", "description": "Only monitors with this tag name" },
+        "type": { "type": "string", "description": "Only this monitor type, e.g. http" },
+        "active": { "type": "boolean" },
+    });
+    if with_status {
+        p["status"] = json!({ "type": "integer", "description": "Last status: 0 down, 1 up, 2 pending, 3 maintenance" });
+    }
+    p
+}
+
+/// The compact monitor list (MCP resource `ruptime://monitors`).
+pub(crate) async fn monitor_list(s: &AppState) -> anyhow::Result<Value> {
+    compact_monitors(s).await.map(Value::from)
+}
+
+/// Runs an operation: `{info}` or `{monitors, total}` (without the `ok` flag). `None` for an unknown id.
+async fn resolve(
+    s: &AppState,
+    operation_id: &str,
+    filter: &Filter,
+) -> Option<anyhow::Result<Value>> {
     Some(match operation_id {
         "get_info" => info(s).await.map(|i| json!({ "info": i })),
-        "get_monitors" => compact_monitors(s).await.map(|m| json!({ "monitors": m })),
+        "get_monitors" => compact_monitors(s).await.map(|m| {
+            let (monitors, total) = filter.apply(m);
+            json!({ "monitors": monitors, "total": total })
+        }),
         _ => return None,
     })
 }
 
 /// Upstream createRouteHandler: `{ok: true, ...body}` or 500 `{ok: false, msg}`.
-async fn answer(s: &AppState, operation_id: &str) -> Response {
+async fn answer(s: &AppState, operation_id: &str, filter: &Filter) -> Response {
     let error = OPERATIONS
         .iter()
         .find(|o| o.0 == operation_id)
         .map_or("Internal server error", |o| o.4);
-    match resolve(s, operation_id).await {
+    match resolve(s, operation_id, filter).await {
         Some(Ok(Value::Object(mut body))) => {
             body.insert("ok".into(), Value::Bool(true));
             Json(Value::Object(body)).into_response()
@@ -321,7 +397,7 @@ async fn info_h(State(s): State<AppState>, mut parts: Parts) -> Response {
     if let Err(r) = require_api_key(&s, &mut parts).await {
         return *r;
     }
-    answer(&s, "get_info").await
+    answer(&s, "get_info", &Filter::default()).await
 }
 
 /// GET /api/monitors with an API key (called from the monitors list handler).
@@ -329,7 +405,10 @@ pub(crate) async fn monitors(s: &AppState, parts: &mut Parts) -> Response {
     if let Err(r) = require_api_key(s, parts).await {
         return *r;
     }
-    answer(s, "get_monitors").await
+    match Filter::from_query(&parts.uri) {
+        Ok(f) => answer(s, "get_monitors", &f).await,
+        Err(r) => *r,
+    }
 }
 
 /// GET /api/uptime with an API key: every monitor with its last status and uptime, for dashboards such as rdash.
@@ -338,8 +417,15 @@ pub(crate) async fn uptime(s: &AppState, parts: &mut Parts) -> Response {
     if let Err(r) = require_api_key(s, parts).await {
         return *r;
     }
+    let filter = match Filter::from_query(&parts.uri) {
+        Ok(f) => f,
+        Err(r) => return *r,
+    };
     match uptime_status(s).await {
-        Ok(list) => Json(json!({ "ok": true, "uptime": list })).into_response(),
+        Ok(list) => {
+            let (list, total) = filter.apply(list);
+            Json(json!({ "ok": true, "uptime": list, "total": total })).into_response()
+        }
         Err(e) => internal("Failed to get the uptime", format!("{e:#}")),
     }
 }
@@ -464,6 +550,19 @@ fn monitor_host(
 
 // ---------- OpenAPI document and docs page ----------
 
+/// OpenAPI query parameters of [`Filter`].
+fn query_params(with_status: bool) -> Value {
+    let Value::Object(props) = filter_schema(with_status) else {
+        return json!([]);
+    };
+    json!(
+        props
+            .into_iter()
+            .map(|(name, schema)| json!({ "name": name, "in": "query", "required": false, "schema": schema }))
+            .collect::<Vec<_>>()
+    )
+}
+
 fn openapi_document() -> Value {
     let error_responses = json!({
         "401": { "description": "Missing or invalid API key", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
@@ -506,6 +605,7 @@ fn openapi_document() -> Value {
                 "operationId": id,
                 "summary": summary,
                 "description": description,
+                "parameters": if id == "get_monitors" { query_params(false) } else { json!([]) },
                 "responses": responses,
             } }),
         );
@@ -522,7 +622,8 @@ fn openapi_document() -> Value {
             "security": [{ "bearerAuth": [] }],
             "operationId": "get_uptime_status",
             "summary": "Get the status and uptime of all monitors",
-            "description": "Every monitor with the host it checks (no credentials, path or query), its last heartbeat (status 0 down, 1 up, 2 pending, 3 maintenance, null before the first check) and its uptime ratios (0 to 1).",
+            "description": "Every monitor with the host it checks (no credentials, path or query), its last heartbeat (status 0 down, 1 up, 2 pending, 3 maintenance, null before the first check) and its uptime ratios (0 to 1). `total` counts the matches before limit/offset.",
+            "parameters": query_params(true),
             "responses": responses,
         } }),
     );
@@ -891,12 +992,24 @@ async fn mcp_message(
                 id,
                 json!({
                     "protocolVersion": version,
-                    "capabilities": { "tools": { "listChanged": false } },
+                    "capabilities": {
+                        "tools": { "listChanged": false },
+                        "resources": { "listChanged": false },
+                        "prompts": { "listChanged": false },
+                    },
                     "serverInfo": server_info_json(),
                 }),
             )
         }
         "ping" => rpc_result(id, json!({})),
+        "resources/list"
+        | "resources/templates/list"
+        | "resources/read"
+        | "prompts/list"
+        | "prompts/get" => match crate::mcp_tools::catalog(s, method, &params).await {
+            Ok(r) => rpc_result(id, r),
+            Err((code, msg)) => rpc_error(id, code, &msg),
+        },
         "tools/list" => rpc_result(id, json!({ "tools": tool_list() })),
         "tools/call" => match call_tool(s, caller, &params).await {
             Ok(result) => rpc_result(id, result),
@@ -918,7 +1031,7 @@ async fn modern_request(
     let mut result = match method {
         "server/discover" => json!({
             "supportedVersions": MODERN_VERSIONS,
-            "capabilities": { "tools": {} },
+            "capabilities": { "tools": {}, "resources": {}, "prompts": {} },
             "ttlMs": TTL_MS,
             "cacheScope": "private",
         }),
@@ -928,6 +1041,14 @@ async fn modern_request(
             Err(msg) => return (StatusCode::OK, rpc_error(id, -32602, &msg)),
         },
         "ping" => json!({}),
+        "resources/list"
+        | "resources/templates/list"
+        | "resources/read"
+        | "prompts/list"
+        | "prompts/get" => match crate::mcp_tools::catalog(s, method, params).await {
+            Ok(r) => r,
+            Err((code, msg)) => return (StatusCode::OK, rpc_error(id, code, &msg)),
+        },
         // The transport requires 404 for an unimplemented method (this includes `initialize`).
         _ => {
             return (
@@ -950,10 +1071,15 @@ fn tool_list() -> Vec<Value> {
     OPERATIONS
         .iter()
         .map(|(name, _, _, description, _)| {
+            let props = if *name == "get_monitors" {
+                filter_schema(false)
+            } else {
+                json!({})
+            };
             json!({
                 "name": name,
                 "description": description,
-                "inputSchema": { "type": "object", "properties": {} },
+                "inputSchema": { "type": "object", "properties": props },
             })
         })
         .chain(
@@ -975,7 +1101,8 @@ async fn call_tool(
         .and_then(Value::as_str)
         .unwrap_or_default();
     let args = params.get("arguments").unwrap_or(&Value::Null);
-    let outcome = match resolve(s, name).await {
+    let filter: Filter = serde_json::from_value(args.clone()).unwrap_or_default();
+    let outcome = match resolve(s, name, &filter).await {
         None => crate::mcp_tools::call(s, caller, name, args).await,
         found => found,
     };
@@ -996,6 +1123,39 @@ async fn call_tool(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn filter_narrows_then_pages() {
+        let m = |id: i64, kind: &str, status: Value, tag: &str| json!({"id": id, "type": kind, "active": true, "status": status, "tags": [{"name": tag}]});
+        let list = vec![
+            m(1, "http", json!(0), "Prod"),
+            m(2, "http", json!(1), "prod"),
+            m(3, "dns", json!(0), "dev"),
+            m(4, "http", Value::Null, "prod"),
+        ];
+        let ids = |(page, total): (Vec<Value>, usize)| {
+            (
+                page.iter()
+                    .filter_map(|x| x["id"].as_i64())
+                    .collect::<Vec<_>>(),
+                total,
+            )
+        };
+        let f = |q: &str| {
+            Filter::from_query(&format!("/api/uptime?{q}").parse().expect("uri")).expect("filter")
+        };
+        assert_eq!(ids(f("").apply(list.clone())), (vec![1, 2, 3, 4], 4));
+        assert_eq!(
+            ids(f("tag=PROD&type=http").apply(list.clone())),
+            (vec![1, 2, 4], 3)
+        );
+        assert_eq!(ids(f("status=0").apply(list.clone())), (vec![1, 3], 2));
+        assert_eq!(
+            ids(f("limit=2&offset=1").apply(list.clone())),
+            (vec![2, 3], 4)
+        );
+        assert!(Filter::from_query(&"/x?limit=abc".parse().expect("uri")).is_err());
+    }
+
     use super::*;
 
     #[test]

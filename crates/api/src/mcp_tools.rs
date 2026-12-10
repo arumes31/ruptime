@@ -6,7 +6,7 @@ use ruptime_core::{FieldKind, Monitor};
 use ruptime_state::AppState;
 use serde_json::{Value, json};
 
-use crate::{monitors, notifications};
+use crate::{maintenance, monitors, notifications, status_pages};
 
 const MASK: &str = "********";
 
@@ -23,7 +23,97 @@ fn id_prop() -> Value {
     json!({ "id": { "type": "integer", "description": "Monitor id (see get_monitors)" } })
 }
 
+fn maintenance_id() -> Value {
+    json!({ "id": { "type": "integer", "description": "Maintenance id (see list_maintenance)" } })
+}
+
+fn slug_prop() -> Value {
+    json!({ "slug": { "type": "string", "description": "Status page slug (see list_status_pages)" } })
+}
+
+const MAINTENANCE_SHAPE: &str = "Fields: title, description, strategy (manual | single | recurring-interval | recurring-weekday | recurring-day-of-month | cron), active, start_date / end_date (RFC 3339, single), start_time / end_time (\"HH:MM\", recurring), weekdays (1 = Mon .. 7 = Sun), days_of_month, interval_day, cron + duration (minutes), timezone (IANA, \"SAME_AS_SERVER\" or \"UTC\"), monitor_ids, status_page_ids.";
+
 pub(crate) const TOOLS: &[Tool] = &[
+    (
+        "list_maintenance",
+        "Maintenance windows with their computed status (under-maintenance, scheduled, ended, inactive) and next time slots.",
+        || json!({}),
+        &[],
+        false,
+    ),
+    (
+        "create_maintenance",
+        "Create a maintenance window; monitors in it are not alerted on while it runs. `maintenance` holds the fields; omitted ones take their defaults (strategy manual, active).",
+        || json!({ "maintenance": { "type": "object", "description": MAINTENANCE_SHAPE } }),
+        &["maintenance"],
+        true,
+    ),
+    (
+        "update_maintenance",
+        "Change a maintenance window: `changes` holds only the fields to change (list_maintenance shape).",
+        || {
+            let mut p = maintenance_id();
+            p["changes"] = json!({ "type": "object", "description": MAINTENANCE_SHAPE });
+            p
+        },
+        &["id", "changes"],
+        true,
+    ),
+    (
+        "pause_maintenance",
+        "Pause (deactivate) a maintenance window.",
+        maintenance_id,
+        &["id"],
+        true,
+    ),
+    (
+        "resume_maintenance",
+        "Resume (activate) a paused maintenance window.",
+        maintenance_id,
+        &["id"],
+        true,
+    ),
+    (
+        "delete_maintenance",
+        "Delete a maintenance window.",
+        maintenance_id,
+        &["id"],
+        true,
+    ),
+    (
+        "list_status_pages",
+        "Status pages: slug, title, description, published flag and their monitor groups.",
+        || json!({}),
+        &[],
+        false,
+    ),
+    (
+        "list_incidents",
+        "Incidents of one status page, newest first (pinned = shown on the page, resolved = closed).",
+        slug_prop,
+        &["slug"],
+        false,
+    ),
+    (
+        "create_incident",
+        "Post an incident on a status page; it is pinned at the top until resolved. Content is Markdown.",
+        || {
+            let mut p = slug_prop();
+            p["title"] = json!({ "type": "string" });
+            p["content"] = json!({ "type": "string", "description": "Markdown" });
+            p["style"] = json!({ "type": "string", "enum": ["info", "warning", "danger", "primary", "light", "dark"], "default": "warning" });
+            p
+        },
+        &["slug", "title", "content"],
+        true,
+    ),
+    (
+        "resolve_incident",
+        "Mark an incident resolved and unpin it.",
+        || json!({ "id": { "type": "integer", "description": "Incident id (see list_incidents)" } }),
+        &["id"],
+        true,
+    ),
     (
         "get_monitor",
         "Full configuration of one monitor. Password fields are masked.",
@@ -260,8 +350,253 @@ async fn run(s: &AppState, tool: &Tool, args: &Value) -> anyhow::Result<Value> {
             monitors::remove(s, id, children).await.map_err(err)?;
             json!({ "deleted": id })
         }
+        "list_maintenance" => {
+            let tz = ruptime_engine::server_timezone(&s.db).await;
+            json!(
+                maintenance::list(&mut *s.db.acquire().await?, &tz)
+                    .await
+                    .map_err(err)?
+            )
+        }
+        "create_maintenance" | "update_maintenance" => {
+            let (id, mut base, changes) = if tool.0 == "create_maintenance" {
+                let m = ruptime_core::Maintenance {
+                    strategy: "manual".into(),
+                    active: true,
+                    ..Default::default()
+                };
+                (None, serde_json::to_value(m)?, args.get("maintenance"))
+            } else {
+                let id = id()?;
+                let old = maintenance::get_one(&s.db, id).await.map_err(err)?;
+                (Some(id), serde_json::to_value(old)?, args.get("changes"))
+            };
+            merge(
+                &[],
+                &mut base,
+                changes.ok_or_else(|| anyhow!("`maintenance` / `changes` is required"))?,
+            )?;
+            json!(
+                maintenance::upsert(s, serde_json::from_value(base)?, id)
+                    .await
+                    .map_err(err)?
+            )
+        }
+        "pause_maintenance" | "resume_maintenance" => {
+            let id = id()?;
+            let active = tool.0 == "resume_maintenance";
+            maintenance::set_active(s, id, active).await.map_err(err)?;
+            json!({ "id": id, "active": active })
+        }
+        "delete_maintenance" => {
+            let id = id()?;
+            maintenance::remove(s, id).await.map_err(err)?;
+            json!({ "deleted": id })
+        }
+        "list_status_pages" => json!(
+            status_pages::list(&mut *s.db.acquire().await?)
+                .await
+                .map_err(err)?
+        ),
+        "list_incidents" => json!(
+            status_pages::list_incidents(&s.db, slug(args)?)
+                .await
+                .map_err(err)?
+        ),
+        "create_incident" => {
+            let text = |k: &str| {
+                args.get(k)
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .ok_or_else(|| anyhow!("`{k}` (string) is required"))
+            };
+            let incident = ruptime_core::Incident {
+                title: text("title")?,
+                content: text("content")?,
+                style: text("style").unwrap_or_else(|_| "warning".into()),
+                pin: true,
+                ..Default::default()
+            };
+            json!(
+                status_pages::create_incident(&s.db, slug(args)?, incident)
+                    .await
+                    .map_err(err)?
+            )
+        }
+        "resolve_incident" => {
+            let id = id()?;
+            status_pages::resolve_incident(&s.db, id)
+                .await
+                .map_err(err)?;
+            json!({ "id": id, "resolved": true })
+        }
         other => bail!("Tool {other} not found"),
     })
+}
+
+/// Fixed resources: (uri, name, description, read tool).
+const RESOURCES: [(&str, &str, &str, &str); 4] = [
+    (
+        "ruptime://monitors",
+        "Monitors",
+        "Every monitor with its group path, tags and active flag.",
+        "get_monitors",
+    ),
+    (
+        "ruptime://uptime",
+        "Uptime",
+        "Uptime of every monitor over 24 h, 30 days and a year.",
+        "get_uptime",
+    ),
+    (
+        "ruptime://maintenance",
+        "Maintenance",
+        "Maintenance windows and their status.",
+        "list_maintenance",
+    ),
+    (
+        "ruptime://status-pages",
+        "Status pages",
+        "Status pages and their groups.",
+        "list_status_pages",
+    ),
+];
+
+/// Prompts: (name, description, text). `{days}` is filled from the argument of the same name.
+const PROMPTS: [(&str, &str, &str); 2] = [
+    (
+        "triage_down_monitors",
+        "Find monitors that are down or pending and explain the likely cause from their latest checks.",
+        "Use the ruptime tools. Call get_uptime and get_monitors, pick the monitors whose last status is down (0) or pending (2), and call get_heartbeats for each (limit 10). For every one, say since when it fails, quote the latest error message, and name the most likely cause (DNS, TLS, timeout, HTTP status, refused connection). Mention monitors under maintenance separately. Do not change anything.",
+    ),
+    (
+        "uptime_report",
+        "Summarise uptime and response times, worst monitors first.",
+        "Use the ruptime tools. Call get_uptime and get_monitors and write a short uptime report for the last {days} days: overall uptime, the five monitors with the lowest uptime (with their 24 h and 30 day figures and average response time), and certificates expiring within 14 days. Keep it to one screen.",
+    ),
+];
+
+/// `resources/*` and `prompts/*`. `Err((json-rpc code, message))`.
+pub(crate) async fn catalog(
+    s: &AppState,
+    method: &str,
+    params: &Value,
+) -> Result<Value, (i64, String)> {
+    let invalid = |m: &str| (-32602, m.to_string());
+    match method {
+        "resources/list" => Ok(
+            json!({ "resources": RESOURCES.iter().map(|(uri, name, description, _)| json!({
+            "uri": uri, "name": name, "description": description, "mimeType": "application/json",
+        })).collect::<Vec<_>>() }),
+        ),
+        "resources/templates/list" => Ok(json!({ "resourceTemplates": [
+            { "uriTemplate": "ruptime://monitor/{id}", "name": "Monitor", "description": "Configuration (password fields masked) and the latest 20 checks of one monitor.", "mimeType": "application/json" },
+            { "uriTemplate": "ruptime://status-page/{slug}", "name": "Status page", "description": "One status page with its incidents.", "mimeType": "application/json" },
+        ] })),
+        "resources/read" => {
+            let uri = params
+                .get("uri")
+                .and_then(Value::as_str)
+                .ok_or_else(|| invalid("`uri` is required"))?;
+            let body = read_resource(s, uri)
+                .await
+                .ok_or((-32002, format!("Resource not found: {uri}")))?
+                .map_err(|e| (-32603, format!("{e:#}")))?;
+            Ok(json!({ "contents": [{
+                "uri": uri,
+                "mimeType": "application/json",
+                "text": serde_json::to_string_pretty(&body).unwrap_or_default(),
+            }] }))
+        }
+        "prompts/list" => Ok(
+            json!({ "prompts": PROMPTS.iter().map(|(name, description, text)| {
+            let args: Vec<Value> = if text.contains("{days}") {
+                vec![json!({ "name": "days", "description": "Report period in days (default 7)", "required": false })]
+            } else {
+                vec![]
+            };
+            json!({ "name": name, "description": description, "arguments": args })
+        }).collect::<Vec<_>>() }),
+        ),
+        "prompts/get" => {
+            let name = params
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let (_, description, text) = PROMPTS
+                .iter()
+                .find(|p| p.0 == name)
+                .ok_or_else(|| invalid(&format!("Unknown prompt: {name}")))?;
+            let days = params
+                .pointer("/arguments/days")
+                .and_then(|d| {
+                    d.as_str()
+                        .map(str::to_owned)
+                        .or_else(|| d.as_i64().map(|n| n.to_string()))
+                })
+                .filter(|d| d.parse::<u32>().is_ok_and(|n| (1..=3650).contains(&n)))
+                .unwrap_or_else(|| "7".into());
+            Ok(json!({
+                "description": description,
+                "messages": [{ "role": "user", "content": { "type": "text", "text": text.replace("{days}", &days) } }],
+            }))
+        }
+        _ => Err((-32601, "Method not found".into())),
+    }
+}
+
+/// Contents of a `ruptime://` resource; `None` when there is no such resource.
+async fn read_resource(s: &AppState, uri: &str) -> Option<anyhow::Result<Value>> {
+    let tool = |name: &str| TOOLS.iter().find(|t| t.0 == name);
+    if let Some((.., read)) = RESOURCES.iter().find(|r| r.0 == uri) {
+        if *read == "get_monitors" {
+            return Some(crate::public_api::monitor_list(s).await);
+        }
+        return Some(run(s, tool(read)?, &json!({})).await);
+    }
+    if let Some(id) = uri.strip_prefix("ruptime://monitor/") {
+        let args = json!({ "id": id.parse::<i64>().ok()? });
+        return Some(
+            async {
+                let monitor = run(
+                    s,
+                    tool("get_monitor").ok_or_else(|| anyhow!("get_monitor"))?,
+                    &args,
+                )
+                .await?;
+                let checks = run(
+                    s,
+                    tool("get_heartbeats").ok_or_else(|| anyhow!("get_heartbeats"))?,
+                    &args,
+                )
+                .await?;
+                Ok(json!({ "monitor": monitor, "heartbeats": checks }))
+            }
+            .await,
+        );
+    }
+    if let Some(slug) = uri.strip_prefix("ruptime://status-page/") {
+        return Some(
+            async {
+                let err = |e: crate::Error| anyhow!("{e}");
+                let page = status_pages::get_by_slug(&mut *s.db.acquire().await?, slug)
+                    .await
+                    .map_err(err)?;
+                let incidents = status_pages::list_incidents(&s.db, slug)
+                    .await
+                    .map_err(err)?;
+                Ok(json!({ "statusPage": page, "incidents": incidents }))
+            }
+            .await,
+        );
+    }
+    None
+}
+
+fn slug(args: &Value) -> anyhow::Result<&str> {
+    args.get("slug")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("`slug` (string) is required"))
 }
 
 /// Shallow merge of `changes` into `base`, `config` one level deeper. A [`MASK`] sent back for a value

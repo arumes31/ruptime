@@ -549,6 +549,10 @@ pub(crate) async fn update_incident(db: &PgPool, id: i64, mut i: Incident) -> Re
     get_incident(db, id).await
 }
 
+pub(crate) async fn resolve_incident(db: &PgPool, id: i64) -> Result<StatusCode> {
+    exec_incident(db, "UPDATE incidents SET resolved = TRUE, pin = FALSE, last_updated_date = now() WHERE id = $1", id).await
+}
+
 async fn exec_incident(db: &PgPool, sql: &'static str, id: i64) -> Result<StatusCode> {
     if sqlx::query(sql).bind(id).execute(db).await?.rows_affected() == 0 {
         return Err(not_found("Incident not found"));
@@ -595,7 +599,7 @@ async fn resolve_h<A: Auth>(
     State(s): State<AppState>,
     Path(id): Path<i64>,
 ) -> Result<StatusCode> {
-    exec_incident(&s.db, "UPDATE incidents SET resolved = TRUE, pin = FALSE, last_updated_date = now() WHERE id = $1", id).await
+    resolve_incident(&s.db, id).await
 }
 
 async fn unpin_h<A: Auth>(
