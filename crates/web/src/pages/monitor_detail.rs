@@ -552,7 +552,7 @@ fn Details(id: i64) -> impl IntoView {
                     {move || domain_info.get().flatten().map(|d| view! {
                         <div class="stat">
                             <h4>{t("labelDomainExpiry")}</h4>
-                            <p class="text-muted">{format!("({})", fmt_datetime(&d.expires_on).get(..10).unwrap_or_default())}</p>
+                            <p class="text-muted">{format!("({})", crate::components::format::fmt_iso(&d.expires_on).get(..10).unwrap_or_default())}</p>
                             <span class="num">{tn("days", d.days_remaining)}</span>
                         </div>
                     })}

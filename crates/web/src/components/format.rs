@@ -84,12 +84,20 @@ fn format_date(tz: Option<&str>, locale: &str, millis: i64) -> Option<String> {
 /// Date and time in the display timezone: upstream's "YYYY-MM-DD HH:MM:SS", or the UI language's
 /// style when Settings > General asks for it.
 pub fn fmt_datetime(t: &DateTime<Utc>) -> String {
-    let tz = display_timezone();
-    let locale = if locale_formats() {
-        crate::i18n::locale()
+    if locale_formats() {
+        fmt_datetime_in(t, crate::i18n::locale())
     } else {
-        "sv-SE".to_string()
-    };
+        fmt_iso(t)
+    }
+}
+
+/// Always "YYYY-MM-DD HH:MM:SS" in the display timezone: for callers that cut the string apart.
+pub fn fmt_iso(t: &DateTime<Utc>) -> String {
+    fmt_datetime_in(t, "sv-SE".to_string())
+}
+
+fn fmt_datetime_in(t: &DateTime<Utc>, locale: String) -> String {
+    let tz = display_timezone();
     if (tz.is_some() || locale != "sv-SE")
         && let Some(s) = format_date(tz.as_deref(), &locale, t.timestamp_millis())
     {
