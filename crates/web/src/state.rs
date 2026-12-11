@@ -34,6 +34,8 @@ pub struct AppState {
     pub notifications: RwSignal<Vec<Notification>>,
     /// Bumped on `LiveEvent::MaintenanceChanged`; maintenance pages can track it to refetch.
     pub maintenance_rev: RwSignal<u32>,
+    /// Bumped when a monitor's last status changes (filters and counts track this instead of every beat).
+    pub status_rev: RwSignal<u64>,
     /// The first REST snapshot has arrived.
     pub loaded: RwSignal<bool>,
     pub ws_connected: RwSignal<bool>,
@@ -54,6 +56,7 @@ thread_local! {
         tags: RwSignal::new(Vec::new()),
         notifications: RwSignal::new(Vec::new()),
         maintenance_rev: RwSignal::new(0),
+        status_rev: RwSignal::new(0),
         loaded: RwSignal::new(false),
         ws_connected: RwSignal::new(false),
     };
@@ -143,6 +146,7 @@ async fn install_snapshot() {
         ),
         Err(e) => report("heartbeats/latest", e),
     }
+    s.status_rev.update(|r| *r += 1);
     match uptime {
         Ok(v) => s
             .uptime
@@ -210,8 +214,17 @@ pub fn apply(ev: LiveEvent) {
                 }
                 s.important_live.update(|v| v.push(hb.clone()));
             }
+            let before = s.heartbeats.with_untracked(|h| {
+                h.get(&hb.monitor_id)
+                    .and_then(|v| v.last())
+                    .map(|b| b.status)
+            });
+            let changed = before != Some(hb.status);
             s.heartbeats
                 .update(|h| push_beat(h.entry(hb.monitor_id).or_default(), hb));
+            if changed {
+                s.status_rev.update(|r| *r += 1);
+            }
         }
         LiveEvent::MonitorChanged(m) => s.monitors.update(|ms| {
             ms.insert(m.id, m);
