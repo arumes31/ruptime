@@ -24,7 +24,7 @@ rumqttc = { version = "0.25.1", features = ["websocket"] }
 md-5 = "0.11.0"
 rand = { workspace = true }
 futures = { workspace = true }
-russh = "0.65.4"
+russh = "0.66.1"
 russh-sftp = "4.0.0"
 rskafka = { version = "0.6.0", default-features = false, features = ["transport-tls"] }
 # AWS MSK IAM (SigV4-presigned OAUTHBEARER token)
