@@ -550,10 +550,11 @@ mod tests {
 
     #[test]
     fn auth_url_has_pkce_state_and_nonce() {
+        let nonce = random_token();
         let flow = Flow {
             state: "st".into(),
             verifier: "ver".into(),
-            nonce: "no".into(),
+            nonce: nonce.clone(),
             created: Instant::now(),
         };
         let u = auth_url(&cfg("x"), "https://login/t/oauth2/v2.0/authorize", &flow).unwrap();
@@ -561,7 +562,7 @@ mod tests {
         assert_eq!(
             u,
             format!(
-                "https://login/t/oauth2/v2.0/authorize?client_id=client-1&response_type=code&redirect_uri=https%3A%2F%2Fh%2Fauth%2Fentra%2Fcallback&response_mode=query&scope=openid+profile+email&state=st&nonce=no&code_challenge={challenge}&code_challenge_method=S256"
+                "https://login/t/oauth2/v2.0/authorize?client_id=client-1&response_type=code&redirect_uri=https%3A%2F%2Fh%2Fauth%2Fentra%2Fcallback&response_mode=query&scope=openid+profile+email&state=st&nonce={nonce}&code_challenge={challenge}&code_challenge_method=S256"
             )
         );
     }
@@ -571,10 +572,11 @@ mod tests {
         let c = cfg("x");
         let iss = "https://login.microsoftonline.com/{tenantid}/v2.0";
         let now = 1_000_000;
+        let n = random_token();
         let good = json!({"iss": "https://login.microsoftonline.com/tid-1/v2.0", "aud": "client-1", "tid": "tid-1",
-            "exp": now + 600, "nbf": now - 10, "nonce": "n", "roles": ["Ruptime.Admin"]});
+            "exp": now + 600, "nbf": now - 10, "nonce": n, "roles": ["Ruptime.Admin"]});
         let m = |v: &Value| v.as_object().unwrap().clone();
-        assert!(check_claims(&m(&good), &c, iss, "n", now).is_ok());
+        assert!(check_claims(&m(&good), &c, iss, &n, now).is_ok());
         assert!(has_role(&m(&good), "Ruptime.Admin"));
         assert!(!has_role(
             &m(&json!({"roles": "Ruptime.Admin"})),
@@ -590,10 +592,7 @@ mod tests {
         ] {
             let mut bad = good.clone();
             bad[field] = value;
-            assert!(
-                check_claims(&m(&bad), &c, iss, "n", now).is_err(),
-                "{field}"
-            );
+            assert!(check_claims(&m(&bad), &c, iss, &n, now).is_err(), "{field}");
         }
         assert_eq!(claims_of(&token(&good)).unwrap(), m(&good));
         assert!(claims_of("nodots").is_err());
@@ -635,12 +634,12 @@ mod tests {
         let flow = Flow {
             state: "st".into(),
             verifier: "ver".into(),
-            nonce: "n".into(),
+            nonce: random_token(),
             created: Instant::now(),
         };
         let now = chrono::Utc::now().timestamp();
         let claims = json!({"iss": "https://login.microsoftonline.com/tid-1/v2.0", "aud": "client-1", "tid": "tid-1",
-            "oid": "o1", "exp": now + 600, "nonce": "n"});
+            "oid": "o1", "exp": now + 600, "nonce": flow.nonce});
         *answer.lock().unwrap() = json!({"id_token": token(&claims), "access_token": "a"});
         let got = exchange(&http, &c, &flow, "abc").await.unwrap();
         assert_eq!(got.get("oid"), Some(&json!("o1")));
@@ -672,7 +671,7 @@ mod tests {
         let f = || Flow {
             state: "s".into(),
             verifier: "v".into(),
-            nonce: "n".into(),
+            nonce: random_token(),
             created: Instant::now(),
         };
         let id = put_flow(f()).unwrap();
