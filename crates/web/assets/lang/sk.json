@@ -1723,7 +1723,7 @@
     "browserlessSupportedVersion": "Podporovaná verzia bez prehliadača: {version}",
     "Microsoft Graph Email": "Email (Microsoft Graph)",
     "Tenant ID": "Tenant ID",
-    "apiDescription": "Zverejniť koncové body /api a server MCP. Vyžaduje sa kľúč API, pričom táto funkcia je štandardne deaktivovaná, pretože rozhranie API je stále vo fáze alfa a môže sa zmeniť bez predchádzajúceho upozornenia.",
+    "apiDescription": "Zverejniť koncové body /api a server MCP. Vyžaduje sa kľúč API a táto funkcia je štandardne deaktivovaná.",
     "apiDocumentation": "Dokumentácia k API",
     "msGraphClientSecretDescription": "Zistite, ako {clientSecret} pre registráciu vašej aplikácie.",
     "msGraphClientSecretLink": "vytvoriť tajný kľúč klienta",
