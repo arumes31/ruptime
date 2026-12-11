@@ -142,6 +142,11 @@ pub(super) async fn better_auth_users(
         };
         let mut twofa_secret = None;
         let ba_twofa = b(&r, "twoFactorEnabled") == Some(true);
+        if ba_twofa && !secrets.contains_key(&ba_id) {
+            c.report.warn(format!(
+                "User `{username}`: 2FA is on but its secret is missing, imported with 2FA disabled"
+            ));
+        }
         if ba_twofa && let Some(enc) = secrets.get(&ba_id) {
             match &c.auth_secret {
                 None => no_secret += 1,
