@@ -198,6 +198,8 @@ textarea.form-control { resize: vertical; }
 .monitor-list { overflow-y: auto; flex: 1; padding: 0 .5rem; }
 .monitor-item { display: flex; align-items: flex-start; gap: .3rem; border-radius: 10px; margin: .25rem 0; }
 .monitor-item-wrap.filtered-out { display: none; }
+/* Off-screen rows skip layout and paint, so showing all rows again (clearing the search) stays fast. */
+.monitor-item-wrap { content-visibility: auto; contain-intrinsic-size: auto 72px; }
 .monitor-item:hover { background: var(--hover); }
 .monitor-item.active { background: color-mix(in srgb, var(--primary) 18%, transparent); }
 .monitor-item.disabled { opacity: .55; }
