@@ -857,6 +857,20 @@ async fn library_helpers_for_cli_and_metrics() {
             .await
             .expect("verify")
     );
+    // A password alone never passes for an account with 2FA.
+    sqlx::query("UPDATE users SET twofa_enabled = TRUE WHERE username = 'admin'")
+        .execute(db)
+        .await
+        .expect("2fa on");
+    assert!(
+        !ruptime_auth::verify_password(db, "admin", "password123")
+            .await
+            .expect("verify")
+    );
+    sqlx::query("UPDATE users SET twofa_enabled = FALSE WHERE username = 'admin'")
+        .execute(db)
+        .await
+        .expect("2fa off");
 
     assert!(
         ruptime_auth::reset_password(db, Some("nobody"), "newpassword1")

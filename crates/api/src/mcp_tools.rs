@@ -696,6 +696,12 @@ fn masked(s: &AppState, m: Monitor) -> anyhow::Result<Value> {
     {
         *url = json!(MASK);
     }
+    // The push token lets its holder submit heartbeats: a read-only key must not get it.
+    if let Some(token) = v.get_mut("push_token")
+        && token.as_str().is_some_and(|t| !t.is_empty())
+    {
+        *token = json!(MASK);
+    }
     if let Some(Value::Object(cfg)) = v.get_mut("config") {
         for (k, val) in cfg.iter_mut() {
             if sensitive(&secrets, k, val) {
@@ -725,6 +731,14 @@ mod tests {
             "the mask only keeps values that would be masked"
         );
         assert!(merge(&secrets, &mut base, &json!([1])).is_err());
+    }
+
+    #[test]
+    fn push_token_is_masked_and_kept_on_update() {
+        let mut base = json!({ "push_token": "abc123" });
+        merge(&[], &mut base, &json!({ "push_token": MASK })).unwrap();
+        assert_eq!(base["push_token"], "abc123");
+        assert!(sensitive(&[], "push_token", &json!("abc123")));
     }
 
     #[test]

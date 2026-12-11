@@ -160,23 +160,24 @@ async fn imports_sqlite_database() {
             (6, "ops".into(), false, None, false, None),
         ]
     );
+    // These accounts have 2FA (verify_password refuses them), so check the stored hashes directly.
     assert!(
-        ruptime_auth::verify_password(&pool, "admin", "better-pass")
+        ruptime_auth::password_matches(&pool, 1, "better-pass")
             .await
             .expect("verify")
     );
     assert!(
-        !ruptime_auth::verify_password(&pool, "admin", "legacy-pass")
+        !ruptime_auth::password_matches(&pool, 1, "legacy-pass")
             .await
             .expect("verify")
     );
     assert!(
-        ruptime_auth::verify_password(&pool, "old", "legacy-pass")
+        ruptime_auth::password_matches(&pool, 2, "legacy-pass")
             .await
             .expect("verify")
     );
     assert!(
-        ruptime_auth::verify_password(&pool, "merged", "legacy-pass")
+        ruptime_auth::password_matches(&pool, 4, "legacy-pass")
             .await
             .expect("verify")
     );

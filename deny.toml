@@ -23,6 +23,12 @@ ignore = [
     # Unmaintained, no replacement wired in yet.
     { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; used across the workspace, migration tracked separately" },
     { id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained; follows chrono" },
+    # liquid 0.26.11 (latest) -> anymap2; template rendering only.
+    { id = "RUSTSEC-2026-0319", reason = "anymap2 via liquid (latest); template rendering only" },
+    # Leptos/tachys -> paste; a proc macro used at build time.
+    { id = "RUSTSEC-2024-0436", reason = "paste via Leptos/tachys; proc macro used at build time only" },
+    # rumqttc 0.25.1 (latest) -> rustls-pemfile; MQTT monitor only.
+    { id = "RUSTSEC-2025-0134", reason = "rustls-pemfile via rumqttc (latest); MQTT monitor only" },
 ]
 
 [licenses]

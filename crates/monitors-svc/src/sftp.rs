@@ -14,16 +14,46 @@ use crate::util::{cfg_str, elapsed_ms};
 
 pub struct Sftp;
 
-/// Accepts every host key, like upstream (ssh2 without a host verifier).
-struct AcceptAll;
+/// Accepts only the host key whose SHA-256 fingerprint is configured (upstream accepts any key, which
+/// lets an impersonating server collect the password). Remembers what the server offered for the error.
+struct PinnedKey {
+    expected: String,
+    seen: Arc<std::sync::Mutex<Option<String>>>,
+}
 
-impl client::Handler for AcceptAll {
+/// "SHA256:<base64>" of a host key or of a certificate's key.
+fn fingerprint(key: &russh::keys::PublicKeyOrCertificate) -> String {
+    use russh::keys::PublicKeyOrCertificate as K;
+    let data = match key {
+        K::PublicKey { key, .. } => key.key_data(),
+        K::Certificate(c) => c.public_key(),
+    };
+    data.fingerprint(russh::keys::HashAlg::Sha256).to_string()
+}
+
+/// Configured fingerprints may come with or without the "SHA256:" prefix and trailing "=".
+fn same_fingerprint(expected: &str, seen: &str) -> bool {
+    let norm = |s: &str| {
+        s.trim()
+            .trim_start_matches("SHA256:")
+            .trim_end_matches('=')
+            .to_string()
+    };
+    !norm(expected).is_empty() && norm(expected) == norm(seen)
+}
+
+impl client::Handler for PinnedKey {
     type Error = russh::Error;
     async fn check_server_key(
         &mut self,
-        _key: &russh::keys::PublicKeyOrCertificate,
+        key: &russh::keys::PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        Ok(true)
+        let fp = fingerprint(key);
+        let ok = same_fingerprint(&self.expected, &fp);
+        if let Ok(mut s) = self.seen.lock() {
+            *s = Some(fp);
+        }
+        Ok(ok)
     }
 }
 
@@ -80,9 +110,26 @@ async fn session(m: &Monitor, host: &str, port: u16) -> anyhow::Result<()> {
         .await
         .map_err(|e| anyhow::anyhow!(format_io_error(&e, host, port)))?;
     let config = Arc::new(client::Config::default());
-    let mut handle = client::connect_stream(config, tcp, AcceptAll)
-        .await
-        .map_err(|e| format_ssh_error(e, host, port))?;
+    let seen = Arc::new(std::sync::Mutex::new(None));
+    let pinned = PinnedKey {
+        expected: cfg_str(m, "sshHostKey"),
+        seen: seen.clone(),
+    };
+    let mut handle = match client::connect_stream(config, tcp, pinned).await {
+        Ok(h) => h,
+        Err(russh::Error::UnknownKey) => {
+            let offered = seen.lock().ok().and_then(|s| s.clone()).unwrap_or_default();
+            if cfg_str(m, "sshHostKey").is_empty() {
+                anyhow::bail!(
+                    "Host key not verified: set \"Host key fingerprint\" to {offered} after checking it on the server (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub)"
+                );
+            }
+            anyhow::bail!(
+                "Host key mismatch: the server offered {offered}, which is not the configured fingerprint"
+            );
+        }
+        Err(e) => return Err(format_ssh_error(e, host, port)),
+    };
 
     let user = cfg_str(m, "sshUsername");
     let auth = match key {
@@ -150,6 +197,9 @@ impl MonitorType for Sftp {
     fn fields(&self) -> Vec<Field> {
         vec![
             Field::text("sshUsername", "Username").required(),
+            Field::text("sshHostKey", "Host key fingerprint")
+                .placeholder("SHA256:...")
+                .help("SHA-256 fingerprint of the server's host key (ssh-keygen -lf <host key>.pub). Required: the check refuses unknown servers before sending credentials, and its error shows the fingerprint the server offered."),
             Field::select(
                 "sshAuthMethod",
                 "Authentication Method",
@@ -219,6 +269,18 @@ mod tests {
             last_heartbeat: None,
             now: chrono::Utc::now(),
         }
+    }
+
+    #[test]
+    fn fingerprints_compare_with_or_without_prefix() {
+        let fp = "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU";
+        assert!(same_fingerprint(fp, fp));
+        assert!(same_fingerprint(
+            " 47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU= ",
+            fp
+        ));
+        assert!(!same_fingerprint("", fp));
+        assert!(!same_fingerprint("SHA256:other", fp));
     }
 
     #[tokio::test]

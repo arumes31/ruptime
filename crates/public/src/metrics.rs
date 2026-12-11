@@ -292,7 +292,12 @@ async fn render(db: &PgPool) -> anyhow::Result<String> {
             ("monitor_id".to_string(), id.to_string()),
             ("monitor_name".into(), m.try_get("name")?),
             ("monitor_type".into(), m.try_get("type")?),
-            ("monitor_url".into(), opt(m.try_get("url")?)),
+            (
+                "monitor_url".into(),
+                opt(m
+                    .try_get::<Option<String>, _>("url")?
+                    .map(|u| ruptime_plugin::notify_util::redact_url(&u))),
+            ),
             ("monitor_hostname".into(), opt(m.try_get("hostname")?)),
             (
                 "monitor_port".into(),

@@ -30,6 +30,8 @@ impl FromRequestParts<AppState> for NoAuth {
     }
 }
 
+impl crate::Auth for NoAuth {}
+
 struct Dummy(&'static str);
 
 #[async_trait]
@@ -917,7 +919,9 @@ async fn backup_roundtrip_skip_and_overwrite() {
     ctx.call("PUT", &format!("/api/status-pages/{slug}"), Some(sp))
         .await;
 
-    let (st, backup) = ctx.call("GET", "/api/backup/export", None).await;
+    let (st, backup) = ctx
+        .call("POST", "/api/backup/export", Some(json!({})))
+        .await;
     assert_eq!(st, StatusCode::OK);
     // Count only this test's monitors: other test binaries share the database.
     let named = |list: &Value, name: &Value| {
@@ -1115,6 +1119,8 @@ async fn websocket_forwards_live_events() {
 static SESSION_OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 struct FlagAuth;
+
+impl crate::Auth for FlagAuth {}
 
 impl FromRequestParts<AppState> for FlagAuth {
     type Rejection = StatusCode;
@@ -1315,7 +1321,9 @@ async fn backup_rejects_parent_cycles_and_repairs_entry_page() {
         )
         .await;
     let keep_id = keep["id"].as_i64().expect("id");
-    let (_, mut backup) = ctx.call("GET", "/api/backup/export", None).await;
+    let (_, mut backup) = ctx
+        .call("POST", "/api/backup/export", Some(json!({})))
+        .await;
     backup["monitors"] =
         json!([{"id": 900001, "name": unique("self"), "type": "group", "parent_id": 900001}]);
     let (st, err) = ctx
@@ -1569,7 +1577,9 @@ async fn revision3_status_pages_incidents_and_proxies() {
             .iter()
             .any(|x| x["id"] == p["id"] && x["active"] == false)
     );
-    let (_, backup) = ctx.call("GET", "/api/backup/export", None).await;
+    let (_, backup) = ctx
+        .call("POST", "/api/backup/export", Some(json!({})))
+        .await;
     assert!(
         backup["proxies"]
             .as_array()

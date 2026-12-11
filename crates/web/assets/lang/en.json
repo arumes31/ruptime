@@ -1772,5 +1772,8 @@
     "audit-sessions.revoke_others": "Logged out other sessions",
     "audit-password.change": "Changed password",
     "audit-2fa.enable": "Enabled 2FA",
-    "audit-2fa.disable": "Disabled 2FA"
+    "audit-2fa.disable": "Disabled 2FA",
+    "backupPasswordHint": "Backups contain every stored password and token, so export and import ask for your password again.",
+    "Cannot create file": "Cannot create file",
+    "Host key fingerprint": "Host key fingerprint"
 }
