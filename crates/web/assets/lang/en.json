@@ -1837,5 +1837,6 @@
     "entraErrorTwofa": "This account uses two-factor authentication and cannot be linked automatically. Sign in with its password.",
     "entraErrorRateLimited": "Too many sign-in attempts. Please wait a minute.",
     "entraErrorUnavailable": "Microsoft sign-in is not reachable right now.",
-    "entraErrorFailed": "Microsoft sign-in failed. Please try again."
+    "entraErrorFailed": "Microsoft sign-in failed. Please try again.",
+    "entraErrorNoIdentity": "Microsoft did not send the user's ID or name. Check the app registration's token configuration."
 }

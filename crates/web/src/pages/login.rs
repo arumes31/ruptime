@@ -132,6 +132,7 @@ fn entra_error_key(code: &str) -> &'static str {
         "twofa" => "entraErrorTwofa",
         "rate_limited" => "entraErrorRateLimited",
         "unavailable" => "entraErrorUnavailable",
+        "no_identity" | "no_name" => "entraErrorNoIdentity",
         _ => "entraErrorFailed",
     }
 }

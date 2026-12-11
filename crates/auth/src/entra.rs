@@ -338,15 +338,17 @@ pub(crate) async fn resolve_account(
     if let Some(row) = pre {
         return Ok(found(row));
     }
-    let taken: Option<bool> = sqlx::query_scalar(
-        "SELECT twofa_enabled FROM users WHERE lower(trim(username)) = lower($1) ORDER BY id LIMIT 1",
+    // (bound to another identity, 2FA) of the account with this name
+    let taken: Option<(bool, bool)> = sqlx::query_as(
+        "SELECT entra_oid IS NOT NULL, twofa_enabled FROM users WHERE lower(trim(username)) = lower($1) \
+         ORDER BY id LIMIT 1",
     )
     .bind(upn)
     .fetch_optional(db)
     .await?;
     match taken {
-        Some(true) => return Ok(Account::Refused("twofa")),
-        Some(false) => return Ok(Account::Refused("bound_other")),
+        Some((true, _)) => return Ok(Account::Refused("bound_other")),
+        Some((false, _)) => return Ok(Account::Refused("twofa")),
         None if !auto => return Ok(Account::Refused("no_account")),
         None => {}
     }
@@ -443,7 +445,8 @@ pub(crate) async fn callback(
     };
     let secure = secure_request(&state, &headers).await.unwrap_or(true);
     let flow = jar.get(FLOW_COOKIE).and_then(|c| Flow::decode(c.value()));
-    let mut res = if !rate_limit::login_pass(&ip) {
+    // Its own bucket: a sign-in already took a token from the shared login limit on /auth/entra/login.
+    let mut res = if !rate_limit::login_pass(&format!("entra-callback:{ip}")) {
         to_login("rate_limited")
     } else if let Some(flow) = flow {
         match finish(&state, &cfg, &ip, &headers, flow, &q).await {

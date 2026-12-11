@@ -1937,5 +1937,6 @@
     "entraErrorTwofa": "Dieses Konto nutzt Zwei-Faktor-Authentifizierung und kann nicht automatisch verknüpft werden. Melde dich mit dem Passwort an.",
     "entraErrorRateLimited": "Zu viele Anmeldeversuche. Bitte eine Minute warten.",
     "entraErrorUnavailable": "Die Microsoft-Anmeldung ist gerade nicht erreichbar.",
-    "entraErrorFailed": "Die Microsoft-Anmeldung ist fehlgeschlagen. Bitte erneut versuchen."
+    "entraErrorFailed": "Die Microsoft-Anmeldung ist fehlgeschlagen. Bitte erneut versuchen.",
+    "entraErrorNoIdentity": "Microsoft hat die ID oder den Namen des Benutzers nicht gesendet. Prüfe die Token-Konfiguration der App-Registrierung."
 }
