@@ -2262,6 +2262,11 @@ async fn public_api_and_mcp_with_api_key() {
     let text = r["result"]["content"][0]["text"].as_str().expect("text");
     assert!(text.contains('\n'), "pretty JSON");
     assert!(json_of(text.as_bytes())["monitors"].is_array());
+    let (_, _, r) = mcp(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "get_monitors", "arguments": {"tag": "prod", "limit": "abc"}}})).await;
+    assert_eq!(
+        r["error"]["code"], -32602,
+        "malformed filter is rejected, not dropped: {r}"
+    );
 
     // Monitor tools: changes need mcpWriteEnabled; password fields are masked and survive an update.
     let tool = |name: &'static str, arguments: Value| async move {
@@ -2599,6 +2604,17 @@ async fn mcp_maintenance_incidents_resources_and_prompts() {
     call(&writer, "pause_maintenance", json!({"id": mid}))
         .await
         .expect("paused");
+    let renamed = call(
+        &writer,
+        "update_maintenance",
+        json!({"id": mid, "changes": {"title": "renamed"}}),
+    )
+    .await
+    .expect("updated");
+    assert_eq!(
+        (renamed["title"].as_str(), renamed["active"].as_bool()),
+        (Some("renamed"), Some(false))
+    );
     let list = call(&reader, "list_maintenance", json!({}))
         .await
         .expect("list");
