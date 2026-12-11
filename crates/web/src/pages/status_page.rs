@@ -60,14 +60,19 @@ fn day_key(i: &Incident) -> String {
         .into()
 }
 
-fn set_document_theme(theme: &str) {
+fn set_document_theme(theme: &str, accent: Option<&str>) {
     if let Some(el) = web_sys::window()
         .and_then(|w| w.document())
         .and_then(|d| d.document_element())
     {
         let _ = match theme {
-            "light" | "dark" => el.set_attribute("data-theme", theme),
+            "light" | "dark" | "contrast" => el.set_attribute("data-theme", theme),
             _ => el.remove_attribute("data-theme"),
+        };
+        // The server only stores "#rrggbb" accents.
+        let _ = match accent {
+            Some(c) => el.set_attribute("style", &format!("--primary:{c}")),
+            None => el.remove_attribute("style"),
         };
     }
 }
@@ -321,7 +326,7 @@ pub fn StatusPage() -> impl IntoView {
             match p {
                 Ok(p) => {
                     set_title(&p.config.title);
-                    set_document_theme(&p.config.theme);
+                    set_document_theme(&p.config.theme, p.config.accent_color.as_deref());
                     apply_head(&slug, p.config.icon.as_deref());
                     inject_analytics(&p.config);
                     page.set(Some(p));
@@ -398,7 +403,10 @@ pub fn StatusPage() -> impl IntoView {
     ) {
         on_cleanup(move || h.clear());
     }
-    on_cleanup(crate::state::apply_theme);
+    on_cleanup(|| {
+        set_document_theme("auto", None);
+        crate::state::apply_theme();
+    });
     on_cleanup(restore_head);
 
     let last_status = move |id: i64| {

@@ -117,6 +117,7 @@ pub(crate) fn page_config(r: &PgRow) -> sqlx::Result<StatusPage> {
                 .unwrap_or_else(|| "/icon.svg".into()),
         ),
         theme: r.try_get("theme")?,
+        accent_color: r.try_get("accent_color")?,
         published: r.try_get("published")?,
         show_tags: r.try_get("show_tags")?,
         show_powered_by: r.try_get("show_powered_by")?,

@@ -825,6 +825,33 @@ async fn status_pages_groups_domains_and_incidents() {
     assert_eq!((st, &r["slug"]), (StatusCode::OK, &json!(renamed)), "{r}");
     let other = renamed;
 
+    // Theme presets and accent colour.
+    let (_, mut o) = ctx
+        .call("GET", &format!("/api/status-pages/{other}"), None)
+        .await;
+    o["theme"] = json!("contrast");
+    o["accent_color"] = json!("#1A2b3c");
+    let (st, r) = ctx
+        .call(
+            "PUT",
+            &format!("/api/status-pages/{other}"),
+            Some(o.clone()),
+        )
+        .await;
+    assert_eq!(
+        (st, &r["accent_color"], &r["theme"]),
+        (StatusCode::OK, &json!("#1A2b3c"), &json!("contrast")),
+        "{r}"
+    );
+    for (key, bad_value) in [("accent_color", "red;x:y"), ("theme", "neon")] {
+        let mut b = o.clone();
+        b[key] = json!(bad_value);
+        let (st, _) = ctx
+            .call("PUT", &format!("/api/status-pages/{other}"), Some(b))
+            .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{key}");
+    }
+
     page["icon"] = json!("data:image/jpeg;base64,AAAA");
     let (st, err) = ctx
         .call("PUT", &format!("/api/status-pages/{slug}"), Some(page))

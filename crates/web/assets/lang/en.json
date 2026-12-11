@@ -1822,5 +1822,10 @@
     "Setup has expired. Please restart the server": "Setup has expired. Please restart the server",
     "ruptime has been initialized. If you want to run setup again, please delete the database.": "ruptime has been initialized. If you want to run setup again, please delete the database.",
     "Show language switcher": "Show language switcher",
-    "Add tag": "Add tag"
+    "Add tag": "Add tag",
+    "High contrast": "High contrast",
+    "Accent colour": "Accent colour",
+    "Reset": "Reset",
+    "Hide preview": "Hide preview",
+    "Show preview": "Show preview"
 }

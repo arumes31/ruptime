@@ -56,7 +56,7 @@ pub(crate) fn check_slug(slug: &str) -> Result<()> {
     Ok(())
 }
 
-const COLS: &str = "id, slug, title, description, icon, theme, published, show_tags, show_powered_by, \
+const COLS: &str = "id, slug, title, description, icon, theme, accent_color, published, show_tags, show_powered_by, \
     show_certificate_expiry, footer_text, custom_css, analytics_id, analytics_type, analytics_script_url, rss_title, \
     show_only_last_heartbeat, show_language_switcher, auto_refresh_interval";
 
@@ -68,6 +68,7 @@ fn from_row(r: &PgRow) -> sqlx::Result<StatusPage> {
         description: r.try_get("description")?,
         icon: r.try_get("icon")?,
         theme: r.try_get("theme")?,
+        accent_color: r.try_get("accent_color")?,
         published: r.try_get("published")?,
         show_tags: r.try_get("show_tags")?,
         show_powered_by: r.try_get("show_powered_by")?,
@@ -188,6 +189,19 @@ pub(crate) async fn insert(conn: &mut PgConnection, title: &str, slug: &str) -> 
 }
 
 /// Validate a logo: data URLs must be PNG (upstream "Only allowed PNG logo."). Stored inline as the data URL.
+/// Theme is one of the known presets; the accent a "#rrggbb" colour (it lands in a style attribute).
+fn check_look(sp: &StatusPage) -> Result<()> {
+    if !matches!(sp.theme.as_str(), "auto" | "light" | "dark" | "contrast") {
+        return Err(bad("Invalid theme"));
+    }
+    if let Some(c) = &sp.accent_color
+        && !(c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|ch| ch.is_ascii_hexdigit()))
+    {
+        return Err(bad("Invalid accent colour"));
+    }
+    Ok(())
+}
+
 fn check_icon(icon: &Option<String>) -> Result<()> {
     let Some(icon) = icon.as_deref() else {
         return Ok(());
@@ -238,12 +252,13 @@ fn check_analytics(sp: &StatusPage) -> Result<Option<&str>> {
 pub(crate) async fn save_content(conn: &mut PgConnection, id: i64, sp: &StatusPage) -> Result<()> {
     check_slug(&sp.slug)?;
     check_icon(&sp.icon)?;
+    check_look(sp)?;
     let analytics_type = check_analytics(sp)?;
     sqlx::query(
         "UPDATE status_pages SET slug=$1, title=$2, description=$3, icon=$4, theme=$5, published=$6, show_tags=$7, \
          show_powered_by=$8, show_certificate_expiry=$9, footer_text=$10, custom_css=$11, analytics_id=$12, \
          auto_refresh_interval=$13, analytics_type=$14, analytics_script_url=$15, rss_title=$16, \
-         show_only_last_heartbeat=$17, show_language_switcher=$18, modified_at=now() WHERE id=$19",
+         show_only_last_heartbeat=$17, show_language_switcher=$18, accent_color=$20, modified_at=now() WHERE id=$19",
     )
     .bind(sp.slug.trim().to_lowercase())
     .bind(&sp.title)
@@ -264,6 +279,7 @@ pub(crate) async fn save_content(conn: &mut PgConnection, id: i64, sp: &StatusPa
     .bind(sp.show_only_last_heartbeat)
     .bind(sp.show_language_switcher)
     .bind(id)
+    .bind(&sp.accent_color)
     .execute(&mut *conn)
     .await?;
 
