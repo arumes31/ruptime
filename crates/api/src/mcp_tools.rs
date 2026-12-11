@@ -358,28 +358,36 @@ async fn run(s: &AppState, tool: &Tool, args: &Value) -> anyhow::Result<Value> {
                     .map_err(err)?
             )
         }
-        "create_maintenance" | "update_maintenance" => {
-            let (id, mut base, changes) = if tool.0 == "create_maintenance" {
-                let m = ruptime_core::Maintenance {
-                    strategy: "manual".into(),
-                    active: true,
-                    ..Default::default()
-                };
-                (None, serde_json::to_value(m)?, args.get("maintenance"))
-            } else {
-                let id = id()?;
-                let old = maintenance::get_one(&s.db, id).await.map_err(err)?;
-                (Some(id), serde_json::to_value(old)?, args.get("changes"))
+        "create_maintenance" => {
+            let m = ruptime_core::Maintenance {
+                strategy: "manual".into(),
+                active: true,
+                ..Default::default()
             };
-            merge(
-                &[],
-                &mut base,
-                changes.ok_or_else(|| anyhow!("`maintenance` / `changes` is required"))?,
-            )?;
+            let mut base = serde_json::to_value(m)?;
+            let changes = args
+                .get("maintenance")
+                .ok_or_else(|| anyhow!("`maintenance` is required"))?;
+            merge(&[], &mut base, changes)?;
             json!(
-                maintenance::upsert(s, serde_json::from_value(base)?, id)
+                maintenance::upsert(s, serde_json::from_value(base)?, None)
                     .await
                     .map_err(err)?
+            )
+        }
+        "update_maintenance" => {
+            let id = id()?;
+            let changes = args
+                .get("changes")
+                .ok_or_else(|| anyhow!("`changes` is required"))?;
+            json!(
+                maintenance::update_locked(s, id, |old| {
+                    let mut base = serde_json::to_value(old).map_err(|e| e.to_string())?;
+                    merge(&[], &mut base, changes).map_err(|e| e.to_string())?;
+                    serde_json::from_value(base).map_err(|e| e.to_string())
+                })
+                .await
+                .map_err(err)?
             )
         }
         "pause_maintenance" | "resume_maintenance" => {
@@ -467,12 +475,12 @@ const PROMPTS: [(&str, &str, &str); 2] = [
     (
         "triage_down_monitors",
         "Find monitors that are down or pending and explain the likely cause from their latest checks.",
-        "Use the ruptime tools. Call get_uptime and get_monitors, pick the monitors whose last status is down (0) or pending (2), and call get_heartbeats for each (limit 10). For every one, say since when it fails, quote the latest error message, and name the most likely cause (DNS, TLS, timeout, HTTP status, refused connection). Mention monitors under maintenance separately. Do not change anything.",
+        "Use the ruptime tools. Call get_monitors, then get_heartbeats (limit 10) for each active monitor, and keep the ones whose newest heartbeat is down (0) or pending (2). For every one, say since when it fails, quote the latest error message, and name the most likely cause (DNS, TLS, timeout, HTTP status, refused connection). Mention monitors under maintenance separately. Do not change anything.",
     ),
     (
         "uptime_report",
         "Summarise uptime and response times, worst monitors first.",
-        "Use the ruptime tools. Call get_uptime and get_monitors and write a short uptime report for the last {days} days: overall uptime, the five monitors with the lowest uptime (with their 24 h and 30 day figures and average response time), and certificates expiring within 14 days. Keep it to one screen.",
+        "Use the ruptime tools. Call get_uptime and get_monitors and write a short uptime report for the last {days} days. get_uptime reports only 24 h, 30 day and one year figures: use the period closest to {days} days and say which one you used. Include overall uptime, the five monitors with the lowest uptime (with their 24 h and 30 day figures and average response time), and certificates expiring within 14 days. Keep it to one screen.",
     ),
 ];
 
