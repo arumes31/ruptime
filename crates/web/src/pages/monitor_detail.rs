@@ -262,6 +262,23 @@ fn Details(id: i64) -> impl IntoView {
     });
     let last = Memo::new(move |_| s.last_beat(id));
     let uptime = Memo::new(move |_| s.uptime.with(|u| u.get(&id).cloned()));
+    // The start snapshot has only the list's beats; load this monitor's full bar, keeping live beats
+    // that arrived meanwhile.
+    leptos::task::spawn_local(async move {
+        let url = format!("/api/monitors/{id}/heartbeats?limit={}", state::MAX_BEATS);
+        if let Ok(mut full) = api::get::<Vec<Heartbeat>>(&url).await {
+            full.reverse(); // newest first from the API
+            s.heartbeats.update(|h| {
+                let list = h.entry(id).or_default();
+                let newest = full.last().map_or(0, |b| b.id);
+                let live: Vec<Heartbeat> = list.drain(..).filter(|b| b.id > newest).collect();
+                *list = full;
+                for b in live {
+                    state::push_beat(list, b);
+                }
+            });
+        }
+    });
     // Refresh this monitor's summary when opened (live Uptime events keep it current after that).
     leptos::task::spawn_local(async move {
         if let Ok(u) = api::get::<UptimeSummary>(&format!("/api/monitors/{id}/uptime")).await {

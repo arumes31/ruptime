@@ -15,6 +15,8 @@ use crate::api;
 
 /// Beats kept per monitor (same as upstream's heartbeat list).
 pub const MAX_BEATS: usize = 100;
+/// Beats per monitor in the start snapshot (the list bars show fewer).
+const SNAPSHOT_BEATS: usize = 40;
 
 #[derive(Clone, Copy)]
 pub struct AppState {
@@ -116,9 +118,11 @@ pub async fn reload() {
 
 async fn install_snapshot() {
     let s = app();
+    // Enough for the list bars; the detail page loads its monitor's full beats.
+    let beats_url = format!("/api/heartbeats/latest?limit={SNAPSHOT_BEATS}&compact=true");
     let (monitors, beats, uptime, types, providers) = futures::join!(
         api::get::<Vec<Monitor>>("/api/monitors"),
-        api::get::<HashMap<String, Vec<Heartbeat>>>("/api/heartbeats/latest?limit=100"),
+        api::get::<HashMap<String, Vec<Heartbeat>>>(&beats_url),
         api::get::<Vec<UptimeSummary>>("/api/uptime"),
         api::get::<Vec<MonitorTypeInfo>>("/api/monitor-types"),
         api::get::<Vec<ProviderInfo>>("/api/notification-providers"),
@@ -138,7 +142,12 @@ async fn install_snapshot() {
     match beats {
         Ok(v) => s.heartbeats.set(
             v.into_iter()
-                .filter_map(|(k, b)| k.parse().ok().map(|k| (k, b)))
+                .filter_map(|(k, mut b)| {
+                    let id: i64 = k.parse().ok()?;
+                    // The compact form leaves the monitor id to the map key.
+                    b.iter_mut().for_each(|hb| hb.monitor_id = id);
+                    Some((id, b))
+                })
                 .collect(),
         ),
         Err(e) => report("heartbeats/latest", e),
@@ -236,7 +245,7 @@ pub fn apply(ev: LiveEvent) {
     }
 }
 
-fn push_beat(list: &mut Vec<Heartbeat>, hb: Heartbeat) {
+pub(crate) fn push_beat(list: &mut Vec<Heartbeat>, hb: Heartbeat) {
     // Replayed events may already be part of the snapshot.
     if hb.id != 0 && list.iter().rev().take(MAX_BEATS).any(|b| b.id == hb.id) {
         return;
