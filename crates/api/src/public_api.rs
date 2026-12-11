@@ -646,7 +646,7 @@ fn openapi_document() -> Value {
         "info": {
             "title": "ruptime API",
             "version": env!("CARGO_PKG_VERSION"),
-            "description": "Alpha. Requires an API key and the `API and MCP` setting to be enabled.",
+            "description": "Requires an API key and the `API and MCP` setting to be enabled.",
         },
         "components": {
             "securitySchemes": { "bearerAuth": { "type": "http", "scheme": "bearer" } },

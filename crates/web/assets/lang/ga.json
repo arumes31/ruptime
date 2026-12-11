@@ -1716,7 +1716,7 @@
     "indigoActionGroupIdHelptext": "Déantar é a fhorghníomhú tar éis an athróg a nuashonrú. Socraigh athróg, grúpa gníomhartha, nó an dá rud. Cóipeáil aitheantais (IDs) ó Indigo trí chliceáil ar dheis → Cóipeáil Aitheantas.",
     "Prometheus API": "API Prometheus",
     "prometheusApiDescription": "Nocht an pointe críche /metrics do Prometheus. Teastaíonn eochair API uaidh, agus tá sé díchumasaithe de réir réamhshocraithe toisc go n-itheann na bailitheoirí méadrachtaí méid beag den LAP agus den chuimhne.",
-    "apiDescription": "Nocht na críochphointí /api agus an freastalaí MCP. Teastaíonn eochair API chuige, agus tá sé díchumasaithe de réir réamhshocraithe toisc go bhfuil an API fós i gcéim alfa agus go bhféadfadh sé athrú gan fógra.",
+    "apiDescription": "Nocht na críochphointí /api agus an freastalaí MCP. Teastaíonn eochair API chuige, agus tá sé díchumasaithe de réir réamhshocraithe.",
     "apiDocumentation": "Doiciméadúchán API",
     "Legacy API Keys": "Eochracha API Oidhreachta",
     "legacyAPIKeyMsg": "Ní oibríonn eochracha oidhreachta ó 2.x ach le /metrics in Prometheus.",

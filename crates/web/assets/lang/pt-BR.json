@@ -1730,7 +1730,7 @@
     "Prometheus API": "API do Prometheus",
     "prometheusApiDescription": "Exponha o endpoint `/metrics` para o Prometheus. Ele requer uma chave de API e vem desativado por padrão, uma vez que a coleta de métricas consome uma pequena quantidade de CPU e memória.",
     "browserlessSupportedVersion": "Versão do Browserless compatível: {version}",
-    "apiDescription": "Exponha os endpoints `/api` e o servidor MCP. É necessária uma chave de API, e o recurso está desativado por padrão, uma vez que a API ainda se encontra em fase alfa e pode sofrer alterações sem aviso prévio.",
+    "apiDescription": "Exponha os endpoints `/api` e o servidor MCP. É necessária uma chave de API, e o recurso está desativado por padrão.",
     "apiDocumentation": "Documentação da API",
     "Microsoft Graph Email": "E-mail (Microsoft Graph)",
     "Tenant ID": "ID do tenant",
