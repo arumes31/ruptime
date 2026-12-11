@@ -71,8 +71,8 @@ impl Notifier for Webpush {
         "Webpush"
     }
     fn fields(&self) -> Vec<Field> {
-        // shortcut: the subscription comes from the browser's PushManager; until the UI has a
-        // subscribe-button field kind it is edited as JSON.
+        // The subscription comes from the browser's PushManager: the notification dialog's
+        // "Subscribe this browser" button fills this field; pasting JSON still works.
         vec![Field::json("subscription", "Allow Notifications").required().help(
             "Web push only works with SSL (HTTPS) connections. For iOS devices, webpage must be added to homescreen beforehand.",
         )]

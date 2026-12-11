@@ -6,13 +6,27 @@ updates:
       interval: weekly
     open-pull-requests-limit: 5
     groups:
+      # First match wins. leptos and sqlx are 0.x, where a breaking bump (0.8 -> 0.9) counts as
+      # "minor": those get their own PRs; their patches and everything else compatible share one.
+      leptos:
+        patterns: ["leptos*", "tachys", "reactive_*", "server_fn*"]
+        update-types: [minor, major]
+      sqlx:
+        patterns: ["sqlx*"]
+        update-types: [minor, major]
       rust-minor:
         update-types: [minor, patch]
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
   - package-ecosystem: docker
     directory: /
     schedule:
       interval: weekly
+    groups:
+      docker:
+        patterns: ["*"]

@@ -13,9 +13,17 @@ RUN cargo chef prepare --recipe-path recipe.json
 
 FROM chef AS build
 ARG TRUNK_VERSION=0.22.2
+# wasm-opt for the release UI bundle; trunk uses this copy because the versions match exactly.
+ARG BINARYEN_VERSION=version_131
+ENV TRUNK_TOOLS_WASM_OPT=${BINARYEN_VERSION}
 RUN rustup target add wasm32-unknown-unknown \
- && curl -fsSL "https://github.com/trunk-rs/trunk/releases/download/v${TRUNK_VERSION}/trunk-x86_64-unknown-linux-gnu.tar.gz" \
-    | tar -xz -C /usr/local/bin trunk
+ && curl -fsSL --retry 5 -o /tmp/trunk.tgz "https://github.com/trunk-rs/trunk/releases/download/v${TRUNK_VERSION}/trunk-x86_64-unknown-linux-gnu.tar.gz" \
+ && tar -xzf /tmp/trunk.tgz -C /usr/local/bin trunk \
+ && curl -fsSL --retry 5 -o /tmp/binaryen.tgz "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz" \
+ && tar -xzf /tmp/binaryen.tgz -C /opt \
+ && rm /tmp/trunk.tgz /tmp/binaryen.tgz \
+ && ln -s /opt/binaryen-${BINARYEN_VERSION}/bin/wasm-opt /usr/local/bin/wasm-opt \
+ && wasm-opt --version
 COPY --from=planner /src/recipe.json recipe.json
 RUN cargo chef cook --release --locked -p ruptime-server --recipe-path recipe.json \
  && cargo chef cook --release --locked --target wasm32-unknown-unknown -p ruptime-web --recipe-path recipe.json
@@ -23,9 +31,19 @@ COPY . .
 # sqlx checksums migrations byte for byte: one checked out with CRLF (a Windows build) would refuse to
 # start against a database migrated by an LF build.
 RUN if grep -l "$(printf '\r')" migrations/*.sql; then echo "migrations must use LF line endings" >&2; exit 1; fi
-RUN cargo build --release --locked -p ruptime-server \
+# trunk runs wasm-opt -Oz on the image's UI bundle and writes the integrity hashes after it. The
+# --enable flags are the WASM features rustc targets by default; wasm-opt rejects the module without them.
+# wasm-bindgen CLI at the Cargo.lock version (trunk would download it without retries).
+RUN v=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p') \
+ && curl -fsSL --retry 5 -o /tmp/wb.tgz "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$v/wasm-bindgen-$v-x86_64-unknown-linux-musl.tar.gz" \
+ && tar -xzf /tmp/wb.tgz -C /usr/local/bin --strip-components=1 "wasm-bindgen-$v-x86_64-unknown-linux-musl/wasm-bindgen" \
+ && rm /tmp/wb.tgz \
+ && wasm-bindgen --version \
+ && cargo build --release --locked -p ruptime-server \
  && cp target/release/ruptime /ruptime \
- && cd crates/web && trunk build --release --locked
+ && cd crates/web \
+ && sed -i 's/data-wasm-opt="0"/data-wasm-opt="z" data-wasm-opt-params="--enable-bulk-memory --enable-bulk-memory-opt --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-multivalue --enable-reference-types"/' index.html \
+ && trunk build --release --locked
 
 FROM debian:bookworm-slim
 # iputils-ping: ping monitors run the system ping. tini: reaps child processes (ping, chrome, apprise).
