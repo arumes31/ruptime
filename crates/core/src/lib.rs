@@ -650,6 +650,8 @@ pub struct AuthStatus {
     /// True also when auth is disabled in settings.
     pub logged_in: bool,
     pub me: Option<Me>,
+    /// Microsoft Entra ID sign-in is configured (shows its button on the login page).
+    pub entra_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

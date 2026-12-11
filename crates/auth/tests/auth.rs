@@ -1138,3 +1138,189 @@ async fn session_list_revoke_and_audit() {
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     drop(state);
 }
+
+/// Stand-in for login.microsoftonline.com: the token endpoint returns whatever `id_token` claims the
+/// test put into `answer` (unsigned, like the real flow checks nothing but the claims).
+async fn entra_mock(answer: Arc<std::sync::Mutex<Value>>) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("addr"));
+    let b = base.clone();
+    let mock = Router::new()
+        .route(
+            "/tid-1/v2.0/.well-known/openid-configuration",
+            axum::routing::get(move || {
+                let b = b.clone();
+                async move {
+                    axum::Json(json!({"issuer": "https://login.microsoftonline.com/{tenantid}/v2.0",
+                        "authorization_endpoint": format!("{b}/authorize"), "token_endpoint": format!("{b}/token")}))
+                }
+            }),
+        )
+        .route(
+            "/token",
+            axum::routing::post(move || {
+                let answer = answer.clone();
+                async move {
+                    use base64::Engine;
+                    let enc = |v: &Value| {
+                        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string())
+                    };
+                    let claims = answer.lock().expect("answer").clone();
+                    axum::Json(json!({"id_token": format!("{}.{}.sig", enc(&json!({"alg": "RS256"})), enc(&claims))}))
+                }
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, mock).await });
+    base
+}
+
+/// GET with optional cookie: status, Location and every Set-Cookie pair.
+async fn get_raw(
+    app: &Router,
+    path: &str,
+    cookie: Option<&str>,
+) -> (StatusCode, String, Vec<String>) {
+    let mut req = Request::builder().uri(path);
+    if let Some(c) = cookie {
+        req = req.header(header::COOKIE, c);
+    }
+    let client = CLIENT.load(std::sync::atomic::Ordering::SeqCst);
+    let addr: std::net::SocketAddr = format!("192.0.2.{client}:1234").parse().expect("addr");
+    let req = req
+        .extension(axum::extract::ConnectInfo(addr))
+        .body(Body::empty())
+        .expect("request");
+    let res = app.clone().oneshot(req).await.expect("response");
+    let loc = res
+        .headers()
+        .get(header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    let cookies = res
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .map(cookie_pair)
+        .collect();
+    (res.status(), loc, cookies)
+}
+
+#[tokio::test]
+async fn entra_sign_in() {
+    let _g = SERIAL.lock().await;
+    let (app, state) = app().await;
+    let answer = Arc::new(std::sync::Mutex::new(Value::Null));
+    let base = entra_mock(answer.clone()).await;
+
+    // Off: no routes, no button.
+    ruptime_auth::test_hooks::set_entra(None, "", "", "");
+    assert_eq!(
+        get_raw(&app, "/auth/entra/login", None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let (_, _, st) = call(&app, "GET", "/api/auth/status", None, None).await;
+    assert_eq!(st["entra_enabled"], false);
+
+    ruptime_auth::test_hooks::set_entra(Some(&base), "tid-1", "client-1", "Ruptime.Admin");
+    let (_, _, st) = call(&app, "GET", "/api/auth/status", None, None).await;
+    assert_eq!(st["entra_enabled"], true);
+    setup_admin(&app).await;
+
+    // One full round trip; returns the callback's Location and the session cookie (if any).
+    let sign_in = |oid: &'static str, upn: &'static str, roles: Value| {
+        let (app, answer, base) = (app.clone(), answer.clone(), base.clone());
+        async move {
+            let (s, loc, cookies) = get_raw(&app, "/auth/entra/login", None).await;
+            assert_eq!(s, StatusCode::FOUND);
+            assert!(loc.starts_with(&format!("{base}/authorize?")), "{loc}");
+            let url = reqwest::Url::parse(&loc).expect("url");
+            let q = |k: &str| {
+                url.query_pairs()
+                    .find(|(n, _)| n == k)
+                    .map(|(_, v)| v.into_owned())
+                    .unwrap_or_default()
+            };
+            assert_eq!(q("code_challenge_method"), "S256");
+            let now = chrono::Utc::now().timestamp();
+            *answer.lock().expect("answer") = json!({"iss": "https://login.microsoftonline.com/tid-1/v2.0",
+                "aud": "client-1", "tid": "tid-1", "oid": oid, "preferred_username": upn,
+                "exp": now + 600, "nonce": q("nonce"), "roles": roles});
+            let flow = cookies.first().cloned().expect("flow cookie");
+            let path = format!("/auth/entra/callback?code=c1&state={}", q("state"));
+            let (s, loc, cookies) = get_raw(&app, &path, Some(&flow)).await;
+            assert_eq!(s, StatusCode::FOUND);
+            // The flow is single use.
+            let (_, again, _) = get_raw(&app, &path, Some(&flow)).await;
+            assert!(again.starts_with("/login?entra_error="), "{again}");
+            let session = cookies
+                .into_iter()
+                .find(|c| c.starts_with("ruptime_session=") && c.len() > "ruptime_session=".len());
+            (loc, session)
+        }
+    };
+
+    // Without the App Role: refused.
+    let (loc, session) = sign_in("o1", "admin", json!(["Other.Role"])).await;
+    assert!(
+        loc.starts_with("/login?entra_error=") && loc.contains("Ruptime.Admin"),
+        "{loc}"
+    );
+    assert!(session.is_none());
+    // Pre-provisioned: the local account named like the UPN binds and signs in.
+    let (loc, session) = sign_in("o1", "ADMIN", json!(["Ruptime.Admin"])).await;
+    assert_eq!(loc, "/dashboard");
+    let (s, _, me) = call(&app, "GET", "/api/auth/me", session.as_deref(), None).await;
+    assert_eq!(
+        (s, me["username"].as_str()),
+        (StatusCode::OK, Some("admin"))
+    );
+    let bound: Option<String> =
+        sqlx::query_scalar("SELECT entra_oid FROM users WHERE username = 'admin'")
+            .fetch_one(&state.db)
+            .await
+            .expect("row");
+    assert_eq!(bound.as_deref(), Some("o1"));
+    // Another identity cannot take over the bound name.
+    let (loc, _) = sign_in("o2", "admin", json!(["Ruptime.Admin"])).await;
+    assert!(loc.contains("bound+to+another"), "{loc}");
+    // Unknown user: refused unless automatic provisioning is on.
+    let (loc, _) = sign_in("o3", "new@example.com", json!(["Ruptime.Admin"])).await;
+    assert!(loc.contains("No+ruptime+account"), "{loc}");
+    ruptime_state::set_setting(&state.db, "entraAutoProvision", &json!(true))
+        .await
+        .expect("setting");
+    let (loc, session) = sign_in("o3", "new@example.com", json!(["Ruptime.Admin"])).await;
+    assert_eq!(loc, "/dashboard");
+    let (_, _, me) = call(&app, "GET", "/api/auth/me", session.as_deref(), None).await;
+    assert_eq!(me["username"], "new@example.com");
+    // The created account has no local password.
+    let (s, _, _) = call(
+        &app,
+        "POST",
+        "/api/auth/login",
+        None,
+        Some(json!({"username": "new@example.com", "password": "!entra"})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    // Microsoft's own refusal is shown.
+    let (_, loc, cookies) = get_raw(&app, "/auth/entra/login", None).await;
+    let url = reqwest::Url::parse(&loc).expect("url");
+    let state_param = url
+        .query_pairs()
+        .find(|(n, _)| n == "state")
+        .map(|(_, v)| v.into_owned())
+        .unwrap_or_default();
+    let (_, loc, _) = get_raw(
+        &app,
+        &format!("/auth/entra/callback?state={state_param}&error=access_denied&error_description=User+cancelled"),
+        cookies.first().map(String::as_str),
+    )
+    .await;
+    assert_eq!(loc, "/login?entra_error=User+cancelled");
+    ruptime_auth::test_hooks::set_entra(None, "", "", "");
+}

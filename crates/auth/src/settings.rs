@@ -20,6 +20,7 @@ const GENERAL_KEYS: &[&str] = &[
     "chromeExecutable",
     "disableAuth",
     "domainExpiryNotifyDays",
+    "entraAutoProvision",
     "entryPage",
     "globalpingApiToken",
     "keepDataPeriodDays",
@@ -51,6 +52,7 @@ fn defaults() -> JsonMap {
         "mcpEnabled": true,
         "mcpWriteEnabled": false,
         "disableAuth": false,
+        "entraAutoProvision": crate::entra::auto_provision_default(),
     }) else {
         return JsonMap::new();
     };

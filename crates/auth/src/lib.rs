@@ -25,6 +25,7 @@ use sqlx::PgPool;
 
 mod api_keys;
 pub mod audit;
+mod entra;
 mod leak_check;
 mod rate_limit;
 mod settings;
@@ -58,6 +59,18 @@ pub mod test_hooks {
         .fetch_one(db)
         .await?;
         Ok(format!("uk{id}_{secret}"))
+    }
+    /// Entra sign-in configuration for tests; `None` returns to the environment.
+    pub fn set_entra(authority: Option<&str>, tenant: &str, client: &str, admin_role: &str) {
+        crate::entra::set_override(authority.map(|a| crate::entra::Config {
+            tenant: tenant.into(),
+            client: client.into(),
+            secret: "test-secret".into(),
+            redirect: "http://localhost/auth/entra/callback".into(),
+            scopes: "openid profile email".into(),
+            admin_role: admin_role.into(),
+            authority: a.into(),
+        }));
     }
     /// Sets the setup window and forgets when setup was first offered.
     pub fn set_setup_window(window: std::time::Duration) {
@@ -107,6 +120,8 @@ pub fn router() -> Router<AppState> {
             axum::routing::delete(delete_session),
         )
         .route("/api/audit-log", get(audit::list))
+        .route("/auth/entra/login", get(entra::login))
+        .route("/auth/entra/callback", get(entra::callback))
         .route("/api/auth/2fa/prepare", post(twofa_prepare))
         .route("/api/auth/2fa/enable", post(twofa_enable))
         .route("/api/auth/2fa/disable", post(twofa_disable))
@@ -726,6 +741,7 @@ async fn status(
         setup_required: users == 0 && !setup_expired(true),
         logged_in: me.is_some(),
         me,
+        entra_enabled: entra::config().is_some(),
     }))
 }
 

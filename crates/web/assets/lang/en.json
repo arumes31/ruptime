@@ -1822,5 +1822,10 @@
     "Setup has expired. Please restart the server": "Setup has expired. Please restart the server",
     "ruptime has been initialized. If you want to run setup again, please delete the database.": "ruptime has been initialized. If you want to run setup again, please delete the database.",
     "Show language switcher": "Show language switcher",
-    "Add tag": "Add tag"
+    "Add tag": "Add tag",
+    "Sign in with Microsoft": "Sign in with Microsoft",
+    "Microsoft Entra ID": "Microsoft Entra ID",
+    "entraPreProvisioned": "Existing accounts only",
+    "entraAutoProvision": "Create accounts automatically",
+    "entraProvisioningHelp": "Signing in with Microsoft needs the admin App Role. \"Existing accounts only\" binds the account whose username is the Microsoft user name on first sign-in; \"Create accounts automatically\" otherwise creates one without a local password."
 }

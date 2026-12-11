@@ -1,7 +1,7 @@
 //! Login with optional 2FA token step (upstream components/Login.vue). OWNER: web-core agent.
 use leptos::prelude::*;
 use leptos_router::NavigateOptions;
-use leptos_router::hooks::use_navigate;
+use leptos_router::hooks::{use_navigate, use_query_map};
 use ruptime_core::{AuthStatus, LoginRequest, LoginResponse};
 
 use crate::i18n::t;
@@ -10,10 +10,12 @@ use crate::{api, state};
 #[component]
 pub fn Login() -> impl IntoView {
     let navigate = use_navigate();
+    let entra_enabled = RwSignal::new(false);
     {
         let navigate = navigate.clone();
         leptos::task::spawn_local(async move {
             if let Ok(st) = api::get::<AuthStatus>("/api/auth/status").await {
+                entra_enabled.set(st.entra_enabled);
                 let replace = NavigateOptions {
                     replace: true,
                     ..Default::default()
@@ -33,7 +35,8 @@ pub fn Login() -> impl IntoView {
     let remember = RwSignal::new(true);
     let token_required = RwSignal::new(false);
     let processing = RwSignal::new(false);
-    let error = RwSignal::new(None::<String>);
+    // A refused Microsoft sign-in comes back as /login?entra_error=...
+    let error = RwSignal::new(use_query_map().with_untracked(|q| q.get("entra_error")));
 
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
@@ -56,6 +59,7 @@ pub fn Login() -> impl IntoView {
                         setup_required: false,
                         logged_in: true,
                         me: Some(me),
+                        ..Default::default()
                     }));
                     navigate("/dashboard", NavigateOptions::default());
                 }
@@ -99,6 +103,12 @@ pub fn Login() -> impl IntoView {
                     <label class="form-check-label" for="remember">{move || t("Remember me")}</label>
                 </div>
                 <button class="btn btn-primary w-100" type="submit" disabled=move || processing.get()>{move || t("Login")}</button>
+                <Show when=move || entra_enabled.get() && !token_required.get()>
+                    // rel=external: a full page load, the server redirects to Microsoft.
+                    <a class="btn btn-outline-secondary w-100 mt-2" href="/auth/entra/login" rel="external">
+                        {move || t("Sign in with Microsoft")}
+                    </a>
+                </Show>
                 {move || error.get().map(|e| view! { <div class="alert alert-danger mt-3" role="alert">{t(&e)}</div> })}
             </form>
         </div>
