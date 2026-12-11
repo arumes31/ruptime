@@ -130,6 +130,7 @@ pub(crate) fn page_config(r: &PgRow) -> sqlx::Result<StatusPage> {
         analytics_script_url: r.try_get("analytics_script_url")?,
         rss_title: r.try_get("rss_title")?,
         show_only_last_heartbeat: r.try_get("show_only_last_heartbeat")?,
+        show_language_switcher: r.try_get("show_language_switcher")?,
         auto_refresh_interval: r.try_get("auto_refresh_interval")?,
         groups: vec![],
     })

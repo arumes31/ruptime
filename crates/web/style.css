@@ -6,6 +6,15 @@
 .drag-handle { cursor: grab; user-select: none; color: var(--muted); padding: 0 4px; }
 
 /* OWNER: web-core agent. Global styles (Bootstrap-like, hand-written); no external CDNs. */
+/* Design tokens. Use these instead of literal colours; dark mode only overrides the surface tokens.
+   --primary / --primary-text   UP, primary buttons, and text on them
+   --danger, --warning          DOWN / destructive, PENDING / caution
+   --maintenance, --secondary   MAINTENANCE, neutral buttons
+   --bg, --box, --hover         page, cards and dialogs, hovered rows
+   --text, --muted, --border    body text, secondary text, separators
+   --input-bg, --empty-beat     form fields, heartbeat bar slots without data
+   --shadow, --radius           card elevation and corner radius
+   Every class in this file is used by crates/web or crates/public (some by built names, e.g. spl-tint-N). */
 :root {
   --primary: #5cdd8b;
   --primary-text: #0b2e17;
@@ -169,6 +178,7 @@ textarea.form-control { resize: vertical; }
 .form-container { display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 1rem; }
 .auth-form { width: 100%; max-width: 360px; }
 .auth-logo { text-align: center; margin-bottom: 1rem; }
+.auth-logo img { background: #fff; border-radius: 16px; padding: 8px; height: auto; }
 
 /* dashboard */
 .dashboard { display: grid; grid-template-columns: minmax(300px, 4fr) 8fr; gap: 1.5rem; align-items: start; }
@@ -183,6 +193,7 @@ textarea.form-control { resize: vertical; }
 .filter-group { display: flex; flex-wrap: wrap; gap: .3rem .9rem; align-items: center; }
 .filter-group strong { flex-basis: 100%; font-size: .85rem; color: var(--muted); }
 .selection-row { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin-top: .6rem; }
+.selection-row .bulk-tag { width: auto; }
 .selected-count { color: var(--muted); font-size: .85rem; }
 .monitor-list { overflow-y: auto; flex: 1; padding: 0 .5rem; }
 .monitor-item { display: flex; align-items: flex-start; gap: .3rem; border-radius: 10px; margin: .25rem 0; }

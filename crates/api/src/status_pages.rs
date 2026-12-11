@@ -58,7 +58,7 @@ pub(crate) fn check_slug(slug: &str) -> Result<()> {
 
 const COLS: &str = "id, slug, title, description, icon, theme, published, show_tags, show_powered_by, \
     show_certificate_expiry, footer_text, custom_css, analytics_id, analytics_type, analytics_script_url, rss_title, \
-    show_only_last_heartbeat, auto_refresh_interval";
+    show_only_last_heartbeat, show_language_switcher, auto_refresh_interval";
 
 fn from_row(r: &PgRow) -> sqlx::Result<StatusPage> {
     Ok(StatusPage {
@@ -80,6 +80,7 @@ fn from_row(r: &PgRow) -> sqlx::Result<StatusPage> {
         analytics_script_url: r.try_get("analytics_script_url")?,
         rss_title: r.try_get("rss_title")?,
         show_only_last_heartbeat: r.try_get("show_only_last_heartbeat")?,
+        show_language_switcher: r.try_get("show_language_switcher")?,
         auto_refresh_interval: r.try_get("auto_refresh_interval")?,
         groups: vec![],
     })
@@ -242,7 +243,7 @@ pub(crate) async fn save_content(conn: &mut PgConnection, id: i64, sp: &StatusPa
         "UPDATE status_pages SET slug=$1, title=$2, description=$3, icon=$4, theme=$5, published=$6, show_tags=$7, \
          show_powered_by=$8, show_certificate_expiry=$9, footer_text=$10, custom_css=$11, analytics_id=$12, \
          auto_refresh_interval=$13, analytics_type=$14, analytics_script_url=$15, rss_title=$16, \
-         show_only_last_heartbeat=$17, modified_at=now() WHERE id=$18",
+         show_only_last_heartbeat=$17, show_language_switcher=$18, modified_at=now() WHERE id=$19",
     )
     .bind(sp.slug.trim().to_lowercase())
     .bind(&sp.title)
@@ -261,6 +262,7 @@ pub(crate) async fn save_content(conn: &mut PgConnection, id: i64, sp: &StatusPa
     .bind(&sp.analytics_script_url)
     .bind(&sp.rss_title)
     .bind(sp.show_only_last_heartbeat)
+    .bind(sp.show_language_switcher)
     .bind(id)
     .execute(&mut *conn)
     .await?;

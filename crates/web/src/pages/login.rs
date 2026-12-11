@@ -72,7 +72,7 @@ pub fn Login() -> impl IntoView {
     view! {
         <div class="form-container">
             <form class="auth-form" aria-label=move || t("Login") on:submit=submit>
-                <div class="auth-logo"><img src="/icon.svg" width="64" height="64" alt=""/></div>
+                <div class="auth-logo"><img src="/logo.png" width="160" height="152" alt="ruptime"/></div>
                 <Show when=move || !token_required.get()>
                     <div class="mb-3">
                         <label class="form-label" for="login-user">{move || t("Username")}</label>

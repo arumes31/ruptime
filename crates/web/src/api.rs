@@ -14,7 +14,8 @@ async fn finish<T: DeserializeOwned>(r: Result<Response, gloo_net::Error>) -> Re
         return Err(r
             .json::<ApiError>()
             .await
-            .map(|e| e.error)
+            // Server messages are English; translated when the language file knows them.
+            .map(|e| crate::i18n::t(&e.error))
             .unwrap_or_else(|_| format!("HTTP {status}")));
     }
     if r.status() == 204 {

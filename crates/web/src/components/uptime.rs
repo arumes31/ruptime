@@ -8,7 +8,8 @@ use crate::i18n::t;
 /// Format a 0..1 ratio like upstream: rounded to 2 decimals, "N/A" when unknown.
 pub fn format_uptime(v: Option<f64>) -> String {
     match v {
-        Some(v) => format!("{}%", (v * 10000.0).round() / 100.0),
+        Some(v) => super::format::fmt_percent(v)
+            .unwrap_or_else(|| format!("{}%", (v * 10000.0).round() / 100.0)),
         None => t("notAvailableShort"),
     }
 }

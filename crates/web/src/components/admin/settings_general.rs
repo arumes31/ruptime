@@ -35,6 +35,7 @@ pub fn GeneralSettings() -> impl IntoView {
     let ctx = settings_ctx();
     let zones = StoredValue::new(timezone_list());
     let display_tz = RwSignal::new(local_get("timezone").unwrap_or_else(|| "auto".into()));
+    let date_format = RwSignal::new(local_get("dateFormat").unwrap_or_default());
     let pages = RwSignal::new(Vec::<StatusPage>::new());
     let is_container = Memo::new(move |_| {
         crate::state::app()
@@ -56,6 +57,7 @@ pub fn GeneralSettings() -> impl IntoView {
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         local_set("timezone", &display_tz.get_untracked());
+        local_set("dateFormat", &date_format.get_untracked());
         ctx.save(None, |_| ());
     };
     let test_chrome = move |_| {
@@ -75,6 +77,15 @@ pub fn GeneralSettings() -> impl IntoView {
                     on:change=move |ev| display_tz.set(event_target_value(&ev))>
                     {move || zone_options(("auto", format!("{}: {}", t("Auto"), guess_timezone())), Signal::derive(move || display_tz.get()))}
                 </select>
+            </div>
+            <div class="mb-4">
+                <label for="date-format" class="form-label">{move || t("Date and number format")}</label>
+                <select id="date-format" class="form-select" prop:value=move || date_format.get()
+                    on:change=move |ev| date_format.set(event_target_value(&ev))>
+                    <option value="">{move || t("dateFormatIso")}</option>
+                    <option value="locale">{move || t("dateFormatLocale")}</option>
+                </select>
+                <div class="form-text">{move || t("dateFormatHelp")}</div>
             </div>
             <div class="mb-4">
                 <label for="server-timezone" class="form-label">{move || t("Server Timezone")}</label>

@@ -451,6 +451,32 @@ pub fn MonitorList() -> impl IntoView {
         });
     };
 
+    // Bulk "add tag": the tag endpoint sets the full monitor list, so send its holders plus the selection.
+    let bulk_tag = RwSignal::new(String::new());
+    let add_tag = move |_| {
+        let Ok(tag_id) = bulk_tag.get_untracked().parse::<i64>() else {
+            return;
+        };
+        let mut ids: HashSet<i64> = ctx.selected.get_untracked();
+        s.monitors.with_untracked(|m| {
+            ids.extend(
+                m.values()
+                    .filter(|m| m.tags.iter().any(|t| t.tag_id == tag_id))
+                    .map(|m| m.id),
+            );
+        });
+        let body = serde_json::json!({ "monitor_ids": ids.into_iter().collect::<Vec<_>>() });
+        leptos::task::spawn_local(async move {
+            busy.set(true);
+            let res = api::put::<_, ()>(&format!("/api/tags/{tag_id}/monitors"), &body).await;
+            busy.set(false);
+            match res {
+                Ok(()) => toast_success(t("Saved.")),
+                Err(e) => toast_error(e),
+            }
+        });
+    };
+
     let status_opts = [
         (Status::Up, "Up"),
         (Status::Down, "Down"),
@@ -558,6 +584,18 @@ pub fn MonitorList() -> impl IntoView {
                             on:click=move |_| run_bulk("resume")><Icon name="play"/>" "{move || t("Resume")}</button>
                         <button type="button" class="btn btn-sm btn-outline-danger" disabled=move || busy.get() || ctx.selected.with(HashSet::is_empty)
                             on:click=move |_| run_bulk("delete")><Icon name="trash"/>" "{move || t("Delete")}</button>
+                        <Show when=move || s.tags.with(|t| !t.is_empty())>
+                            <select class="form-select form-select-sm bulk-tag" aria-label=move || t("Add tag")
+                                prop:value=move || bulk_tag.get() on:change=move |ev| bulk_tag.set(event_target_value(&ev))>
+                                <option value="">{move || t("Add tag")}</option>
+                                {move || s.tags.get().into_iter().map(|tag| view! {
+                                    <option value=tag.id.to_string()>{tag.name.clone()}</option>
+                                }).collect::<Vec<_>>()}
+                            </select>
+                            <button type="button" class="btn btn-sm btn-outline"
+                                disabled=move || busy.get() || ctx.selected.with(HashSet::is_empty) || bulk_tag.with(String::is_empty)
+                                on:click=add_tag>{move || t("Add")}</button>
+                        </Show>
                         <span class="selected-count">{move || tn("selectedMonitorCountMsg", ctx.selected.with(|s| s.len()) as i64)}</span>
                     </div>
                 </Show>
