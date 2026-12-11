@@ -300,10 +300,34 @@ pub struct Row {
 
 /// Row height in px for the heartbeat bar theme ("normal", "bottom", "none"), matching style.css:
 /// the item (43 px, 65 with the bar below, +27 for the one-line tag row) plus .25rem padding above and below.
-/// shortcut: fixed px rows (clipped if a user font is larger); measure rows if that ever matters.
-pub fn row_height(theme: &str, m: &Monitor) -> u32 {
+/// `scale`: the root font size / 16, so a larger browser font gets taller rows.
+pub fn row_height(theme: &str, m: &Monitor, scale: f64) -> u32 {
     let item = if theme == "bottom" { 65 } else { 43 };
-    item + if m.tags.is_empty() { 0 } else { 27 } + 8
+    let px = item + if m.tags.is_empty() { 0 } else { 27 } + 8;
+    (f64::from(px) * scale).round() as u32
+}
+
+/// Root font size relative to the 16 px the row heights assume.
+fn font_scale() -> f64 {
+    web_sys::window()
+        .and_then(|w| {
+            let root = w.document()?.document_element()?;
+            let size = w
+                .get_computed_style(&root)
+                .ok()??
+                .get_property_value("font-size")
+                .ok()?;
+            size.trim_end_matches("px").parse::<f64>().ok()
+        })
+        .map_or(1.0, |px| (px / 16.0).max(0.5))
+}
+
+/// Changes when anything shown in a monitor's row changes, so only that row is rebuilt.
+fn fingerprint(m: &Monitor) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(m).unwrap_or_default().hash(&mut h);
+    h.finish()
 }
 
 /// Rows to show: the `pinned` monitors first, then depth-first from the roots, skipping collapsed
@@ -817,6 +841,7 @@ pub fn MonitorList() -> impl IntoView {
     // Appearance setting (upstream heartbeatBarTheme): "normal" = bar beside the name, "bottom" = below, "none" = hidden.
     let bar_theme =
         StoredValue::new(state::local_get("heartbeatBarTheme").unwrap_or_else(|| "normal".into()));
+    let scale = RwSignal::new(font_scale());
     let flat = Memo::new(move |_| {
         let kids = s.monitors.with(children_by_parent);
         let mut pins: Vec<Monitor> = ctx.pinned.with(|p| {
@@ -824,21 +849,18 @@ pub fn MonitorList() -> impl IntoView {
                 .with(|ms| p.iter().filter_map(|id| ms.get(id).cloned()).collect())
         });
         pins.sort_by(sort_cmp);
-        let height = |m: &Monitor| bar_theme.with_value(|t| row_height(t, m));
+        let k = scale.get();
+        let height = |m: &Monitor| bar_theme.with_value(|t| row_height(t, m, k));
         ctx.collapsed
             .with(|c| shown.with(|sh| flatten(&kids, c, sh.as_ref(), &pins, &height)))
-    });
-    // Bumped whenever the monitors change, so rows of edited monitors are rebuilt.
-    let generation = Memo::new(move |prev: Option<&u64>| {
-        s.monitors.track();
-        prev.map_or(0, |p| p + 1)
     });
     // Only the rows in view (plus a margin) are in the DOM; thousands of monitors stay fast.
     let list_ref = NodeRef::<leptos::html::Div>::new();
     let scroll_top = RwSignal::new(0.0);
     let view_height = RwSignal::new(1200.0);
+    // A queued frame can run after the list is gone: `try_` skips a disposed node ref.
     let measure = move || {
-        if let Some(el) = list_ref.get_untracked() {
+        if let Some(el) = list_ref.try_get_untracked().flatten() {
             scroll_top.set(f64::from(el.scroll_top()));
             view_height.set(f64::from(el.client_height()));
         }
@@ -851,7 +873,14 @@ pub fn MonitorList() -> impl IntoView {
             request_animation_frame(measure);
         }
     });
-    let resize = window_event_listener(leptos::ev::resize, move |_| measure());
+    let resize = window_event_listener(leptos::ev::resize, move |_| {
+        // Browser zoom and font changes also fire resize.
+        let k = font_scale();
+        if scale.get_untracked() != k {
+            scale.set(k);
+        }
+        measure();
+    });
     // A dragged row that scrolls out is unmounted and never gets its dragend; the mouse moving again
     // (no mouse events fire during a drag) or a drop anywhere ends the drag instead.
     let end_drag = move || {
@@ -886,10 +915,9 @@ pub fn MonitorList() -> impl IntoView {
             <For
                 each=move || {
                     let (a, b) = span.get();
-                    let g = generation.get();
-                    flat.with(|r| r[a..b].iter().map(|r| (r.clone(), g)).collect::<Vec<_>>())
+                    flat.with(|r| r[a..b].iter().map(|r| (r.clone(), fingerprint(&r.m))).collect::<Vec<_>>())
                 }
-                key=|(r, g)| (r.m.id, r.depth, r.has_kids, r.pinned, r.height, *g)
+                key=|(r, f)| (r.m.id, r.depth, r.has_kids, r.pinned, r.height, *f)
                 children=move |(r, _)| bar_theme.with_value(|t| item(r, ctx, current, t))
             />
             <div style=move || format!("height:{}px", pad_bottom())></div>
