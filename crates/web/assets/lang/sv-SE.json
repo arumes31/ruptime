@@ -1727,7 +1727,7 @@
     "msGraphClientSecretDescription": "Lär dig hur du hanterar {clientSecret} för din applikationsregistrering.",
     "msGraphClientSecretLink": "skapa en klienthemlighet",
     "trigvDefaultChannel": "allmän",
-    "apiDescription": "Exponera /api-slutpunkterna och MCP-servern. Detta kräver en API-nyckel och är inaktiverat som standard, eftersom API:et fortfarande befinner sig i ett alfastadium och kan komma att ändras utan förvarning.",
+    "apiDescription": "Exponera /api-slutpunkterna och MCP-servern. Detta kräver en API-nyckel och är inaktiverat som standard.",
     "apiDocumentation": "API-dokumentation",
     "OpsiMate URL": "OpsiMate-URL",
     "opsimateUrlDescription": "Bas-URL:en för OpsiMate-API:et (serverporten, inte webbgränssnittet).",

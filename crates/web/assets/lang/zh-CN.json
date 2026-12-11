@@ -1766,7 +1766,7 @@
     "Prometheus API": "Prometheus API 接口",
     "browserlessSupportedVersion": "Browserless 的受支持版本：{version}",
     "apiDocumentation": "API 文档",
-    "apiDescription": "对外开放 /api 端点和 MCP 服务器。需要 API 密钥，且因为仍处于 Alpha 阶段以及可能会在不另行通知的情况下发生变更，默认处于禁用状态。",
+    "apiDescription": "对外开放 /api 端点和 MCP 服务器。需要 API 密钥，默认处于禁用状态。",
     "msGraphClientSecretLink": "创建客户端密钥",
     "msGraphClientSecretDescription": "了解如何为应用程序{clientSecret}。",
     "msGraphRbac": "Exchange Online 中基于角色的应用程序访问控制 (RBAC)",

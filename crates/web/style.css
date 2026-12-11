@@ -178,7 +178,7 @@ textarea.form-control { resize: vertical; }
 .form-container { display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 1rem; }
 .auth-form { width: 100%; max-width: 360px; }
 .auth-logo { text-align: center; margin-bottom: 1rem; }
-.auth-logo img { background: #fff; border-radius: 16px; padding: 8px; height: auto; }
+.auth-logo img { height: auto; }
 
 /* dashboard */
 .dashboard { display: grid; grid-template-columns: minmax(300px, 4fr) 8fr; gap: 1.5rem; align-items: start; }

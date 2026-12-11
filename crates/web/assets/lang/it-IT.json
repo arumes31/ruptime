@@ -1736,7 +1736,7 @@
     "browserlessSupportedVersion": "Versione Browserless supportata: {version}",
     "Prometheus API": "API di Prometheus",
     "prometheusApiDescription": "Esporre l'endpoint /metrics per Prometheus. È richiesta una chiave API; la funzionalità è disabilitata per impostazione predefinita, poiché i sistemi di raccolta delle metriche comportano un leggero consumo di CPU e memoria.",
-    "apiDescription": "Esporre gli endpoint /api e il server MCP. È richiesta una chiave API; la funzionalità è disabilitata per impostazione predefinita, poiché l'API si trova ancora in fase alpha e potrebbe subire modifiche senza preavviso.",
+    "apiDescription": "Esporre gli endpoint /api e il server MCP. È richiesta una chiave API; la funzionalità è disabilitata per impostazione predefinita.",
     "apiDocumentation": "Documentazione API",
     "Microsoft Graph Email": "Posta elettronica (Microsoft Graph)",
     "Tenant ID": "ID tenant",

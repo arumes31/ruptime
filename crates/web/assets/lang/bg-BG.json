@@ -1761,7 +1761,7 @@
     "Use Own Line for Pattern": "Използвай собствена линия за шаблона",
     "Prometheus API": "Prometheus API",
     "prometheusApiDescription": "Предоставя крайната точка /metrics за Prometheus. Изисква API ключ и е изключена по подразбиране, защото събирането на метрики използва малко процесорно време и памет.",
-    "apiDescription": "Предоставя крайните точки /api и MCP сървъра. Изисква API ключ и е изключено по подразбиране, защото API все още е в алфа версия и може да се промени без предупреждение.",
+    "apiDescription": "Предоставя крайните точки /api и MCP сървъра. Изисква API ключ и е изключено по подразбиране.",
     "apiDocumentation": "API документация",
     "browserlessSupportedVersion": "Поддържана версия на Browserless: {version}",
     "Microsoft Graph Email": "Имейл (Microsoft Graph)",
