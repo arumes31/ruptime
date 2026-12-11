@@ -37,7 +37,7 @@ webpki-roots = { workspace = true }
 gamedig = "0.9.0"
 chromiumoxide = "0.9.1"
 # Not used directly: switches on TLS in chromiumoxide's WebSocket client, so wss:// remote browsers work.
-async-tungstenite = { version = "0.32", default-features = false, features = ["tokio-rustls-webpki-roots"] }
+async-tungstenite = { version = "0.35", default-features = false, features = ["tokio-rustls-webpki-roots"] }
 oracle = { version = "0.6.3", optional = true }
 
 [dev-dependencies]
