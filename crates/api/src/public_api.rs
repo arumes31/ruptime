@@ -582,6 +582,15 @@ fn openapi_document() -> Value {
             } } },
         })
     };
+    // List responses also carry `total`, the match count before limit/offset.
+    let with_total = |mut r: Value| {
+        let schema = &mut r["content"]["application/json"]["schema"];
+        schema["properties"]["total"] = json!({ "type": "integer", "minimum": 0 });
+        if let Some(req) = schema["required"].as_array_mut() {
+            req.push("total".into());
+        }
+        r
+    };
     let mut paths = serde_json::Map::new();
     for (id, path, summary, description, _) in OPERATIONS {
         let success = match id {
@@ -590,11 +599,11 @@ fn openapi_document() -> Value {
                 "info",
                 json!({ "$ref": "#/components/schemas/Info" }),
             ),
-            _ => ok(
+            _ => with_total(ok(
                 "Monitor list",
                 "monitors",
                 json!({ "type": "array", "items": { "$ref": "#/components/schemas/Monitor" } }),
-            ),
+            )),
         };
         let mut responses = error_responses.clone();
         responses["200"] = success;
@@ -611,11 +620,11 @@ fn openapi_document() -> Value {
         );
     }
     let mut responses = error_responses.clone();
-    responses["200"] = ok(
+    responses["200"] = with_total(ok(
         "Monitor status and uptime",
         "uptime",
         json!({ "type": "array", "items": { "$ref": "#/components/schemas/MonitorUptime" } }),
-    );
+    ));
     paths.insert(
         "/api/uptime".into(),
         json!({ "get": {
@@ -1101,7 +1110,12 @@ async fn call_tool(
         .and_then(Value::as_str)
         .unwrap_or_default();
     let args = params.get("arguments").unwrap_or(&Value::Null);
-    let filter: Filter = serde_json::from_value(args.clone()).unwrap_or_default();
+    let filter: Filter = match (name, args) {
+        (_, Value::Null) => Filter::default(),
+        ("get_monitors", _) => serde_json::from_value(args.clone())
+            .map_err(|e| format!("Invalid arguments for get_monitors: {e}"))?,
+        _ => serde_json::from_value(args.clone()).unwrap_or_default(),
+    };
     let outcome = match resolve(s, name, &filter).await {
         None => crate::mcp_tools::call(s, caller, name, args).await,
         found => found,
