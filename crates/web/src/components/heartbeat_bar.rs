@@ -3,7 +3,7 @@ use chrono::{DateTime, Utc};
 use leptos::prelude::*;
 use ruptime_core::{Heartbeat, Status};
 
-use super::format::fmt_datetime;
+use super::format::{fmt_datetime, fmt_ping};
 use crate::i18n::{t, tf};
 use crate::state;
 
@@ -20,6 +20,27 @@ fn beat_class(s: Status) -> &'static str {
         Status::Pending => "beat pending",
         Status::Maintenance => "beat maintenance",
     }
+}
+
+fn status_label(s: Status) -> String {
+    match s {
+        Status::Up => t("Up"),
+        Status::Down => t("Down"),
+        Status::Pending => t("Pending"),
+        Status::Maintenance => t("statusMaintenance"),
+    }
+}
+
+/// The details of one beat as plain text (copied from the beat card).
+pub fn beat_text(hb: &Heartbeat) -> String {
+    let mut out = format!("{}\n{}", fmt_datetime(&hb.time), status_label(hb.status));
+    if hb.ping.is_some() {
+        out.push_str(&format!("\n{}", fmt_ping(hb.ping)));
+    }
+    if !hb.msg.is_empty() {
+        out.push_str(&format!("\n{}", hb.msg));
+    }
+    out
 }
 
 /// Upstream timeSinceFirstBeat: "Nm" or "Nh".
@@ -78,6 +99,25 @@ pub fn HeartbeatBar(
         })
     };
     let slots = if small { SMALL_SLOTS } else { SLOTS };
+    // The beat whose card is open (full-size bars; list bars sit inside a row link).
+    let picked = RwSignal::new(None::<Heartbeat>);
+    let card = move || {
+        picked.get().map(|hb| {
+            let text = beat_text(&hb);
+            view! {
+                <div class=format!("beat-card {}", beat_class(hb.status).trim_start_matches("beat ")) role="dialog" aria-label=t("Details")>
+                    <div class="beat-card-head">
+                        <strong>{status_label(hb.status)}</strong>
+                        <span class="text-muted">{fmt_datetime(&hb.time)}</span>
+                        <button type="button" class="btn-close" title=t("Close") aria-label=t("Close") on:click=move |_| picked.set(None)>"×"</button>
+                    </div>
+                    {hb.ping.is_some().then(|| view! { <div>{t("Response")}": "{fmt_ping(hb.ping)}</div> })}
+                    {(!hb.msg.is_empty()).then(|| view! { <pre class="beat-msg">{hb.msg.clone()}</pre> })}
+                    <button type="button" class="btn btn-sm btn-outline" on:click=move |_| state::copy_text(&text)>{t("Copy")}</button>
+                </div>
+            }
+        })
+    };
     view! {
         <div class="hp-bar" class:hp-small=small>
             {move || {
@@ -90,13 +130,23 @@ pub fn HeartbeatBar(
                         } else {
                             format!("{}\n{}", fmt_datetime(&hb.time), hb.msg)
                         };
-                        view! { <div class=beat_class(hb.status) title=title></div> }.into_any()
+                        if small {
+                            return view! { <div class=beat_class(hb.status) title=title></div> }.into_any();
+                        }
+                        let hb = hb.clone();
+                        let id = hb.id;
+                        view! {
+                            <div class=beat_class(hb.status) class:picked=move || picked.with(|p| p.as_ref().is_some_and(|p| p.id == id))
+                                title=title on:click=move |_| picked.set(Some(hb.clone()))></div>
+                        }
+                        .into_any()
                     });
                     empty.chain(full).collect::<Vec<_>>()
                 })
             }}
         </div>
         {elapsed}
+        {card}
     }
 }
 

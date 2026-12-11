@@ -1822,5 +1822,8 @@
     "Setup has expired. Please restart the server": "Setup has expired. Please restart the server",
     "ruptime has been initialized. If you want to run setup again, please delete the database.": "ruptime has been initialized. If you want to run setup again, please delete the database.",
     "Show language switcher": "Show language switcher",
-    "Add tag": "Add tag"
+    "Add tag": "Add tag",
+    "medianP5P95": "Median (5th – 95th percentile)",
+    "resetZoom": "Reset zoom",
+    "compareLastWeek": "Compare with last week"
 }

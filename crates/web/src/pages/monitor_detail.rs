@@ -223,6 +223,38 @@ struct DomainInfo {
     days_remaining: i64,
 }
 
+/// Common name of a certificate subject ("CN=a, O=b" -> "a"), else the whole subject.
+pub fn common_name(subject: &str) -> &str {
+    subject
+        .split(',')
+        .find_map(|p| p.trim().strip_prefix("CN="))
+        .unwrap_or(subject)
+}
+
+/// The chain from the leaf to the root, each with its days left.
+fn cert_path(chain: Vec<CertInfo>) -> impl IntoView {
+    view! {
+        <ol class="cert-path">
+            {chain.into_iter().map(|c| {
+                let days = c.days_remaining;
+                let class = match days {
+                    Some(d) if d <= 7 => "bg-danger",
+                    Some(d) if d <= 30 => "bg-warning",
+                    _ => "bg-primary",
+                };
+                let name = c.subject.as_deref().map(common_name).unwrap_or("?").to_string();
+                view! {
+                    <li>
+                        <span class="cert-name">{name}</span>
+                        <small class="text-muted">{t(&c.cert_type)}</small>
+                        {days.map(|d| view! { <span class=format!("badge rounded-pill {class}")>{tn("days", d)}</span> })}
+                    </li>
+                }
+            }).collect::<Vec<_>>()}
+        </ol>
+    }
+}
+
 /// One certificate of the chain (upstream CertificateInfoRow.vue).
 fn cert_row(c: CertInfo) -> impl IntoView {
     let date =
@@ -597,6 +629,7 @@ fn Details(id: i64) -> impl IntoView {
                             None => ().into_any(),
                         }}
                     </p>
+                    {move || uptime.get().map(|u| cert_path(u.cert_chain))}
                     {move || uptime.get().map(|u| u.cert_chain).unwrap_or_default().into_iter().map(cert_row).collect::<Vec<_>>()}
                 </Modal>
                 <Modal show=show_screenshot title=Signal::derive(|| t("Browser Screenshot")) class="modal-lg">
@@ -612,6 +645,13 @@ fn Details(id: i64) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cert_common_names() {
+        assert_eq!(common_name("CN=example.com, O=Example"), "example.com");
+        assert_eq!(common_name("O=Example, CN=Root CA"), "Root CA");
+        assert_eq!(common_name("Example"), "Example");
+    }
 
     #[test]
     fn password_is_hidden() {

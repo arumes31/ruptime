@@ -428,3 +428,27 @@ h5.settings-subheading { margin-top: 0; padding-top: 1.5rem; border-top: 1px sol
   .spl-row { flex-wrap: wrap; }
   .spl-actions { margin-left: 44px; }
 }
+
+/* chart: comparison line, drag selection, compare toggle */
+.ping-chart .line.compare { stroke: var(--muted); stroke-dasharray: 5 4; stroke-width: 1.5; opacity: .8; }
+.ping-plot { cursor: crosshair; user-select: none; }
+.ping-plot .zoom-select { position: absolute; top: 0; bottom: 0; background: color-mix(in srgb, var(--primary) 18%, transparent); border-inline: 1px solid var(--primary); pointer-events: none; }
+.compare-toggle { font-size: .85rem; color: var(--muted); display: inline-flex; align-items: center; gap: .25rem; cursor: pointer; }
+.compare-toggle.disabled { opacity: .5; cursor: default; }
+.chart-head { flex-wrap: wrap; gap: .5rem; }
+
+/* beat card and certificate path */
+.hp-bar:not(.hp-small) .beat { cursor: pointer; }
+.beat.picked { outline: 2px solid var(--text, currentColor); outline-offset: 1px; }
+.beat-card { margin-top: .5rem; padding: .6rem .8rem; border: 1px solid var(--border); border-left: 4px solid var(--primary); border-radius: .5rem; background: var(--surface, transparent); display: grid; gap: .35rem; justify-items: start; font-size: .9rem; }
+.beat-card.down { border-left-color: var(--danger); }
+.beat-card.pending { border-left-color: var(--warning); }
+.beat-card.maintenance { border-left-color: var(--maintenance, #1747f5); }
+.beat-card-head { display: flex; gap: .6rem; align-items: baseline; width: 100%; }
+.beat-card-head .btn-close { margin-left: auto; background: none; border: 0; color: inherit; font-size: 1.1rem; line-height: 1; cursor: pointer; }
+.beat-msg { margin: 0; white-space: pre-wrap; word-break: break-word; font-size: .85rem; max-height: 12rem; overflow: auto; }
+.cert-path { list-style: none; padding: 0; margin: 0 0 1rem; display: grid; gap: .4rem; }
+.cert-path li { display: flex; align-items: center; gap: .6rem; padding: .4rem .7rem; border: 1px solid var(--border); border-radius: .5rem; position: relative; }
+.cert-path li + li::before { content: "↑"; position: absolute; top: -.85rem; left: 1rem; color: var(--muted); font-size: .8rem; }
+.cert-path .cert-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cert-path .badge { margin-left: auto; }
