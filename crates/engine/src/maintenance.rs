@@ -239,11 +239,19 @@ fn json_vec<T: serde::de::DeserializeOwned>(v: Value) -> Vec<T> {
     serde_json::from_value(v).unwrap_or_default()
 }
 
+/// Maintenances linked to the monitor or any group above it, in one query (checks run this every beat).
 async fn linked(db: &PgPool, monitor_id: i64) -> anyhow::Result<Vec<Maintenance>> {
     let rows = sqlx::query(
-        "SELECT m.id, m.title, m.description, m.strategy, m.active, m.start_date, m.end_date, m.start_time, m.end_time,
-                m.weekdays, m.days_of_month, m.interval_day, m.cron, m.duration, m.timezone, m.created_at
-         FROM maintenance m JOIN monitor_maintenance mm ON mm.maintenance_id = m.id WHERE mm.monitor_id = $1",
+        "WITH RECURSIVE chain(id, n) AS (
+             SELECT $1::bigint, 0
+             UNION ALL
+             SELECT m.parent_id, c.n + 1 FROM monitors m JOIN chain c ON m.id = c.id
+             WHERE m.parent_id IS NOT NULL AND c.n < 64
+         )
+         SELECT DISTINCT m.id, m.title, m.description, m.strategy, m.active, m.start_date, m.end_date, m.start_time,
+                m.end_time, m.weekdays, m.days_of_month, m.interval_day, m.cron, m.duration, m.timezone, m.created_at
+         FROM maintenance m JOIN monitor_maintenance mm ON mm.maintenance_id = m.id
+         WHERE mm.monitor_id IN (SELECT id FROM chain)",
     )
     .bind(monitor_id)
     .fetch_all(db)
@@ -276,29 +284,15 @@ async fn linked(db: &PgPool, monitor_id: i64) -> anyhow::Result<Vec<Maintenance>
 
 /// Upstream `Monitor.isUnderMaintenance`: own windows, then the parent group's (recursively).
 pub async fn is_under_maintenance(db: &PgPool, monitor_id: i64) -> anyhow::Result<bool> {
+    let list = linked(db, monitor_id).await?;
+    if list.is_empty() {
+        return Ok(false); // the usual case: no time zone lookup
+    }
     let tz = crate::server_tz(db).await;
     let now = Utc::now();
-    let mut id = Some(monitor_id);
-    let mut seen = Vec::new();
-    while let Some(current) = id {
-        if seen.contains(&current) {
-            break; // parent cycle guard
-        }
-        seen.push(current);
-        if linked(db, current)
-            .await?
-            .iter()
-            .any(|m| status_in(m, now, tz) == "under-maintenance")
-        {
-            return Ok(true);
-        }
-        id = sqlx::query_scalar::<_, Option<i64>>("SELECT parent_id FROM monitors WHERE id = $1")
-            .bind(current)
-            .fetch_optional(db)
-            .await?
-            .flatten();
-    }
-    Ok(false)
+    Ok(list
+        .iter()
+        .any(|m| status_in(m, now, tz) == "under-maintenance"))
 }
 
 #[cfg(test)]
