@@ -507,12 +507,29 @@ pub fn MonitorList() -> impl IntoView {
         }
     };
     Effect::new(move |_| {
+        // Opening the filter or selection panel shrinks the list without a scroll or resize event.
+        ctx.show_filter.track();
+        ctx.select_mode.track();
         if list_ref.get().is_some() {
-            measure();
+            request_animation_frame(measure);
         }
     });
     let resize = window_event_listener(leptos::ev::resize, move |_| measure());
-    on_cleanup(move || resize.remove());
+    // A dragged row that scrolls out is unmounted and never gets its dragend; the mouse moving again
+    // (no mouse events fire during a drag) or a drop anywhere ends the drag instead.
+    let end_drag = move || {
+        if ctx.dragging.get_untracked().is_some() {
+            ctx.dragging.set(None);
+            ctx.drag_over.set(None);
+        }
+    };
+    let moved = window_event_listener(leptos::ev::mousemove, move |_| end_drag());
+    let dropped = window_event_listener(leptos::ev::drop, move |_| end_drag());
+    on_cleanup(move || {
+        resize.remove();
+        moved.remove();
+        dropped.remove();
+    });
     let span =
         Memo::new(move |_| flat.with(|rows| window(rows, scroll_top.get(), view_height.get(), 10)));
     let pad_top = move || {
