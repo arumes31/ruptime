@@ -28,6 +28,7 @@ pub(crate) fn routes<A: Auth>() -> Router<AppState> {
             axum::routing::get(list_h::<A>).post(create_h::<A>),
         )
         .route("/api/notifications/test", post(test_h::<A>))
+        .route("/api/notifications/preview", post(preview_h::<A>))
         .route(
             "/api/notifications/{id}",
             put(update_h::<A>).delete(delete_h::<A>),
@@ -327,4 +328,73 @@ async fn test_h<A: Auth>(
     Body(n): Body<Notification>,
 ) -> Result<Json<Msg>> {
     Ok(Json(test(&s, &n).await?))
+}
+
+/// Config keys holding a Liquid message template (the `…Template` fields, custom subject and bodies).
+fn template_keys(config: &JsonMap) -> Vec<(String, String)> {
+    config
+        .iter()
+        .filter(|(k, _)| {
+            let l = k.to_ascii_lowercase();
+            l.ends_with("template") || l.ends_with("custombody") || l == "customsubject"
+        })
+        .filter_map(|(k, v)| {
+            v.as_str()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| (k.clone(), s.to_string()))
+        })
+        .collect()
+}
+
+#[derive(serde::Serialize)]
+struct Rendered {
+    key: String,
+    output: String,
+}
+
+/// Renders the notification's templates for a sample DOWN beat of an example HTTP monitor.
+async fn preview_h<A: Auth>(
+    _: A,
+    State(s): State<AppState>,
+    Body(n): Body<Notification>,
+) -> Result<Json<Vec<Rendered>>> {
+    let monitor = ruptime_core::Monitor {
+        id: 1,
+        name: "Example monitor".into(),
+        kind: "http".into(),
+        url: Some("https://example.com/health".into()),
+        ..Default::default()
+    };
+    let now = chrono::Utc::now();
+    let beat = ruptime_core::Heartbeat {
+        id: 1,
+        monitor_id: 1,
+        status: ruptime_core::Status::Down,
+        msg: "Connection timed out".into(),
+        time: now,
+        ping: None,
+        duration: 60,
+        important: true,
+        retries: 0,
+        down_count: 0,
+        response: None,
+    };
+    let ctx = NotifyContext {
+        msg: format!("[{}] [🔴 Down] {}", monitor.name, beat.msg),
+        monitor: Some(monitor),
+        heartbeat: Some(beat),
+        http: s.http.clone(),
+        base_url: crate::system::setting_str(&s.db, "primaryBaseURL").await?,
+        timezone: ruptime_engine::server_timezone(&s.db).await,
+        last_down_time: Some(now),
+    };
+    template_keys(&n.config)
+        .into_iter()
+        .map(|(key, t)| {
+            ruptime_plugin::notify_util::render_template(&t, &ctx)
+                .map(|output| Rendered { key, output })
+                .map_err(|e| bad(format!("{e:#}")))
+        })
+        .collect::<Result<Vec<_>>>()
+        .map(Json)
 }

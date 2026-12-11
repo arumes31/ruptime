@@ -243,6 +243,9 @@ pub struct Monitor {
     /// Type-specific settings, keys declared by the type's `fields()`.
     pub config: JsonMap,
     pub notification_ids: Vec<i64>,
+    /// Minutes the monitor must still be down before a linked channel is alerted (escalation); missing = 0.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub notification_delays: std::collections::BTreeMap<i64, i32>,
     pub tags: Vec<MonitorTag>,
     pub created_at: Option<DateTime<Utc>>,
     /// Read-only, filled by the server: "Parent / Child / Name".
@@ -282,6 +285,7 @@ impl Default for Monitor {
             conditions: Value::Array(vec![]),
             config: JsonMap::new(),
             notification_ids: vec![],
+            notification_delays: Default::default(),
             tags: vec![],
             created_at: None,
             path_name: None,

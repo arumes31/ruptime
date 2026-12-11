@@ -267,9 +267,27 @@ async fn monitor_crud_validation_and_side_effects() {
     assert_eq!(st, StatusCode::OK, "{m2}");
     assert_eq!(m2["active"], true);
     assert_eq!(m2["notification_ids"], json!([notif["id"]]));
+    assert!(m2.get("notification_delays").is_none(), "no delay: omitted");
+    // Per-link delay (escalation) round-trips; out of range is refused.
+    let mut delayed = m2.clone();
+    delayed["notification_delays"] = json!({ notif["id"].to_string(): 15 });
+    let (st, m3) = ctx
+        .call("PUT", &format!("/api/monitors/{id}"), Some(delayed.clone()))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{m3}");
+    assert_eq!(m3["notification_delays"][notif["id"].to_string()], 15);
+    delayed["notification_delays"] = json!({ notif["id"].to_string(): 20000 });
+    let (st, _) = ctx
+        .call("PUT", &format!("/api/monitors/{id}"), Some(delayed))
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(m2["tags"][0]["name"], tag["name"]);
     assert_eq!(m2["tags"][0]["value"], "v1");
-    assert_eq!(ctx.commands(), vec![EngineCmd::Restart(id)]);
+    // The edit and the delayed edit; the refused one restarts nothing.
+    assert_eq!(
+        ctx.commands(),
+        vec![EngineCmd::Restart(id), EngineCmd::Restart(id)]
+    );
 
     let (st, _) = ctx
         .call("POST", &format!("/api/monitors/{id}/pause"), None)
@@ -2686,4 +2704,22 @@ async fn mcp_maintenance_incidents_resources_and_prompts() {
     ruptime_state::set_setting(&s.db, "mcpWriteEnabled", &json!(false))
         .await
         .expect("setting");
+}
+
+#[tokio::test]
+async fn notification_preview_renders_templates() {
+    let ctx = setup().await;
+    let (st, out) = ctx
+        .call(
+            "POST",
+            "/api/notifications/preview",
+            Some(json!({"name": "p", "provider": "echo", "config": {
+                "slackTemplate": "{{ name }} is {{ status }}", "slackUseTemplate": true }})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{out}");
+    assert_eq!(
+        out,
+        json!([{"key": "slackTemplate", "output": "Example monitor is 🔴 Down"}])
+    );
 }

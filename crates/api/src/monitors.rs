@@ -91,6 +91,7 @@ fn from_row(r: &PgRow) -> sqlx::Result<Monitor> {
         conditions: r.try_get("conditions")?,
         config: r.try_get::<SqlJson<JsonMap>, _>("config")?.0,
         notification_ids: vec![],
+        notification_delays: Default::default(),
         tags: vec![],
         path_name: None,
         group_names: vec![],
@@ -102,14 +103,18 @@ fn from_row(r: &PgRow) -> sqlx::Result<Monitor> {
 async fn attach(conn: &mut PgConnection, monitors: &mut [Monitor]) -> sqlx::Result<()> {
     let ids: Vec<i64> = monitors.iter().map(|m| m.id).collect();
     let mut notifs: HashMap<i64, Vec<i64>> = HashMap::new();
-    for (mid, nid) in sqlx::query_as::<_, (i64, i64)>(
-        "SELECT monitor_id, notification_id FROM monitor_notifications WHERE monitor_id = ANY($1) ORDER BY notification_id",
+    let mut delays: HashMap<i64, std::collections::BTreeMap<i64, i32>> = HashMap::new();
+    for (mid, nid, delay) in sqlx::query_as::<_, (i64, i64, i32)>(
+        "SELECT monitor_id, notification_id, delay_minutes FROM monitor_notifications WHERE monitor_id = ANY($1) ORDER BY notification_id",
     )
     .bind(&ids)
     .fetch_all(&mut *conn)
     .await?
     {
         notifs.entry(mid).or_default().push(nid);
+        if delay > 0 {
+            delays.entry(mid).or_default().insert(nid, delay);
+        }
     }
     let mut tags: HashMap<i64, Vec<MonitorTag>> = HashMap::new();
     for (id, monitor_id, tag_id, name, color, value) in sqlx::query_as::<
@@ -141,6 +146,7 @@ async fn attach(conn: &mut PgConnection, monitors: &mut [Monitor]) -> sqlx::Resu
             .collect();
     for m in monitors {
         m.notification_ids = notifs.remove(&m.id).unwrap_or_default();
+        m.notification_delays = delays.remove(&m.id).unwrap_or_default();
         m.tags = tags.remove(&m.id).unwrap_or_default();
         let mut names = ancestors(&tree, m);
         names.push(m.name.clone());
@@ -204,6 +210,14 @@ pub(crate) fn validate(state: &AppState, m: &mut Monitor) -> Result<()> {
     m.name = m.name.trim().to_string();
     if m.name.is_empty() {
         return Err(bad("Monitor name is required"));
+    }
+    if m.notification_delays
+        .values()
+        .any(|d| !(0..=10080).contains(d))
+    {
+        return Err(bad(
+            "Notification delay must be between 0 and 10080 minutes",
+        ));
     }
     if state.monitors.get(&m.kind).is_none() {
         return Err(bad(format!("Unknown monitor type: {}", m.kind)));
@@ -382,15 +396,31 @@ pub(crate) async fn save(
     }
     .fetch_one(&mut *conn)
     .await?;
-    sqlx::query("DELETE FROM monitor_notifications WHERE monitor_id = $1")
-        .bind(id)
-        .execute(&mut *conn)
-        .await?;
+    // ON CONFLICT DO UPDATE refuses to touch a row twice: duplicates (two same-named channels in a
+    // backup remap to one, or API input) would fail the save.
+    let mut ids = m.notification_ids.clone();
+    ids.sort_unstable();
+    ids.dedup();
+    // Upsert, not replace: a kept link keeps its alert state, so the recovery still reaches it.
     sqlx::query(
-        "INSERT INTO monitor_notifications (monitor_id, notification_id) SELECT $1, unnest($2::bigint[]) ON CONFLICT DO NOTHING",
+        "DELETE FROM monitor_notifications WHERE monitor_id = $1 AND NOT notification_id = ANY($2)",
     )
     .bind(id)
-    .bind(&m.notification_ids)
+    .bind(&ids)
+    .execute(&mut *conn)
+    .await?;
+    let delays: Vec<i32> = ids
+        .iter()
+        .map(|n| m.notification_delays.get(n).copied().unwrap_or(0))
+        .collect();
+    sqlx::query(
+        "INSERT INTO monitor_notifications (monitor_id, notification_id, delay_minutes)
+         SELECT $1, n, d FROM unnest($2::bigint[], $3::int[]) AS t(n, d)
+         ON CONFLICT (monitor_id, notification_id) DO UPDATE SET delay_minutes = EXCLUDED.delay_minutes",
+    )
+    .bind(id)
+    .bind(&ids)
+    .bind(&delays)
     .execute(&mut *conn)
     .await?;
     sqlx::query("DELETE FROM monitor_tags WHERE monitor_id = $1")

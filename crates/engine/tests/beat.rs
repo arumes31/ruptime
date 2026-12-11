@@ -1069,3 +1069,144 @@ async fn failed_send_is_queued_for_retry() -> anyhow::Result<()> {
     assert_eq!(attempts, 1);
     Ok(())
 }
+
+/// A second recorder channel on `m` with `delay` minutes, config `cfg`; returns its id.
+async fn extra_channel(
+    db: &PgPool,
+    m: &Monitor,
+    delay: i32,
+    cfg: serde_json::Value,
+) -> anyhow::Result<i64> {
+    let nid: i64 = sqlx::query_scalar(
+        "INSERT INTO notifications (name, provider, config) VALUES ('late', 'recorder', $1) RETURNING id",
+    )
+    .bind(cfg)
+    .fetch_one(db)
+    .await?;
+    sqlx::query("INSERT INTO monitor_notifications (monitor_id, notification_id, delay_minutes) VALUES ($1, $2, $3)")
+        .bind(m.id)
+        .bind(nid)
+        .bind(delay)
+        .execute(db)
+        .await?;
+    Ok(nid)
+}
+
+async fn alerted(db: &PgPool, m: &Monitor, nid: i64) -> anyhow::Result<Option<i64>> {
+    Ok(sqlx::query_scalar("SELECT alerted_down_id FROM monitor_notifications WHERE monitor_id = $1 AND notification_id = $2")
+        .bind(m.id)
+        .bind(nid)
+        .fetch_one(db)
+        .await?)
+}
+
+/// `send_delayed` runs detached: wait until the recorder has `n` messages (or give up after 5 s).
+async fn wait_sent(rec: &Recorder, n: usize) -> Vec<String> {
+    for _ in 0..100 {
+        if sent(rec).len() >= n {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    sent(rec)
+}
+
+#[tokio::test]
+async fn delayed_channel_escalates_and_only_alerted_channels_get_the_recovery() -> anyhow::Result<()>
+{
+    let (state, rec) = setup().await?;
+    let mut m = monitor(&state.db, "fake", 0, 0, false).await?;
+    let late = extra_channel(&state.db, &m, 5, json!({})).await?;
+    let mut ls = LoopState::default();
+    set(&mut m, "down");
+    beat_once(&state, &m, &mut ls).await?;
+    assert_eq!(sent(&rec).len(), 1, "only the immediate channel");
+    let outage = ls.prev.as_ref().map(|b| b.id);
+    // Still down, but not yet 5 minutes.
+    beat_once(&state, &m, &mut ls).await?;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(sent(&rec).len(), 1);
+    assert_eq!(alerted(&state.db, &m, late).await?, None);
+    // Six minutes into the outage the delayed channel is alerted, once.
+    sqlx::query("UPDATE heartbeats SET time = time - interval '6 minutes' WHERE monitor_id = $1")
+        .bind(m.id)
+        .execute(&state.db)
+        .await?;
+    beat_once(&state, &m, &mut ls).await?;
+    let msgs = wait_sent(&rec, 2).await;
+    assert_eq!(msgs.len(), 2, "{msgs:?}");
+    assert!(msgs[1].contains("(down for 6 min)"), "{msgs:?}");
+    // Recorded right after the send, in the same detached task.
+    let mut state_now = None;
+    for _ in 0..100 {
+        state_now = alerted(&state.db, &m, late).await?;
+        if state_now.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(state_now, outage);
+    beat_once(&state, &m, &mut ls).await?;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(sent(&rec).len(), 2, "alerted once per outage");
+    // The recovery goes to both alerted channels and clears their state.
+    set(&mut m, "up");
+    beat_once(&state, &m, &mut ls).await?;
+    assert_eq!(sent(&rec).len(), 4);
+    assert_eq!(alerted(&state.db, &m, late).await?, None);
+
+    // A short outage: the delayed channel never hears of it, not even the recovery.
+    set(&mut m, "down");
+    beat_once(&state, &m, &mut ls).await?;
+    set(&mut m, "up");
+    beat_once(&state, &m, &mut ls).await?;
+    assert_eq!(sent(&rec).len(), 6, "{:?}", sent(&rec));
+    Ok(())
+}
+
+#[tokio::test]
+async fn delayed_channel_escalates_when_every_down_beat_is_a_resend() -> anyhow::Result<()> {
+    let (state, rec) = setup().await?;
+    let mut m = monitor(&state.db, "fake", 0, 1, false).await?;
+    let late = extra_channel(&state.db, &m, 5, json!({})).await?;
+    let mut ls = LoopState::default();
+    set(&mut m, "down");
+    beat_once(&state, &m, &mut ls).await?;
+    assert_eq!(sent(&rec).len(), 1);
+    sqlx::query("UPDATE heartbeats SET time = time - interval '6 minutes' WHERE monitor_id = $1")
+        .bind(m.id)
+        .execute(&state.db)
+        .await?;
+    // A resend beat: the immediate channel gets the reminder, the delayed one its first alert.
+    beat_once(&state, &m, &mut ls).await?;
+    let msgs = wait_sent(&rec, 3).await;
+    assert_eq!(msgs.len(), 3, "{msgs:?}");
+    assert!(
+        msgs.iter().any(|s| s.contains("(down for 6 min)")),
+        "{msgs:?}"
+    );
+    let mut got = None;
+    for _ in 0..100 {
+        got = alerted(&state.db, &m, late).await?;
+        if got.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(got.is_some(), "delayed channel recorded as alerted");
+    Ok(())
+}
+
+#[tokio::test]
+async fn channel_tag_filter_skips_untagged_monitors() -> anyhow::Result<()> {
+    let (state, rec) = setup().await?;
+    let mut m = monitor(&state.db, "fake", 0, 0, false).await?;
+    sqlx::query("UPDATE notifications SET config = '{\"filterTags\": [\"prod\"]}' WHERE id IN (SELECT notification_id FROM monitor_notifications WHERE monitor_id = $1)")
+        .bind(m.id)
+        .execute(&state.db)
+        .await?;
+    set(&mut m, "down");
+    beat_once(&state, &m, &mut LoopState::default()).await?;
+    assert!(sent(&rec).is_empty(), "monitor has no 'prod' tag");
+    Ok(())
+}

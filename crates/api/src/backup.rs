@@ -250,6 +250,11 @@ pub(crate) async fn import(s: &AppState, mut data: Backup, mode: &str) -> Result
             .iter()
             .filter_map(|i| notif_map.get(i).copied())
             .collect();
+        nm.notification_delays = m
+            .notification_delays
+            .iter()
+            .filter_map(|(i, d)| notif_map.get(i).map(|n| (*n, *d)))
+            .collect();
         nm.tags = m
             .tags
             .iter()
