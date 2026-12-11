@@ -268,6 +268,8 @@ fn Details(id: i64) -> impl IntoView {
         let url = format!("/api/monitors/{id}/heartbeats?limit={}", state::MAX_BEATS);
         if let Ok(mut full) = api::get::<Vec<Heartbeat>>(&url).await {
             full.reverse(); // newest first from the API
+            // Saved response bodies stay out of the shared map (the events table loads its own).
+            full.iter_mut().for_each(|b| b.response = None);
             s.heartbeats.update(|h| {
                 let list = h.entry(id).or_default();
                 let newest = full.last().map_or(0, |b| b.id);

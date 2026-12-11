@@ -140,16 +140,17 @@ async fn install_snapshot() {
         Err(e) => report("monitors", e),
     }
     match beats {
-        Ok(v) => s.heartbeats.set(
-            v.into_iter()
+        Ok(v) => s.heartbeats.update(|old| {
+            *old = v
+                .into_iter()
                 .filter_map(|(k, mut b)| {
                     let id: i64 = k.parse().ok()?;
                     // The compact form leaves the monitor id to the map key.
                     b.iter_mut().for_each(|hb| hb.monitor_id = id);
-                    Some((id, b))
+                    Some((id, merge_snapshot(old.remove(&id).unwrap_or_default(), b)))
                 })
-                .collect(),
-        ),
+                .collect();
+        }),
         Err(e) => report("heartbeats/latest", e),
     }
     match uptime {
@@ -255,6 +256,19 @@ pub(crate) fn push_beat(list: &mut Vec<Heartbeat>, hb: Heartbeat) {
         let extra = list.len() - MAX_BEATS;
         list.drain(..extra);
     }
+}
+
+/// Keeps beats already loaded (a detail page's longer history) when a snapshot is installed again
+/// (reconnect): appends the snapshot's newer beats, or takes the snapshot when there is a gap.
+pub(crate) fn merge_snapshot(mut have: Vec<Heartbeat>, snap: Vec<Heartbeat>) -> Vec<Heartbeat> {
+    let last = have.last().map_or(0, |b| b.id);
+    if have.is_empty() || snap.first().is_some_and(|b| b.id > last) {
+        return snap; // nothing loaded, or beats missing between the two
+    }
+    for b in snap.into_iter().filter(|b| b.id > last) {
+        push_beat(&mut have, b);
+    }
+    have
 }
 
 /// Ids of every monitor below `id` in the group tree.
@@ -390,6 +404,27 @@ pub fn apply_theme() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_keeps_longer_history() {
+        let beats = |r: std::ops::Range<i64>| {
+            r.map(|id| Heartbeat {
+                id,
+                ..Default::default()
+            })
+            .collect::<Vec<_>>()
+        };
+        let ids = |v: Vec<Heartbeat>| v.iter().map(|b| b.id).collect::<Vec<_>>();
+        // Detail page loaded 1..=100; the reconnect snapshot has 71..=105: keep all, add 101..=105.
+        let merged = merge_snapshot(beats(1..101), beats(71..106));
+        assert_eq!(ids(merged), (6..106).collect::<Vec<_>>());
+        // A gap (snapshot starts after what is loaded): take the snapshot.
+        assert_eq!(
+            ids(merge_snapshot(beats(1..11), beats(50..60))),
+            (50..60).collect::<Vec<_>>()
+        );
+        assert_eq!(ids(merge_snapshot(vec![], beats(1..4))), [1, 2, 3]);
+    }
 
     #[test]
     fn beats_are_capped() {
