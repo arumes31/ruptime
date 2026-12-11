@@ -461,15 +461,29 @@ async fn send_notification(state: &AppState, first: bool, monitor: &Monitor, bea
         None
     };
     let now = local_now(&ctx.timezone);
+    let mut links = links;
+    if down && beat.important {
+        // An outage that ended unnotified (via maintenance) must not leave channels marked as alerted.
+        if let Some(o) = outage {
+            forget_other_outages(&state.db, monitor.id, o).await;
+        }
+        for l in links.values_mut() {
+            if l.alerted != outage {
+                l.alerted = None;
+            }
+        }
+    }
     for n in &list {
         let link = links.get(&n.id).copied().unwrap_or_default();
         let send = if down {
             // Delayed links are alerted by `send_delayed`; resends reach them once they were alerted.
             (link.delay == 0 || (link.alerted.is_some() && link.alerted == outage))
                 && channel_allows(n, monitor, now)
+        } else if link.alerted.is_some() {
+            // Recoveries (and "stable again" notices) go where the DOWN went.
+            beat.important || beat.status == Status::Up
         } else if beat.important {
-            // Recoveries only go where the DOWN went.
-            link.alerted.is_some()
+            false
         } else {
             // Notices on a steady beat (stable after flapping) go to the immediate channels.
             link.delay == 0 && channel_allows(n, monitor, now)
@@ -478,11 +492,11 @@ async fn send_notification(state: &AppState, first: bool, monitor: &Monitor, bea
             continue;
         }
         deliver(state, n, monitor, &hb, &msg, ctx.clone()).await;
-        if down && link.delay == 0 {
+        if down && link.delay == 0 && outage.is_some() {
             mark_alerted(&state.db, monitor.id, Some(n.id), outage).await;
         }
     }
-    if !down && beat.important {
+    if !down && (beat.important || beat.status == Status::Up) {
         mark_alerted(&state.db, monitor.id, None, None).await;
     }
 }
@@ -544,6 +558,19 @@ async fn mark_alerted(db: &PgPool, monitor_id: i64, nid: Option<i64>, outage: Op
     }
 }
 
+async fn forget_other_outages(db: &PgPool, monitor_id: i64, outage: i64) {
+    let res = sqlx::query(
+        "UPDATE monitor_notifications SET alerted_down_id = NULL WHERE monitor_id = $1 AND alerted_down_id IS DISTINCT FROM $2",
+    )
+    .bind(monitor_id)
+    .bind(outage)
+    .execute(db)
+    .await;
+    if let Err(e) = res {
+        tracing::error!("monitor {monitor_id}: cannot reset alerted channels: {e}");
+    }
+}
+
 /// The important DOWN beat that opened the outage `beat` belongs to: (id, time).
 async fn outage_start(
     db: &PgPool,
@@ -599,7 +626,9 @@ fn channel_allows(n: &Notification, monitor: &Monitor, now: chrono::NaiveTime) -
             .and_then(|s| chrono::NaiveTime::parse_from_str(s, "%H:%M").ok())
     };
     match (time("activeFrom"), time("activeTo")) {
-        (Some(from), Some(to)) if from <= to => from <= now && now < to,
+        // Equal times: no window was meant, the channel is always active.
+        (Some(from), Some(to)) if from == to => true,
+        (Some(from), Some(to)) if from < to => from <= now && now < to,
         (Some(from), Some(to)) => now >= from || now < to,
         _ => true,
     }
@@ -649,6 +678,14 @@ async fn send_delayed(state: &AppState, monitor: &Monitor, beat: &Heartbeat) {
 }
 
 /// `send_delayed` in the monitor's send order.
+/// Steady DOWN beats (resends included) give delayed links their chance; muted while flapping.
+fn escalate(state: &AppState, monitor: &Monitor, beat: &Heartbeat) {
+    let muted = flapping().lock().is_ok_and(|s| s.contains(&monitor.id));
+    if beat.status == Status::Down && !beat.important && !muted {
+        spawn_delayed(state, monitor, beat);
+    }
+}
+
 fn spawn_delayed(state: &AppState, monitor: &Monitor, beat: &Heartbeat) {
     let mut turn = take_turn(monitor.id);
     let (state, monitor, beat) = (state.clone(), monitor.clone(), beat.clone());
@@ -1142,14 +1179,11 @@ pub async fn process_push_with(
     if let Some(on) = flap {
         set_flapping(monitor.id, on);
     }
-    match notify {
-        Some(mut n) => {
-            n.id = bean.id;
-            drop(spawn_notification(state, first, &monitor, n));
-        }
-        None if bean.status == Status::Down => spawn_delayed(state, &monitor, &bean),
-        None => {}
+    if let Some(mut n) = notify {
+        n.id = bean.id;
+        drop(spawn_notification(state, first, &monitor, n));
     }
+    escalate(state, &monitor, &bean);
     emit(state, &bean).await;
     Ok(PushOutcome::Stored(bean))
 }
@@ -1301,16 +1335,13 @@ pub async fn beat_once(
     }
     // Stored first: a failed store or an aborted task cannot resend this change next beat. The send
     // runs in its own task (an abort cannot cut it off) but is awaited to keep notifications in order.
-    match notify {
-        Some(mut n) => {
-            n.id = bean.id;
-            if let Err(e) = spawn_notification(state, first, &monitor, n).await {
-                tracing::error!("monitor {}: notification task failed: {e}", monitor.id);
-            }
+    if let Some(mut n) = notify {
+        n.id = bean.id;
+        if let Err(e) = spawn_notification(state, first, &monitor, n).await {
+            tracing::error!("monitor {}: notification task failed: {e}", monitor.id);
         }
-        None if bean.status == Status::Down => spawn_delayed(state, &monitor, &bean),
-        None => {}
     }
+    escalate(state, &monitor, &bean);
     // After the DOWN/UP notification and off the beat path: a slow RDAP server must not delay either.
     if bean.status != Status::Maintenance {
         crate::domain_expiry::spawn(state, &monitor);
@@ -1393,6 +1424,10 @@ mod tests {
         assert!(
             channel_allows(&ch("", ""), &mon, at(12, 0)),
             "no hours: always"
+        );
+        assert!(
+            channel_allows(&ch("00:00", "00:00"), &mon, at(12, 0)),
+            "equal hours: always"
         );
     }
     use Status::{Down, Maintenance, Pending, Up};

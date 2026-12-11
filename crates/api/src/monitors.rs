@@ -211,6 +211,10 @@ pub(crate) fn validate(state: &AppState, m: &mut Monitor) -> Result<()> {
     if m.name.is_empty() {
         return Err(bad("Monitor name is required"));
     }
+    // ON CONFLICT DO UPDATE refuses to touch a row twice: duplicates (two same-named channels in a
+    // backup map to one) would fail the save.
+    m.notification_ids.sort_unstable();
+    m.notification_ids.dedup();
     if m.notification_delays
         .values()
         .any(|d| !(0..=10080).contains(d))

@@ -1165,6 +1165,39 @@ async fn delayed_channel_escalates_and_only_alerted_channels_get_the_recovery() 
 }
 
 #[tokio::test]
+async fn delayed_channel_escalates_when_every_down_beat_is_a_resend() -> anyhow::Result<()> {
+    let (state, rec) = setup().await?;
+    let mut m = monitor(&state.db, "fake", 0, 1, false).await?;
+    let late = extra_channel(&state.db, &m, 5, json!({})).await?;
+    let mut ls = LoopState::default();
+    set(&mut m, "down");
+    beat_once(&state, &m, &mut ls).await?;
+    assert_eq!(sent(&rec).len(), 1);
+    sqlx::query("UPDATE heartbeats SET time = time - interval '6 minutes' WHERE monitor_id = $1")
+        .bind(m.id)
+        .execute(&state.db)
+        .await?;
+    // A resend beat: the immediate channel gets the reminder, the delayed one its first alert.
+    beat_once(&state, &m, &mut ls).await?;
+    let msgs = wait_sent(&rec, 3).await;
+    assert_eq!(msgs.len(), 3, "{msgs:?}");
+    assert!(
+        msgs.iter().any(|s| s.contains("(down for 6 min)")),
+        "{msgs:?}"
+    );
+    let mut got = None;
+    for _ in 0..100 {
+        got = alerted(&state.db, &m, late).await?;
+        if got.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(got.is_some(), "delayed channel recorded as alerted");
+    Ok(())
+}
+
+#[tokio::test]
 async fn channel_tag_filter_skips_untagged_monitors() -> anyhow::Result<()> {
     let (state, rec) = setup().await?;
     let mut m = monitor(&state.db, "fake", 0, 0, false).await?;
