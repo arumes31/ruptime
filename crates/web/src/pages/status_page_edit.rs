@@ -258,6 +258,7 @@ fn Editor() -> impl IntoView {
                     {switch(page, "sp-powered", "Show Powered By", |p| p.show_powered_by, |p, v| p.show_powered_by = v)}
                     {switch(page, "sp-cert", "showCertificateExpiry", |p| p.show_certificate_expiry, |p, v| p.show_certificate_expiry = v)}
                     {switch(page, "sp-last-beat", "showOnlyLastHeartbeat", |p| p.show_only_last_heartbeat, |p, v| p.show_only_last_heartbeat = v)}
+                    {switch(page, "sp-language", "Show language switcher", |p| p.show_language_switcher, |p, v| p.show_language_switcher = v)}
                     {area_field(page, "sp-domains", "Domain Names", "One domain per line, e.g. status.example.com", |p| p.domain_names.join("\n"), |p, v| {
                         p.domain_names = v.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect();
                     })}

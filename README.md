@@ -1,4 +1,8 @@
 <p align="center">
+  <img src="./assets/readme/logo.png" width="180" alt="ruptime logo: a green bracket and a dark red r whose stroke turns into a green heartbeat line">
+</p>
+
+<p align="center">
   <img src="./assets/readme/hero.svg" width="100%" alt="ruptime: self-hosted uptime monitoring written in Rust, shown as a dashboard with heartbeat bars for HTTP, PostgreSQL, SMTP and DNS monitors">
 </p>
 
@@ -195,6 +199,7 @@ HTTP monitors support basic, bearer, OAuth2 client credentials, NTLM and mTLS au
 
 - **Notifications** through 113 providers, including Slack, Microsoft Teams, Discord, Telegram, email (SMTP with DKIM), webhooks, ntfy, Gotify, Pushover, PagerDuty, Opsgenie, Matrix, Signal, Home Assistant, Web Push and many SMS gateways. Messages are customisable with Liquid templates. Monitor credentials are never included in notification payloads. Each monitor/channel link can wait until the monitor has been down for N minutes (escalation: a second channel with a longer delay), and recoveries go only to channels that got the DOWN alert. Each channel can be limited to monitors with given tags and to active hours (server time), and the channel dialog previews its message templates with a sample outage. Failed sends are retried with backoff for up to a day.
 - **Status pages** with groups, incidents, maintenance notices, custom CSS and footer (Markdown), custom domains, RSS, a status badge, and Google, Umami, Plausible, Matomo or Rybbit analytics. Pages are rendered on the server for link previews.
+- **Interface**: English and German (server error messages included), optional date and number formatting in the interface language (Settings → General), bulk pause, resume, delete and tagging in the monitor list, and an optional language picker for visitors of each status page (off by default).
 - **Maintenance windows** pause alerting: manual, single window, cron, every N days, weekdays or days of the month, each in its own timezone.
 - **Badges and metrics**: SVG badges (`/api/badge/:id/status`, uptime, ping, certificate expiry, …) and a Prometheus endpoint at `/metrics`.
 - **API**: with "API" enabled in Settings → General (off by default), API keys read `/api/info`, `/api/monitors` and `/api/uptime` (every monitor with the host it checks, its last status, ping and 24 h/30 d uptime, for dashboards such as [rdash](https://github.com/arumes31/rdash)); both lists take `limit`, `offset`, `tag`, `type` and `active` (and `status` for `/api/uptime`) and return `total`. The reference is at `/api/docs`.

@@ -1879,6 +1879,15 @@ async fn revision3_monitor_routes() {
     )
     .await;
     assert!(values(id).await.is_empty());
+    // Additive: tags `id` again and leaves `pid` (not in the list) tagged.
+    ctx.call(
+        "PUT",
+        &format!("/api/tags/{tid}/monitors"),
+        Some(json!({"monitor_ids": [id], "add": true})),
+    )
+    .await;
+    assert_eq!(values(id).await, [""]);
+    assert_eq!(values(pid).await, ["new"]);
     assert_eq!(
         ctx.call(
             "PUT",

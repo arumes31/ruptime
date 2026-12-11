@@ -529,6 +529,17 @@ pub fn StatusPage() -> impl IntoView {
                         {cfg.show_powered_by.then(|| view! {
                             <p>{t("Powered by")} " ruptime"</p>
                         })}
+                        {cfg.show_language_switcher.then(|| view! {
+                            <div class="sp-language mb-2">
+                                <select class="form-select form-select-sm" aria-label=move || t("Language")
+                                    prop:value=crate::i18n::locale
+                                    on:change=move |ev| crate::i18n::set_locale(&event_target_value(&ev))>
+                                    {crate::i18n::LANGUAGES.iter().map(|(code, name)| view! {
+                                        <option value=*code>{*name}</option>
+                                    }).collect::<Vec<_>>()}
+                                </select>
+                            </div>
+                        })}
                         <div class="sp-refresh">
                             <div>{move || t("lastUpdatedAt").replace("{date}", &fmt_datetime(&last_update.get()))}</div>
                             <div>{move || tf("statusPageRefreshIn", &[&countdown()])}</div>
@@ -581,6 +592,7 @@ const STATUS_PAGE_CSS: &str = r#"
 .sp-empty { text-align: center; padding: 16px; color: var(--muted); }
 .sp-footer { margin: 48px 0 24px; text-align: center; color: var(--muted); font-size: 14px; }
 .sp-footer-text { margin-bottom: 12px; color: var(--text); }
+.sp-language select { display: inline-block; width: auto; }
 .sp-refresh { margin-top: 8px; }
 .sp-past { margin-bottom: 24px; }
 .sp-past-title { font-size: 26px; margin: 0 0 16px 4px; }

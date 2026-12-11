@@ -67,8 +67,7 @@ pub fn Setup() -> impl IntoView {
         <div class="form-container">
             <form class="auth-form" on:submit=submit>
                 <div class="auth-logo">
-                    <img src="/icon.svg" width="64" height="64" alt=""/>
-                    <div class="fs-4">"ruptime"</div>
+                    <img src="/logo.png" width="160" height="152" alt="ruptime"/>
                 </div>
                 <p class="text-center">{move || t("Create your admin account")}</p>
                 <div class="mb-3">

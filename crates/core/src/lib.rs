@@ -477,6 +477,9 @@ pub struct StatusPage {
     pub rss_title: Option<String>,
     /// Show only the latest heartbeat of each monitor instead of the bar.
     pub show_only_last_heartbeat: bool,
+    /// Visitors get a language picker on the public page.
+    #[serde(default)]
+    pub show_language_switcher: bool,
     pub auto_refresh_interval: i32,
     pub groups: Vec<StatusPageGroup>,
 }

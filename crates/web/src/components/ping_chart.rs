@@ -172,7 +172,7 @@ fn tick_label(ts: i64, hours: u32) -> String {
     let Some(d) = chrono::DateTime::from_timestamp(ts, 0) else {
         return String::new();
     };
-    let full = fmt_datetime(&d); // "YYYY-MM-DD HH:MM:SS"
+    let full = crate::components::format::fmt_iso(&d); // "YYYY-MM-DD HH:MM:SS"
     let range = if hours > 24 { 5..16 } else { 11..16 };
     full.get(range).unwrap_or_default().to_string()
 }
