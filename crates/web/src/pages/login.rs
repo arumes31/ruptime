@@ -35,8 +35,13 @@ pub fn Login() -> impl IntoView {
     let remember = RwSignal::new(true);
     let token_required = RwSignal::new(false);
     let processing = RwSignal::new(false);
-    // A refused Microsoft sign-in comes back as /login?entra_error=...
-    let error = RwSignal::new(use_query_map().with_untracked(|q| q.get("entra_error")));
+    // A refused Microsoft sign-in comes back as /login?entra_error=<code>; only known codes are shown,
+    // so a crafted link cannot put its own text on this page.
+    let error = RwSignal::new(
+        use_query_map()
+            .with_untracked(|q| q.get("entra_error"))
+            .map(|code| entra_error_key(&code).to_string()),
+    );
 
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
@@ -112,5 +117,21 @@ pub fn Login() -> impl IntoView {
                 {move || error.get().map(|e| view! { <div class="alert alert-danger mt-3" role="alert">{t(&e)}</div> })}
             </form>
         </div>
+    }
+}
+
+/// Translation key for an `entra_error` code from the server.
+fn entra_error_key(code: &str) -> &'static str {
+    match code {
+        "expired" => "entraErrorExpired",
+        "denied" => "entraErrorDenied",
+        "no_role" => "entraErrorNoRole",
+        "disabled" => "entraErrorDisabled",
+        "no_account" => "entraErrorNoAccount",
+        "bound_other" => "entraErrorBoundOther",
+        "twofa" => "entraErrorTwofa",
+        "rate_limited" => "entraErrorRateLimited",
+        "unavailable" => "entraErrorUnavailable",
+        _ => "entraErrorFailed",
     }
 }

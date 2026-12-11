@@ -1234,6 +1234,8 @@ async fn entra_sign_in() {
     let sign_in = |oid: &'static str, upn: &'static str, roles: Value| {
         let (app, answer, base) = (app.clone(), answer.clone(), base.clone());
         async move {
+            // A fresh client address per round trip: login and callback count toward the per-IP limit.
+            CLIENT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let (s, loc, cookies) = get_raw(&app, "/auth/entra/login", None).await;
             assert_eq!(s, StatusCode::FOUND);
             assert!(loc.starts_with(&format!("{base}/authorize?")), "{loc}");
@@ -1253,9 +1255,9 @@ async fn entra_sign_in() {
             let path = format!("/auth/entra/callback?code=c1&state={}", q("state"));
             let (s, loc, cookies) = get_raw(&app, &path, Some(&flow)).await;
             assert_eq!(s, StatusCode::FOUND);
-            // The flow is single use.
-            let (_, again, _) = get_raw(&app, &path, Some(&flow)).await;
-            assert!(again.starts_with("/login?entra_error="), "{again}");
+            // Without this browser's flow cookie the answer is not accepted.
+            let (_, other, _) = get_raw(&app, &path, None).await;
+            assert_eq!(other, "/login?entra_error=expired");
             let session = cookies
                 .into_iter()
                 .find(|c| c.starts_with("ruptime_session=") && c.len() > "ruptime_session=".len());
@@ -1265,10 +1267,7 @@ async fn entra_sign_in() {
 
     // Without the App Role: refused.
     let (loc, session) = sign_in("o1", "admin", json!(["Other.Role"])).await;
-    assert!(
-        loc.starts_with("/login?entra_error=") && loc.contains("Ruptime.Admin"),
-        "{loc}"
-    );
+    assert_eq!(loc, "/login?entra_error=no_role");
     assert!(session.is_none());
     // Pre-provisioned: the local account named like the UPN binds and signs in.
     let (loc, session) = sign_in("o1", "ADMIN", json!(["Ruptime.Admin"])).await;
@@ -1286,10 +1285,20 @@ async fn entra_sign_in() {
     assert_eq!(bound.as_deref(), Some("o1"));
     // Another identity cannot take over the bound name.
     let (loc, _) = sign_in("o2", "admin", json!(["Ruptime.Admin"])).await;
-    assert!(loc.contains("bound+to+another"), "{loc}");
+    assert_eq!(loc, "/login?entra_error=bound_other");
+    // An empty object id would make every identity share one binding.
+    let (loc, _) = sign_in("", "someone@example.com", json!(["Ruptime.Admin"])).await;
+    assert_eq!(loc, "/login?entra_error=no_identity");
+    // A local account with 2FA is never bound by name alone.
+    sqlx::query("INSERT INTO users (username, password_hash, twofa_enabled) VALUES ('ops@example.com', 'x', TRUE)")
+        .execute(&state.db)
+        .await
+        .expect("2fa user");
+    let (loc, _) = sign_in("o9", "ops@example.com", json!(["Ruptime.Admin"])).await;
+    assert_eq!(loc, "/login?entra_error=twofa");
     // Unknown user: refused unless automatic provisioning is on.
     let (loc, _) = sign_in("o3", "new@example.com", json!(["Ruptime.Admin"])).await;
-    assert!(loc.contains("No+ruptime+account"), "{loc}");
+    assert_eq!(loc, "/login?entra_error=no_account");
     ruptime_state::set_setting(&state.db, "entraAutoProvision", &json!(true))
         .await
         .expect("setting");
@@ -1321,6 +1330,6 @@ async fn entra_sign_in() {
         cookies.first().map(String::as_str),
     )
     .await;
-    assert_eq!(loc, "/login?entra_error=User+cancelled");
+    assert_eq!(loc, "/login?entra_error=denied");
     ruptime_auth::test_hooks::set_entra(None, "", "", "");
 }

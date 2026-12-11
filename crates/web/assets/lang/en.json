@@ -1827,5 +1827,15 @@
     "Microsoft Entra ID": "Microsoft Entra ID",
     "entraPreProvisioned": "Existing accounts only",
     "entraAutoProvision": "Create accounts automatically",
-    "entraProvisioningHelp": "Signing in with Microsoft needs the admin App Role. \"Existing accounts only\" binds the account whose username is the Microsoft user name on first sign-in; \"Create accounts automatically\" otherwise creates one without a local password."
+    "entraProvisioningHelp": "Signing in with Microsoft needs the admin App Role. \"Existing accounts only\" binds the account whose username is the Microsoft user name on first sign-in; \"Create accounts automatically\" otherwise creates one without a local password.",
+    "entraErrorExpired": "The Microsoft sign-in has expired. Please try again.",
+    "entraErrorDenied": "Microsoft sign-in was cancelled or refused.",
+    "entraErrorNoRole": "Your Microsoft account is not assigned the ruptime App Role.",
+    "entraErrorDisabled": "This account is disabled.",
+    "entraErrorNoAccount": "There is no ruptime account for this Microsoft user.",
+    "entraErrorBoundOther": "An account with this name is linked to another Microsoft identity.",
+    "entraErrorTwofa": "This account uses two-factor authentication and cannot be linked automatically. Sign in with its password.",
+    "entraErrorRateLimited": "Too many sign-in attempts. Please wait a minute.",
+    "entraErrorUnavailable": "Microsoft sign-in is not reachable right now.",
+    "entraErrorFailed": "Microsoft sign-in failed. Please try again."
 }

@@ -1946,5 +1946,15 @@
     "Microsoft Entra ID": "Microsoft Entra ID",
     "entraPreProvisioned": "Nur bestehende Konten",
     "entraAutoProvision": "Konten automatisch anlegen",
-    "entraProvisioningHelp": "Anmelden mit Microsoft erfordert die Admin-App-Rolle. „Nur bestehende Konten“ verknüpft beim ersten Anmelden das Konto, dessen Benutzername dem Microsoft-Benutzernamen entspricht; „Konten automatisch anlegen“ legt sonst ein Konto ohne lokales Passwort an."
+    "entraProvisioningHelp": "Anmelden mit Microsoft erfordert die Admin-App-Rolle. „Nur bestehende Konten“ verknüpft beim ersten Anmelden das Konto, dessen Benutzername dem Microsoft-Benutzernamen entspricht; „Konten automatisch anlegen“ legt sonst ein Konto ohne lokales Passwort an.",
+    "entraErrorExpired": "Die Microsoft-Anmeldung ist abgelaufen. Bitte erneut versuchen.",
+    "entraErrorDenied": "Die Microsoft-Anmeldung wurde abgebrochen oder abgelehnt.",
+    "entraErrorNoRole": "Deinem Microsoft-Konto ist die ruptime-App-Rolle nicht zugewiesen.",
+    "entraErrorDisabled": "Dieses Konto ist deaktiviert.",
+    "entraErrorNoAccount": "Für diesen Microsoft-Benutzer gibt es kein ruptime-Konto.",
+    "entraErrorBoundOther": "Ein Konto mit diesem Namen ist mit einer anderen Microsoft-Identität verknüpft.",
+    "entraErrorTwofa": "Dieses Konto nutzt Zwei-Faktor-Authentifizierung und kann nicht automatisch verknüpft werden. Melde dich mit dem Passwort an.",
+    "entraErrorRateLimited": "Zu viele Anmeldeversuche. Bitte eine Minute warten.",
+    "entraErrorUnavailable": "Die Microsoft-Anmeldung ist gerade nicht erreichbar.",
+    "entraErrorFailed": "Die Microsoft-Anmeldung ist fehlgeschlagen. Bitte erneut versuchen."
 }

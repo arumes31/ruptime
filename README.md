@@ -150,14 +150,14 @@ Optional single sign-on with Microsoft Entra ID (OpenID Connect, authorization c
 | Variable | Purpose |
 |---|---|
 | `ENTRA_ENABLED` | `true` turns on the "Sign in with Microsoft" button and `/auth/entra/login`, `/auth/entra/callback` |
-| `ENTRA_TENANT_ID` / `ENTRA_CLIENT_ID` | App registration (single tenant; the tenant is checked on every sign-in) |
+| `ENTRA_TENANT_ID` / `ENTRA_CLIENT_ID` | App registration; the tenant ID is the directory GUID, not a domain (single tenant, checked on every sign-in) |
 | `ENTRA_REDIRECT_URL` | Must match the registration, e.g. `https://status.example.com/auth/entra/callback` |
 | `ENTRA_CLIENT_SECRET_FILE` | Path to a mounted file with the client secret (never in the environment or database) |
 | `ENTRA_SCOPES` | Default `openid profile email` |
 | `ENTRA_ADMIN_APP_ROLE` | App Role value required to sign in, default `Ruptime.Admin` |
 | `ENTRA_AUTO_PROVISION` | Start value of the provisioning switch in Settings → Security |
 
-Sign-in needs the App Role in the ID token's `roles` claim: create it in the app registration and assign users or groups to it in the Enterprise Application. ruptime has no roles of its own, so every Entra user gets full access. Settings → Security switches between **existing accounts only** (the account whose username equals the Microsoft user name binds to the Entra identity on first sign-in) and **create accounts automatically** (new accounts have no local password). A bound account keeps its local password, if it had one, so you can still sign in when Entra is unavailable. ruptime stores only the tenant and object id of the binding, never Microsoft's tokens; Microsoft handles MFA for Entra sign-ins.
+Sign-in needs the App Role in the ID token's `roles` claim: create it in the app registration and assign users or groups to it in the Enterprise Application. ruptime has no roles of its own, so every Entra user gets full access. Settings → Security switches between **existing accounts only** (the account whose username equals the Microsoft user name binds to the Entra identity on first sign-in) and **create accounts automatically** (new accounts have no local password). Accounts are matched by `preferred_username` (never by the unverified `email` claim), and an account with two-factor authentication is never linked automatically. A bound account keeps its local password, if it had one, so you can still sign in when Entra is unavailable; this also means that removing a user in Entra does not lock their local password out, and existing ruptime sessions stay valid until they expire or are logged out. ruptime stores only the tenant and object id of the binding, never Microsoft's tokens; Microsoft handles MFA for Entra sign-ins.
 
 ### Moving from upstream
 

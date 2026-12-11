@@ -6,8 +6,8 @@
 //! No tokens are stored: an account keeps only its `tid`/`oid` binding.
 
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Mutex;
+use std::time::Duration;
 
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -22,8 +22,6 @@ use crate::{ClientIp, audit, create_session, random_token, rate_limit, secure_re
 
 const FLOW_COOKIE: &str = "ruptime_entra";
 const FLOW_TTL: Duration = Duration::from_secs(600);
-/// Pending sign-ins kept at most (the login route is unauthenticated).
-const MAX_FLOWS: usize = 1000;
 /// Allowed clock difference for exp and nbf, in seconds.
 const CLOCK_SKEW: i64 = 300;
 /// Password hash of accounts created by Entra: never verifies, so they have no local password.
@@ -97,33 +95,50 @@ pub(crate) fn auto_provision_default() -> bool {
     env("ENTRA_AUTO_PROVISION").eq_ignore_ascii_case("true")
 }
 
+/// One sign-in, kept in the browser's HttpOnly cookie (no server state to fill up): state and nonce
+/// are compared with Microsoft's answer, the verifier proves the code was requested here (PKCE).
 struct Flow {
     state: String,
     verifier: String,
     nonce: String,
-    created: Instant,
+    /// Unix seconds.
+    created: i64,
 }
 
-static FLOWS: LazyLock<Mutex<HashMap<String, Flow>>> = LazyLock::new(Default::default);
-
-/// Stores a flow under a new id; None when too many sign-ins are pending.
-fn put_flow(flow: Flow) -> Option<String> {
-    let mut flows = FLOWS.lock().ok()?;
-    flows.retain(|_, f| f.created.elapsed() < FLOW_TTL);
-    if flows.len() >= MAX_FLOWS {
-        return None;
+impl Flow {
+    fn new() -> Flow {
+        Flow {
+            state: random_token(),
+            verifier: random_token(),
+            nonce: random_token(),
+            created: chrono::Utc::now().timestamp(),
+        }
     }
-    let id = random_token();
-    flows.insert(id.clone(), flow);
-    Some(id)
-}
 
-fn take_flow(id: &str) -> Option<Flow> {
-    FLOWS
-        .lock()
-        .ok()?
-        .remove(id)
-        .filter(|f| f.created.elapsed() < FLOW_TTL)
+    /// `state.verifier.nonce.created` (the tokens are base64url, without dots).
+    fn encode(&self) -> String {
+        format!(
+            "{}.{}.{}.{}",
+            self.state, self.verifier, self.nonce, self.created
+        )
+    }
+
+    /// None when malformed or older than `FLOW_TTL`.
+    fn decode(raw: &str) -> Option<Flow> {
+        let mut p = raw.split('.');
+        let (state, verifier, nonce) = (p.next()?, p.next()?, p.next()?);
+        let created: i64 = p.next()?.parse().ok()?;
+        let age = chrono::Utc::now().timestamp() - created;
+        (p.next().is_none()
+            && [state, verifier, nonce].iter().all(|t| t.len() >= 32)
+            && (0..FLOW_TTL.as_secs() as i64).contains(&age))
+        .then(|| Flow {
+            state: state.into(),
+            verifier: verifier.into(),
+            nonce: nonce.into(),
+            created,
+        })
+    }
 }
 
 async fn discovery(http: &reqwest::Client, cfg: &Config) -> anyhow::Result<Value> {
@@ -269,7 +284,7 @@ async fn exchange(
 #[derive(Debug, PartialEq)]
 pub(crate) enum Account {
     Found(i64),
-    /// No account: the text says why (shown on the login page).
+    /// No account: an `entra_error` code for the login page.
     Refused(&'static str),
 }
 
@@ -282,55 +297,58 @@ pub(crate) async fn resolve_account(
     upn: &str,
     auto: bool,
 ) -> sqlx::Result<Account> {
-    let bound: Option<(i64, bool)> =
-        sqlx::query_as("SELECT id, active FROM users WHERE entra_tid = $1 AND entra_oid = $2")
-            .bind(tid)
-            .bind(oid)
-            .fetch_optional(db)
-            .await?;
-    if let Some((id, active)) = bound {
-        return Ok(if active {
-            Account::Found(id)
+    if tid.is_empty() || oid.is_empty() {
+        // Without both, every identity would share one binding.
+        return Ok(Account::Refused("no_identity"));
+    }
+    let bound = |db| async move {
+        sqlx::query_as::<_, (i64, bool)>(
+            "SELECT id, active FROM users WHERE entra_tid = $1 AND entra_oid = $2",
+        )
+        .bind(tid)
+        .bind(oid)
+        .fetch_optional(db)
+        .await
+    };
+    let found = |row: (i64, bool)| {
+        if row.1 {
+            Account::Found(row.0)
         } else {
-            Account::Refused("This account is disabled.")
-        });
+            Account::Refused("disabled")
+        }
+    };
+    if let Some(row) = bound(db).await? {
+        return Ok(found(row));
     }
     if upn.is_empty() {
-        return Ok(Account::Refused("Microsoft sent no user name."));
+        return Ok(Account::Refused("no_name"));
     }
-    // Bind on first sign-in; the WHERE keeps a concurrent binding from being overwritten.
+    // Bind on first sign-in, never onto an account protected by 2FA (the Microsoft name alone must
+    // not bypass it); the WHERE also keeps a concurrent binding from being overwritten.
     let pre: Option<(i64, bool)> = sqlx::query_as(
         "UPDATE users SET entra_tid = $1, entra_oid = $2 \
          WHERE id = (SELECT id FROM users WHERE lower(trim(username)) = lower($3) ORDER BY id LIMIT 1) \
-         AND entra_oid IS NULL RETURNING id, active",
+         AND entra_oid IS NULL AND NOT twofa_enabled RETURNING id, active",
     )
     .bind(tid)
     .bind(oid)
     .bind(upn)
     .fetch_optional(db)
     .await?;
-    if let Some((id, active)) = pre {
-        return Ok(if active {
-            Account::Found(id)
-        } else {
-            Account::Refused("This account is disabled.")
-        });
+    if let Some(row) = pre {
+        return Ok(found(row));
     }
-    let taken: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM users WHERE lower(trim(username)) = lower($1))",
+    let taken: Option<bool> = sqlx::query_scalar(
+        "SELECT twofa_enabled FROM users WHERE lower(trim(username)) = lower($1) ORDER BY id LIMIT 1",
     )
     .bind(upn)
-    .fetch_one(db)
+    .fetch_optional(db)
     .await?;
-    if taken {
-        return Ok(Account::Refused(
-            "An account with this name is bound to another Microsoft identity.",
-        ));
-    }
-    if !auto {
-        return Ok(Account::Refused(
-            "No ruptime account for this Microsoft user.",
-        ));
+    match taken {
+        Some(true) => return Ok(Account::Refused("twofa")),
+        Some(false) => return Ok(Account::Refused("bound_other")),
+        None if !auto => return Ok(Account::Refused("no_account")),
+        None => {}
     }
     let id: Option<i64> = sqlx::query_scalar(
         "INSERT INTO users (username, password_hash, entra_tid, entra_oid) VALUES ($1, $2, $3, $4) \
@@ -342,10 +360,13 @@ pub(crate) async fn resolve_account(
     .bind(oid)
     .fetch_optional(db)
     .await?;
-    Ok(id.map_or(
-        Account::Refused("No ruptime account for this Microsoft user."),
-        Account::Found,
-    ))
+    if let Some(id) = id {
+        return Ok(Account::Found(id));
+    }
+    // A concurrent first sign-in of the same identity created it.
+    Ok(bound(db)
+        .await?
+        .map_or(Account::Refused("no_account"), found))
 }
 
 fn flow_cookie(secure: bool, value: &str, max_age: u64) -> HeaderValue {
@@ -358,6 +379,7 @@ fn flow_cookie(secure: bool, value: &str, max_age: u64) -> HeaderValue {
     HeaderValue::from_str(&c).unwrap_or_else(|_| HeaderValue::from_static(""))
 }
 
+/// Back to the login page with an `entra_error` code (translated there; details go to the log).
 fn to_login(error: &str) -> Response {
     let url = reqwest::Url::parse_with_params("http://x/login", [("entra_error", error)])
         .map(|u| format!("/login?{}", u.query().unwrap_or_default()))
@@ -386,14 +408,9 @@ pub(crate) async fn login(
         return StatusCode::NOT_FOUND.into_response();
     };
     if !rate_limit::login_pass(&ip) {
-        return to_login(rate_limit::MESSAGE);
+        return to_login("rate_limited");
     }
-    let flow = Flow {
-        state: random_token(),
-        verifier: random_token(),
-        nonce: random_token(),
-        created: Instant::now(),
-    };
+    let flow = Flow::new();
     let url = match discovery(&state.http, &cfg)
         .await
         .and_then(|d| auth_url(&cfg, endpoint(&d, "authorization_endpoint")?, &flow))
@@ -401,17 +418,14 @@ pub(crate) async fn login(
         Ok(u) => u,
         Err(e) => {
             tracing::error!("Entra: discovery failed: {e:#}");
-            return to_login("Microsoft sign-in is not reachable.");
+            return to_login("unavailable");
         }
-    };
-    let Some(id) = put_flow(flow) else {
-        return to_login(rate_limit::MESSAGE);
     };
     let secure = secure_request(&state, &headers).await.unwrap_or(true);
     let mut res = redirect(&url);
     res.headers_mut().insert(
         header::SET_COOKIE,
-        flow_cookie(secure, &id, FLOW_TTL.as_secs()),
+        flow_cookie(secure, &flow.encode(), FLOW_TTL.as_secs()),
     );
     res
 }
@@ -428,26 +442,34 @@ pub(crate) async fn callback(
         return StatusCode::NOT_FOUND.into_response();
     };
     let secure = secure_request(&state, &headers).await.unwrap_or(true);
-    let mut res = match finish(&state, &cfg, &ip, &headers, &jar, &q).await {
-        Ok(session_cookie) => {
-            let mut r = redirect("/dashboard");
-            r.headers_mut().insert(header::SET_COOKIE, session_cookie);
-            r
+    let flow = jar.get(FLOW_COOKIE).and_then(|c| Flow::decode(c.value()));
+    let mut res = if !rate_limit::login_pass(&ip) {
+        to_login("rate_limited")
+    } else if let Some(flow) = flow {
+        match finish(&state, &cfg, &ip, &headers, flow, &q).await {
+            Ok(session_cookie) => {
+                let mut r = redirect("/dashboard");
+                r.headers_mut().insert(header::SET_COOKIE, session_cookie);
+                r
+            }
+            Err((code, detail)) => {
+                tracing::warn!("Entra sign-in from {ip} refused ({code}): {detail}");
+                audit::record(
+                    &state.db,
+                    None,
+                    "",
+                    "login.failed",
+                    "",
+                    json!({"method": "entra", "reason": code, "detail": detail}),
+                    Some(&ip),
+                )
+                .await;
+                to_login(code)
+            }
         }
-        Err(why) => {
-            tracing::warn!("Entra sign-in from {ip} refused: {why}");
-            audit::record(
-                &state.db,
-                None,
-                "",
-                "login.failed",
-                "",
-                json!({"method": "entra", "reason": why}),
-                Some(&ip),
-            )
-            .await;
-            to_login(&why)
-        }
+    } else {
+        // No sign-in of this browser to finish: nothing to audit.
+        to_login("expired")
     };
     res.headers_mut()
         .append(header::SET_COOKIE, flow_cookie(secure, "", 0));
@@ -459,38 +481,42 @@ async fn finish(
     cfg: &Config,
     ip: &str,
     headers: &HeaderMap,
-    jar: &axum_extra::extract::CookieJar,
+    flow: Flow,
     q: &HashMap<String, String>,
-) -> Result<HeaderValue, String> {
-    let flow = jar
-        .get(FLOW_COOKIE)
-        .and_then(|c| take_flow(c.value()))
-        .ok_or("The sign-in has expired, please try again.")?;
+) -> Result<HeaderValue, (&'static str, String)> {
     if q.get("state").map(String::as_str) != Some(flow.state.as_str()) {
-        return Err("The sign-in has expired, please try again.".into());
+        return Err(("expired", "state mismatch".into()));
     }
     if let Some(e) = q.get("error") {
         let text = q
             .get("error_description")
             .filter(|d| !d.is_empty())
             .unwrap_or(e);
-        return Err(text.lines().next().unwrap_or_default().to_string());
+        return Err((
+            "denied",
+            text.lines().next().unwrap_or_default().to_string(),
+        ));
     }
     let code = q
         .get("code")
         .filter(|c| !c.is_empty())
-        .ok_or("Microsoft sent no authorization code.")?;
+        .ok_or(("failed", "no authorization code".to_string()))?;
     let claims = exchange(&state.http, cfg, &flow, code)
         .await
-        .map_err(|e| format!("Microsoft sign-in failed: {e}"))?;
+        .map_err(|e| ("failed", format!("{e:#}")))?;
+    let s = |k: &str| claims.get(k).and_then(Value::as_str).unwrap_or_default();
     if !has_role(&claims, &cfg.admin_role) {
-        return Err(format!(
-            "Your Microsoft account lacks the App Role {}.",
-            cfg.admin_role
+        return Err((
+            "no_role",
+            format!(
+                "{} lacks the App Role {}",
+                s("preferred_username"),
+                cfg.admin_role
+            ),
         ));
     }
-    let s = |k: &str| claims.get(k).and_then(Value::as_str).unwrap_or_default();
-    let upn = [s("preferred_username"), s("upn"), s("email")]
+    // Not `email`: it is not verified by Microsoft and must not pick an account.
+    let upn = [s("preferred_username"), s("upn")]
         .into_iter()
         .find(|v| !v.is_empty())
         .unwrap_or_default()
@@ -501,16 +527,13 @@ async fn finish(
         .flatten()
         .and_then(|v| v.as_bool())
         .unwrap_or_else(auto_provision_default);
-    let db_err = |e: sqlx::Error| {
-        tracing::error!("Entra: {e}");
-        "Internal server error".to_string()
-    };
+    let db_err = |e: sqlx::Error| ("failed", format!("database: {e}"));
     let id = match resolve_account(&state.db, s("tid"), s("oid"), upn, auto)
         .await
         .map_err(db_err)?
     {
         Account::Found(id) => id,
-        Account::Refused(why) => return Err(format!("{why} ({upn})")),
+        Account::Refused(code) => return Err((code, upn.to_string())),
     };
     audit::record(
         &state.db,
@@ -524,7 +547,7 @@ async fn finish(
     .await;
     create_session(state, id, false, headers, ip)
         .await
-        .map_err(|e| e.1)
+        .map_err(|e| ("failed", e.1))
 }
 
 #[cfg(test)]
@@ -555,7 +578,7 @@ mod tests {
             state: "st".into(),
             verifier: "ver".into(),
             nonce: nonce.clone(),
-            created: Instant::now(),
+            created: chrono::Utc::now().timestamp(),
         };
         let u = auth_url(&cfg("x"), "https://login/t/oauth2/v2.0/authorize", &flow).unwrap();
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(b"ver"));
@@ -635,7 +658,7 @@ mod tests {
             state: "st".into(),
             verifier: "ver".into(),
             nonce: random_token(),
-            created: Instant::now(),
+            created: chrono::Utc::now().timestamp(),
         };
         let now = chrono::Utc::now().timestamp();
         let claims = json!({"iss": "https://login.microsoftonline.com/tid-1/v2.0", "aud": "client-1", "tid": "tid-1",
@@ -667,21 +690,22 @@ mod tests {
     }
 
     #[test]
-    fn flows_are_single_use() {
-        let f = || Flow {
-            state: "s".into(),
-            verifier: "v".into(),
-            nonce: random_token(),
-            created: Instant::now(),
+    fn flow_cookie_round_trip_and_expiry() {
+        let f = Flow::new();
+        let back = Flow::decode(&f.encode()).expect("fresh");
+        assert_eq!(
+            (back.state, back.verifier, back.nonce),
+            (f.state.clone(), f.verifier.clone(), f.nonce.clone())
+        );
+        let old = Flow {
+            created: f.created - FLOW_TTL.as_secs() as i64,
+            ..Flow::new()
         };
-        let id = put_flow(f()).unwrap();
-        assert!(take_flow(&id).is_some());
-        assert!(take_flow(&id).is_none());
-        let old = put_flow(Flow {
-            created: Instant::now() - FLOW_TTL,
-            ..f()
-        })
-        .unwrap();
-        assert!(take_flow(&old).is_none(), "expired");
+        assert!(Flow::decode(&old.encode()).is_none(), "expired");
+        assert!(Flow::decode("a.b.c.1").is_none(), "short tokens");
+        assert!(
+            Flow::decode(&format!("{}.x", f.encode())).is_none(),
+            "extra part"
+        );
     }
 }
