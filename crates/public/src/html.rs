@@ -215,12 +215,30 @@ fn analytics(cfg: &StatusPage) -> String {
     }
 }
 
-/// upstream `description155`: tags removed, trimmed, first 155 characters.
-/// shortcut: Markdown syntax stays as typed (upstream renders it with `marked` first); add a Markdown
-/// renderer here if descriptions with heavy markup show up in link previews.
+/// The text of a Markdown description, blocks separated by spaces (raw HTML kept for the tag strip).
+fn markdown_text(src: &str) -> String {
+    use pulldown_cmark::{Event, Parser, TagEnd};
+    let mut out = String::new();
+    for ev in Parser::new(src) {
+        match ev {
+            Event::Text(t) | Event::Code(t) | Event::Html(t) | Event::InlineHtml(t) => {
+                out.push_str(&t)
+            }
+            Event::SoftBreak
+            | Event::HardBreak
+            | Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item) => out.push(' '),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// upstream `description155`: rendered from Markdown (upstream uses `marked`), tags removed, trimmed,
+/// first 155 characters.
 fn description155(description: Option<&str>) -> String {
     let mut text = String::new();
-    let mut rest = description.unwrap_or("");
+    let rendered = markdown_text(description.unwrap_or(""));
+    let mut rest = rendered.as_str();
     while let Some(start) = rest.find('<') {
         text.push_str(&rest[..start]);
         match rest[start + 1..].find('>') {
@@ -317,6 +335,16 @@ fn render(index: &str, cfg: &StatusPage, icon: Option<&str>, preload: &str) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn description_is_markdown_text() {
+        assert_eq!(
+            description155(Some(
+                "# Status\n\n**All** systems [go](https://x.example) <b>now</b>"
+            )),
+            "Status All systems go now"
+        );
+    }
 
     const INDEX: &str = "<!doctype html><html><head>\n<meta name=\"description\" content=\"old\">\n<title>ruptime</title>\n<link rel=\"icon\" href=\"/favicon.ico\">\n<link rel=\"icon\" type=\"image/svg+xml\" href=\"/icon.svg\">\n<link rel=\"apple-touch-icon\" href=\"/icon.png\">\n<link rel=\"stylesheet\" href=\"/style-abc.css\">\n<link rel=\"modulepreload\" href=\"/app.js\">\n</head><body><script type=\"module\">import init from '/app.js';</script></body></html>";
 

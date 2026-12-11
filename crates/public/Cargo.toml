@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+pulldown-cmark = { version = "0.13.6", default-features = false }
 ruptime-core = { workspace = true }
 ruptime-plugin = { workspace = true }
 ruptime-state = { workspace = true }

@@ -405,7 +405,7 @@ async fn status_page_html_and_entry_page() {
     assert_eq!(r.headers["cache-control"], "no-store");
     for part in [
         "<title>Shop &lt;Status&gt;</title>".to_string(),
-        "<meta name=\"description\" content=\"All **good** here\">".to_string(),
+        "<meta name=\"description\" content=\"All good here\">".to_string(),
         "<meta property=\"og:title\" content=\"Shop &lt;Status&gt;\">".to_string(),
         "<meta property=\"og:type\" content=\"website\">".to_string(),
         "<link rel=\"icon\" href=\"/upload/logo.png\">".to_string(),

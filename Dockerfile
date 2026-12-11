@@ -25,7 +25,10 @@ COPY . .
 RUN if grep -l "$(printf '\r')" migrations/*.sql; then echo "migrations must use LF line endings" >&2; exit 1; fi
 RUN cargo build --release --locked -p ruptime-server \
  && cp target/release/ruptime /ruptime \
- && cd crates/web && trunk build --release --locked
+ && cd crates/web \
+ # The image build may download binaryen: trunk runs wasm-opt -Oz and writes the integrity hashes after it.
+ && sed -i 's/data-wasm-opt="0"/data-wasm-opt="z"/' index.html \
+ && trunk build --release --locked
 
 FROM debian:bookworm-slim
 # iputils-ping: ping monitors run the system ping. tini: reaps child processes (ping, chrome, apprise).

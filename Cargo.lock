@@ -5711,6 +5711,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "chrono",
+ "pulldown-cmark",
  "reqwest",
  "ruptime-auth",
  "ruptime-core",
