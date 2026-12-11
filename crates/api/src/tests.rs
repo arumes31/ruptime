@@ -2234,6 +2234,11 @@ async fn public_api_and_mcp_with_api_key() {
     let text = r["result"]["content"][0]["text"].as_str().expect("text");
     assert!(text.contains('\n'), "pretty JSON");
     assert!(json_of(text.as_bytes())["monitors"].is_array());
+    let (_, _, r) = mcp(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "get_monitors", "arguments": {"tag": "prod", "limit": "abc"}}})).await;
+    assert_eq!(
+        r["error"]["code"], -32602,
+        "malformed filter is rejected, not dropped: {r}"
+    );
 
     // Monitor tools: changes need mcpWriteEnabled; password fields are masked and survive an update.
     let tool = |name: &'static str, arguments: Value| async move {
@@ -2389,7 +2394,7 @@ async fn public_api_and_mcp_with_api_key() {
         json!({"jsonrpc": "2.0", "id": 11, "method": "tools/list", "params": {"_meta": meta}}),
     )
     .await;
-    assert_eq!(r["result"]["tools"].as_array().map(Vec::len), Some(12));
+    assert_eq!(r["result"]["tools"].as_array().map(Vec::len), Some(22));
     assert_eq!(r["result"]["resultType"], "complete");
     // Mcp-Name may be base64-encoded ("get_info").
     let (st, r) = modern("tools/call", Some("=?base64?Z2V0X2luZm8=?="), json!({"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "get_info", "arguments": {}, "_meta": meta}})).await;
@@ -2506,4 +2511,169 @@ async fn cloudflared_routes() {
     assert_eq!(st, StatusCode::NO_CONTENT);
     let (_, s) = ctx.call("GET", "/api/cloudflared", None).await;
     assert_eq!(s["token"], Value::Null);
+}
+
+#[tokio::test]
+async fn mcp_maintenance_incidents_resources_and_prompts() {
+    let _g = LOCK.lock().await;
+    let ctx = setup().await;
+    let s = &ctx.state;
+    let user: i64 = sqlx::query_scalar(
+        "INSERT INTO users (username, password_hash) VALUES ($1, 'x') RETURNING id",
+    )
+    .bind(unique("mcpuser"))
+    .fetch_one(&s.db)
+    .await
+    .expect("user");
+    let writer = ruptime_auth::KeyAuth {
+        user_id: user,
+        key_id: 0,
+        scopes: vec!["mcp_read".into(), "mcp_write".into()],
+    };
+    let reader = ruptime_auth::KeyAuth {
+        scopes: vec!["mcp_read".into()],
+        ..writer.clone()
+    };
+    ruptime_state::set_setting(&s.db, "mcpWriteEnabled", &json!(true))
+        .await
+        .expect("setting");
+    let call = |caller: &ruptime_auth::KeyAuth, name: &'static str, args: Value| {
+        let caller = caller.clone();
+        async move {
+            crate::mcp_tools::call(s, &caller, name, &args)
+                .await
+                .expect("known tool")
+        }
+    };
+
+    let title = unique("mcp window");
+    let denied = call(
+        &reader,
+        "create_maintenance",
+        json!({"maintenance": {"title": title}}),
+    )
+    .await;
+    assert!(denied.is_err_and(|e| e.to_string().contains("mcp_write")));
+    let m = call(
+        &writer,
+        "create_maintenance",
+        json!({"maintenance": {"title": title}}),
+    )
+    .await
+    .expect("created");
+    let mid = m["id"].as_i64().expect("id");
+    assert_eq!(
+        (m["strategy"].as_str(), m["active"].as_bool()),
+        (Some("manual"), Some(true))
+    );
+    let bad = call(
+        &writer,
+        "update_maintenance",
+        json!({"id": mid, "changes": {"strategy": "cron", "cron": "nope", "duration": 5}}),
+    )
+    .await;
+    assert!(bad.is_err_and(|e| e.to_string().contains("cron")));
+    call(&writer, "pause_maintenance", json!({"id": mid}))
+        .await
+        .expect("paused");
+    let renamed = call(
+        &writer,
+        "update_maintenance",
+        json!({"id": mid, "changes": {"title": "renamed"}}),
+    )
+    .await
+    .expect("updated");
+    assert_eq!(
+        (renamed["title"].as_str(), renamed["active"].as_bool()),
+        (Some("renamed"), Some(false))
+    );
+    let list = call(&reader, "list_maintenance", json!({}))
+        .await
+        .expect("list");
+    let row = list
+        .as_array()
+        .expect("array")
+        .iter()
+        .find(|x| x["id"] == mid)
+        .cloned()
+        .expect("row");
+    assert_eq!(row["active"], false);
+    call(&writer, "delete_maintenance", json!({"id": mid}))
+        .await
+        .expect("deleted");
+
+    let slug = unique("mcp-page").to_lowercase().replace(' ', "-");
+    let mut conn = s.db.acquire().await.expect("conn");
+    crate::status_pages::insert(&mut conn, "MCP page", &slug)
+        .await
+        .expect("page");
+    drop(conn);
+    let inc = call(
+        &writer,
+        "create_incident",
+        json!({"slug": slug, "title": "Down", "content": "**db**"}),
+    )
+    .await
+    .expect("incident");
+    assert_eq!(
+        (inc["style"].as_str(), inc["pin"].as_bool()),
+        (Some("warning"), Some(true))
+    );
+    let iid = inc["id"].as_i64().expect("id");
+    call(&writer, "resolve_incident", json!({"id": iid}))
+        .await
+        .expect("resolved");
+    let incidents = call(&reader, "list_incidents", json!({"slug": slug}))
+        .await
+        .expect("list");
+    assert_eq!(incidents[0]["resolved"], true);
+
+    let read = |uri: String| async move {
+        crate::mcp_tools::catalog(s, "resources/read", &json!({"uri": uri})).await
+    };
+    let page = read(format!("ruptime://status-page/{slug}"))
+        .await
+        .expect("page");
+    let body = json_of(
+        page["contents"][0]["text"]
+            .as_str()
+            .expect("text")
+            .as_bytes(),
+    );
+    assert_eq!(body["incidents"][0]["id"], iid);
+    let monitors = read("ruptime://monitors".into()).await.expect("monitors");
+    assert!(
+        json_of(
+            monitors["contents"][0]["text"]
+                .as_str()
+                .expect("text")
+                .as_bytes()
+        )
+        .is_array()
+    );
+    assert_eq!(
+        read("ruptime://nope".into()).await.err().map(|e| e.0),
+        Some(-32002)
+    );
+    let list = crate::mcp_tools::catalog(s, "resources/list", &json!({}))
+        .await
+        .expect("list");
+    assert_eq!(list["resources"].as_array().map(Vec::len), Some(4));
+
+    let prompt = crate::mcp_tools::catalog(
+        s,
+        "prompts/get",
+        &json!({"name": "uptime_report", "arguments": {"days": "30"}}),
+    )
+    .await
+    .expect("prompt");
+    let text = prompt["messages"][0]["content"]["text"]
+        .as_str()
+        .expect("text");
+    assert!(text.contains("last 30 days"), "{text}");
+    let unknown = crate::mcp_tools::catalog(s, "prompts/get", &json!({"name": "x"})).await;
+    assert_eq!(unknown.err().map(|e| e.0), Some(-32602));
+    ruptime_state::set_setting(&s.db, "mcpWriteEnabled", &json!(false))
+        .await
+        .expect("setting");
 }

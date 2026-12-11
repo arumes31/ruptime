@@ -261,7 +261,33 @@ pub(crate) async fn upsert(
     get_one(&s.db, id).await
 }
 
-async fn set_active(s: &AppState, id: i64, active: bool) -> Result<StatusCode> {
+/// Read-modify-write under a row lock, so a concurrent pause/resume or update is not overwritten
+/// with stale fields. `apply` gets the current record and returns the new one.
+pub(crate) async fn update_locked(
+    s: &AppState,
+    id: i64,
+    apply: impl FnOnce(Maintenance) -> std::result::Result<Maintenance, String>,
+) -> Result<Maintenance> {
+    let tz = ruptime_engine::server_timezone(&s.db).await;
+    let mut tx = s.db.begin().await?;
+    sqlx::query("SELECT 1 FROM maintenance WHERE id = $1 FOR UPDATE")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| not_found("Maintenance not found"))?;
+    let old = load(&mut tx, Some(id), &tz)
+        .await?
+        .pop()
+        .ok_or_else(|| not_found("Maintenance not found"))?;
+    let mut m = apply(old).map_err(bad)?;
+    validate(&mut m)?;
+    save(&mut tx, &m, Some(id)).await?;
+    tx.commit().await?;
+    changed(s);
+    get_one(&s.db, id).await
+}
+
+pub(crate) async fn set_active(s: &AppState, id: i64, active: bool) -> Result<StatusCode> {
     let res = sqlx::query("UPDATE maintenance SET active = $2 WHERE id = $1")
         .bind(id)
         .bind(active)
@@ -304,11 +330,7 @@ async fn update_h<A: Auth>(
     Ok(Json(upsert(&s, m, Some(id)).await?))
 }
 
-async fn delete_h<A: Auth>(
-    _: A,
-    State(s): State<AppState>,
-    Path(id): Path<i64>,
-) -> Result<StatusCode> {
+pub(crate) async fn remove(s: &AppState, id: i64) -> Result<StatusCode> {
     let res = sqlx::query("DELETE FROM maintenance WHERE id = $1")
         .bind(id)
         .execute(&s.db)
@@ -316,8 +338,16 @@ async fn delete_h<A: Auth>(
     if res.rows_affected() == 0 {
         return Err(not_found("Maintenance not found"));
     }
-    changed(&s);
+    changed(s);
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_h<A: Auth>(
+    _: A,
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode> {
+    remove(&s, id).await
 }
 
 async fn pause_h<A: Auth>(
