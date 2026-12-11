@@ -197,6 +197,7 @@ textarea.form-control { resize: vertical; }
 .selected-count { color: var(--muted); font-size: .85rem; }
 .monitor-list { overflow-y: auto; flex: 1; padding: 0 .5rem; }
 .monitor-item { display: flex; align-items: flex-start; gap: .3rem; border-radius: 10px; margin: .25rem 0; }
+.monitor-item-wrap.filtered-out { display: none; }
 .monitor-item:hover { background: var(--hover); }
 .monitor-item.active { background: color-mix(in srgb, var(--primary) 18%, transparent); }
 .monitor-item.disabled { opacity: .55; }
