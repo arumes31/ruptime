@@ -120,6 +120,8 @@ async fn delete_tag_h<A: Auth>(
 struct TagMonitors {
     monitor_ids: Vec<i64>,
     value: Option<String>,
+    /// Only add the tag to these monitors; other holders keep it (bulk "Add tag").
+    add: bool,
 }
 
 /// Upstream TagEditDialog: the tag ends up on exactly these monitors. Monitors that already carry it keep
@@ -129,6 +131,7 @@ pub(crate) async fn set_tag_monitors(
     tag_id: i64,
     monitor_ids: &[i64],
     value: &str,
+    add: bool,
 ) -> Result<Vec<i64>> {
     let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tags WHERE id = $1)")
         .bind(tag_id)
@@ -138,10 +141,11 @@ pub(crate) async fn set_tag_monitors(
         return Err(not_found("Tag not found"));
     }
     let mut changed: Vec<i64> = sqlx::query_scalar(
-        "DELETE FROM monitor_tags WHERE tag_id = $1 AND NOT (monitor_id = ANY($2)) RETURNING monitor_id",
+        "DELETE FROM monitor_tags WHERE tag_id = $1 AND NOT (monitor_id = ANY($2)) AND NOT $3 RETURNING monitor_id",
     )
     .bind(tag_id)
     .bind(monitor_ids)
+    .bind(add)
     .fetch_all(&mut *conn)
     .await?;
     changed.extend(
@@ -173,6 +177,7 @@ async fn tag_monitors_h<A: Auth>(
         id,
         &b.monitor_ids,
         b.value.as_deref().unwrap_or_default(),
+        b.add,
     )
     .await?;
     tx.commit().await?;

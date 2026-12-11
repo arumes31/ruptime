@@ -457,15 +457,9 @@ pub fn MonitorList() -> impl IntoView {
         let Ok(tag_id) = bulk_tag.get_untracked().parse::<i64>() else {
             return;
         };
-        let mut ids: HashSet<i64> = ctx.selected.get_untracked();
-        s.monitors.with_untracked(|m| {
-            ids.extend(
-                m.values()
-                    .filter(|m| m.tags.iter().any(|t| t.tag_id == tag_id))
-                    .map(|m| m.id),
-            );
-        });
-        let body = serde_json::json!({ "monitor_ids": ids.into_iter().collect::<Vec<_>>() });
+        let ids: Vec<i64> = ctx.selected.get_untracked().into_iter().collect();
+        // Additive on the server: a stale holder list here cannot untag anything.
+        let body = serde_json::json!({ "monitor_ids": ids, "add": true });
         leptos::task::spawn_local(async move {
             busy.set(true);
             let res = api::put::<_, ()>(&format!("/api/tags/{tag_id}/monitors"), &body).await;
