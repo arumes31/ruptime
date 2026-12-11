@@ -1941,5 +1941,21 @@
     "Setup has expired. Please restart the server": "Die Einrichtung ist abgelaufen. Bitte den Server neu starten",
     "ruptime has been initialized. If you want to run setup again, please delete the database.": "ruptime ist bereits eingerichtet. Um die Einrichtung erneut auszuführen, bitte die Datenbank löschen.",
     "Show language switcher": "Sprachauswahl anzeigen",
-    "Add tag": "Tag hinzufügen"
+    "Add tag": "Tag hinzufügen",
+    "engineChecksPerMinute": "{0} Prüfungen in der letzten Minute",
+    "engineWriteTime": "Datenbank-Schreibzeit: {0} ms im Schnitt",
+    "engineStalled": "Eine Monitor-Schleife hängt",
+    "engineRunning": "Alle Monitor-Schleifen laufen nach Plan",
+    "engineQueue": "{0} Benachrichtigungen warten auf einen neuen Versuch",
+    "flappingMonitors": "Flatternde Monitore",
+    "noFlapping": "Kein Monitor hat in 24 Stunden 3-mal oder öfter den Zustand gewechselt.",
+    "changesCount": "{n} Wechsel | {n} Wechsel",
+    "certsExpiring": "Bald ablaufende Zertifikate",
+    "noCertsExpiring": "Kein Zertifikat läuft in den nächsten 30 Tagen ab.",
+    "domainsExpiring": "Bald ablaufende Domains",
+    "noDomainsExpiring": "Keine Domain-Registrierung läuft in den nächsten 60 Tagen ab.",
+    "sinceHourAgo": "Änderung seit einer Stunde",
+    "allGroups": "Alle Gruppen",
+    "allTime": "Gesamter Zeitraum",
+    "Period": "Zeitraum"
 }

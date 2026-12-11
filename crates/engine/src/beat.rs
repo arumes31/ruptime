@@ -975,6 +975,7 @@ fn conditions_failed_msg(kind: &str, r: &CheckResult) -> String {
 /// Store the heartbeat and its stats in one transaction; sets `bean.id`.
 /// Dropping the future (task cancelled) rolls the transaction back.
 async fn store(state: &AppState, bean: &mut Heartbeat) -> anyhow::Result<()> {
+    let started = std::time::Instant::now();
     let mut tx = state.db.begin().await?;
     bean.id = sqlx::query_scalar(
         "INSERT INTO heartbeats (monitor_id, status, msg, time, ping, duration, important, retries, down_count, response)
@@ -994,6 +995,7 @@ async fn store(state: &AppState, bean: &mut Heartbeat) -> anyhow::Result<()> {
     .await?;
     crate::uptime::record_in(&mut tx, bean.monitor_id, bean.status, bean.ping, bean.time).await?;
     tx.commit().await?;
+    crate::stats::record_store(started.elapsed());
     Ok(())
 }
 

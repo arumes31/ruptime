@@ -470,6 +470,36 @@ async fn heartbeat_queries_and_clearing() {
         mine[0]["time"].as_str() < mine[2]["time"].as_str(),
         "oldest first"
     );
+    // Dashboard event filters: status, group (a plain monitor is its own group), period.
+    let (_, down) = ctx
+        .call(
+            "GET",
+            &format!("/api/important-heartbeats?status=0&group={id}"),
+            None,
+        )
+        .await;
+    assert_eq!(down["total"], 2);
+    let (_, both) = ctx
+        .call(
+            "GET",
+            &format!("/api/important-heartbeats?status=0,1&group={id}&hours=1"),
+            None,
+        )
+        .await;
+    assert_eq!(both["total"], 3);
+    let (st, _) = ctx
+        .call("GET", "/api/important-heartbeats?status=x", None)
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, ins) = ctx.call("GET", "/api/dashboard/insights", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        ins["statusHourAgo"]["down"].is_i64()
+            && ins["flapping"].is_array()
+            && ins["domains"].is_array()
+    );
+    let (_, health) = ctx.call("GET", "/api/engine/health", None).await;
+    assert!(health["notificationQueue"].is_i64() && health["checksPerMinute"].is_u64());
 
     ctx.call("DELETE", &format!("/api/monitors/{id}/events"), None)
         .await;
