@@ -72,18 +72,29 @@ pub fn children_by_parent(monitors: &BTreeMap<i64, Monitor>) -> Children {
     map
 }
 
-/// A monitor is shown if it matches, or it is a group with a visible descendant.
-pub fn visible(
-    m: &Monitor,
-    kids: &Children,
+/// Ids to show: every matching monitor plus the groups above it (upstream group pass-through).
+/// `None` = no search or filter, everything is shown.
+pub fn shown_ids(
+    monitors: &BTreeMap<i64, Monitor>,
     last: &dyn Fn(i64) -> Option<Status>,
     f: &Filter,
-) -> bool {
-    matches(m, last, f)
-        || (m.kind == "group"
-            && kids
-                .get(&Some(m.id))
-                .is_some_and(|c| c.iter().any(|c| visible(c, kids, last, f))))
+) -> Option<HashSet<i64>> {
+    if f.search.is_empty() && f.is_empty() {
+        return None;
+    }
+    let mut shown = HashSet::new();
+    for m in monitors.values().filter(|m| matches(m, last, f)) {
+        shown.insert(m.id);
+        // Walk up; stop at the root, at an already shown ancestor, or after len hops (a parent cycle).
+        let mut parent = m.parent_id;
+        for _ in 0..monitors.len() {
+            match parent.and_then(|p| monitors.get(&p)) {
+                Some(g) if shown.insert(g.id) => parent = g.parent_id,
+                _ => break,
+            }
+        }
+    }
+    Some(shown)
 }
 
 fn load_collapsed() -> HashSet<i64> {
@@ -254,36 +265,36 @@ fn item(
     kids: StoredValue<Children>,
     ctx: ListCtx,
     current: Memo<Option<i64>>,
+    shown: Memo<Option<HashSet<i64>>>,
 ) -> AnyView {
     let s = state::app();
     let id = m.id;
     let is_group = m.kind == "group";
-    // Memos so only the monitor whose data changed re-renders.
+    // Memos so only the monitor whose data changed re-renders. Beats are only appended, so the cheap
+    // `newest` key decides whether this row's list changed; only then is it copied.
+    let newest = Memo::new(move |_| {
+        s.heartbeats.with(|h| {
+            h.get(&id)
+                .and_then(|v| v.last().map(|b| (v.len(), b.id, b.time)))
+        })
+    });
     let beats = Memo::new(move |_| {
+        newest.track();
         s.heartbeats
-            .with(|h| h.get(&id).cloned().unwrap_or_default())
+            .with_untracked(|h| h.get(&id).cloned().unwrap_or_default())
     });
     let last_status = Memo::new(move |_| beats.with(|b| b.last().map(|b| b.status)));
     let uptime = Memo::new(move |_| s.uptime.with(|u| u.get(&id).map(|u| u.uptime_24h)));
+    // Rows are built once and hidden by the filter, so typing in the search box does not rebuild them.
+    let hidden = move || shown.with(|v| v.as_ref().is_some_and(|v| !v.contains(&id)));
     let child_rows = move || {
         if !is_group || ctx.collapsed.with(|c| c.contains(&id)) {
             return Vec::new();
         }
-        let f = ctx.filter.get();
-        let last = |mid: i64| s.last_beat(mid).map(|b| b.status);
-        kids.with_value(|k| {
-            k.get(&Some(id))
-                .map(|c| {
-                    c.iter()
-                        .filter(|c| visible(c, k, &last, &f))
-                        .cloned()
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
-        })
-        .into_iter()
-        .map(|c| item(c, depth + 1, kids, ctx, current))
-        .collect::<Vec<_>>()
+        kids.with_value(|k| k.get(&Some(id)).cloned().unwrap_or_default())
+            .into_iter()
+            .map(|c| item(c, depth + 1, kids, ctx, current, shown))
+            .collect::<Vec<_>>()
     };
     let href = format!("/dashboard/{id}");
     // Appearance setting (upstream heartbeatBarTheme): "normal" = bar beside the name, "bottom" = below, "none" = hidden.
@@ -296,7 +307,7 @@ fn item(
     let show_bar = bar_theme != "none";
     let aria = m.name.clone();
     view! {
-        <div class="monitor-item-wrap">
+        <div class="monitor-item-wrap" class:filtered-out=hidden>
             <div class="monitor-item" class:active=move || current.get() == Some(id) class:disabled=!m.active
                 class:drag-over=move || ctx.drag_over.get() == Some(id)
                 style=format!("padding-left:{}px", 8 + depth * 20)
@@ -412,23 +423,19 @@ pub fn MonitorList() -> impl IntoView {
     let show_filter = ctx.show_filter;
     let busy = RwSignal::new(false);
 
+    // Heartbeats are only read (tracked) while a status filter is set.
+    let shown = Memo::new(move |_| {
+        let last = |id: i64| s.last_beat(id).map(|b| b.status);
+        ctx.filter
+            .with(|f| s.monitors.with(|ms| shown_ids(ms, &last, f)))
+    });
     let rows = move || {
         let kids = s.monitors.with(children_by_parent);
-        let f = ctx.filter.get();
-        let last = |id: i64| s.last_beat(id).map(|b| b.status);
-        let roots: Vec<Monitor> = kids
-            .get(&None)
-            .map(|r| {
-                r.iter()
-                    .filter(|m| visible(m, &kids, &last, &f))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
+        let roots = kids.get(&None).cloned().unwrap_or_default();
         let kids = StoredValue::new(kids);
         roots
             .into_iter()
-            .map(|m| item(m, 0, kids, ctx, current))
+            .map(|m| item(m, 0, kids, ctx, current, shown))
             .collect::<Vec<_>>()
     };
 
@@ -685,26 +692,40 @@ mod tests {
         let kids = children_by_parent(&ms);
         assert_eq!(kids.get(&None).map(Vec::len), Some(2)); // orphan 3 moved to root
         let last = |id: i64| if id == 2 { Some(Status::Down) } else { None };
-        let f = Filter {
-            search: "prod".into(),
+        let ids = |f: Filter| {
+            let mut v: Vec<i64> = shown_ids(&ms, &last, &f)
+                .expect("filtered")
+                .into_iter()
+                .collect();
+            v.sort_unstable();
+            v
+        };
+        assert!(shown_ids(&ms, &last, &Filter::default()).is_none());
+        let search = |q: &str| Filter {
+            search: q.into(),
             ..Default::default()
         };
-        assert!(visible(&ms[&1], &kids, &last, &f));
-        assert!(!visible(&ms[&3], &kids, &last, &f));
+        assert_eq!(ids(search("prod")), [1, 2]); // the group above a match is shown
+        assert_eq!(ids(search("group")), [1]);
         let f = Filter {
             status: vec![Status::Down],
             ..Default::default()
         };
-        assert!(visible(&ms[&1], &kids, &last, &f));
+        assert_eq!(ids(f), [1, 2]);
         let f = Filter {
             active: vec![false],
             ..Default::default()
         };
-        assert!(visible(&ms[&3], &kids, &last, &f));
+        assert_eq!(ids(f), [3]); // orphan: its missing parent is skipped
         let f = Filter {
             tags: vec![8],
             ..Default::default()
         };
-        assert!(!visible(&ms[&2], &kids, &last, &f));
+        assert!(ids(f).is_empty());
+        // A parent cycle cannot loop forever.
+        let mut cyc = ms.clone();
+        cyc.get_mut(&1).expect("group").parent_id = Some(2);
+        let f = search("api");
+        assert_eq!(shown_ids(&cyc, &last, &f).map(|s| s.len()), Some(2));
     }
 }
