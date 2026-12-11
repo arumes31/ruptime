@@ -12,6 +12,19 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use ruptime_core::ApiKey;
 
+/// (scope, label key) in display order.
+const SCOPES: [(&str, &str); 3] = [
+    ("rest_read", "scopeRestRead"),
+    ("mcp_read", "scopeMcpRead"),
+    ("mcp_write", "scopeMcpWrite"),
+];
+
+/// Days left when the key expires within two weeks (and has not yet).
+fn expires_soon(k: &ApiKey) -> Option<i64> {
+    let left = k.expires? - Utc::now();
+    (left > chrono::Duration::zero() && left <= chrono::Duration::days(14)).then(|| left.num_days())
+}
+
 fn key_status(k: &ApiKey) -> (&'static str, &'static str) {
     if k.expires.is_some_and(|e| e <= Utc::now()) {
         ("bg-danger", "apiKey-expired")
@@ -40,10 +53,12 @@ pub fn ApiKeysSettings() -> impl IntoView {
     let expires = RwSignal::new(String::new());
     let never = RwSignal::new(false);
     let created = RwSignal::new(None::<String>);
+    let scopes = RwSignal::new(vec!["rest_read".to_string(), "mcp_read".to_string()]);
     let show = move |_| {
         name.set(String::new());
+        scopes.set(vec!["rest_read".into(), "mcp_read".into()]);
         expires.set(
-            (chrono::Local::now() + chrono::Duration::days(7))
+            (chrono::Local::now() + chrono::Duration::days(90))
                 .format(DATETIME_LOCAL)
                 .to_string(),
         );
@@ -68,10 +83,16 @@ pub fn ApiKeysSettings() -> impl IntoView {
                 }
             }
         };
+        let chosen = scopes.get_untracked();
+        if chosen.is_empty() {
+            toast_error(t("Choose at least one permission"));
+            return;
+        }
         let body = ApiKey {
             name: name.get_untracked(),
             expires: exp,
             active: true,
+            scopes: chosen,
             ..Default::default()
         };
         spawn_local(async move {
@@ -110,6 +131,16 @@ pub fn ApiKeysSettings() -> impl IntoView {
                 <button class="btn btn-primary" type="button" on:click=show>{move || t("Add API Key")}</button>
             </div>
             <p>{move || keys.with(Vec::is_empty).then(|| t("No API Keys"))}</p>
+            {move || {
+                let soon: Vec<String> = keys.with(|ks| ks.iter().filter(|k| k.active).filter_map(|k| {
+                    expires_soon(k).map(|d| t("apiKeyExpiresSoon").replace("{name}", &k.name).replace("{days}", &d.to_string()))
+                }).collect());
+                (!soon.is_empty()).then(|| view! {
+                    <div class="alert alert-warning" role="alert">
+                        {soon.into_iter().map(|m| view! { <div>{m}</div> }).collect_view()}
+                    </div>
+                })
+            }}
             <ul class="list-group mb-3">
                 {move || keys.get().into_iter().map(|k| {
                     let (cls, label) = key_status(&k);
@@ -119,6 +150,11 @@ pub fn ApiKeysSettings() -> impl IntoView {
                             <div>
                                 <span class=format!("badge {cls} me-2")>{t(label)}</span>
                                 <strong>{format!("uk{id}_****** {}", k.name)}</strong>
+                                <span class="ms-2">
+                                    {SCOPES.iter().filter(|(s, _)| k.scopes.iter().any(|x| x == s)).map(|(_, label)| view! {
+                                        <span class="badge bg-light text-dark me-1">{t(label)}</span>
+                                    }).collect_view()}
+                                </span>
                                 <div class="small text-muted">
                                     {t("createdAt").replace("{date}", &k.created_date.map(|d| fmt_datetime(&d)).unwrap_or_default())}
                                     " · "
@@ -171,6 +207,29 @@ pub fn ApiKeysSettings() -> impl IntoView {
                             <input id="never-expires" type="checkbox" class="form-check-input" bind:checked=never/>
                             <label for="never-expires" class="form-check-label">{move || t("Don't expire")}</label>
                         </div>
+                        <fieldset class="mb-3">
+                            <legend class="form-label fs-6">{move || t("Permissions")}</legend>
+                            {SCOPES.iter().map(|(scope, label)| {
+                                let scope = scope.to_string();
+                                let id = format!("scope-{scope}");
+                                let s2 = scope.clone();
+                                view! {
+                                    <div class="form-check">
+                                        <input id=id.clone() type="checkbox" class="form-check-input"
+                                            prop:checked=move || scopes.with(|v| v.contains(&scope))
+                                            on:change=move |ev| {
+                                                let on = event_target_checked(&ev);
+                                                scopes.update(|v| {
+                                                    v.retain(|x| x != &s2);
+                                                    if on { v.push(s2.clone()); }
+                                                });
+                                            }/>
+                                        <label for=id class="form-check-label">{move || t(label)}</label>
+                                    </div>
+                                }
+                            }).collect_view()}
+                            <div class="form-text">{move || t("scopeMcpWriteHint")}</div>
+                        </fieldset>
                         <button type="submit" class="btn btn-primary">{move || t("Generate")}</button>
                     </form>
                 </Show>

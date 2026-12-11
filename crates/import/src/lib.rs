@@ -831,7 +831,7 @@ async fn api_keys(
                 continue;
             };
             sqlx::query(
-                "INSERT INTO api_keys (id, user_id, name, key_hash, active, expires, created_date)                  VALUES ($1,$2,$3,$4,$5,$6,COALESCE($7, now()))",
+                "INSERT INTO api_keys (id, user_id, name, key_hash, active, expires, created_date, scopes)                  VALUES ($1,$2,$3,$4,$5,$6,COALESCE($7, now()),'{rest_read,mcp_read,mcp_write}')",
             )
             .bind(id)
             .bind(user)
@@ -862,7 +862,7 @@ async fn api_keys(
                 continue;
             };
             sqlx::query(
-                "INSERT INTO api_keys (user_id, name, key_hash, active, expires, created_date)                  VALUES ($1,$2,$3,$4,$5,COALESCE($6, now()))",
+                "INSERT INTO api_keys (user_id, name, key_hash, active, expires, created_date, scopes)                  VALUES ($1,$2,$3,$4,$5,COALESCE($6, now()),'{rest_read,mcp_read,mcp_write}')",
             )
             .bind(user)
             .bind(s(&r, "name").unwrap_or_default())

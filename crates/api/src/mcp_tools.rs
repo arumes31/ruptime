@@ -119,17 +119,47 @@ pub(crate) fn tool_json(t: &Tool) -> Value {
 }
 
 /// Runs one of [`TOOLS`]; `None` for another name.
-pub(crate) async fn call(s: &AppState, name: &str, args: &Value) -> Option<anyhow::Result<Value>> {
+pub(crate) async fn call(
+    s: &AppState,
+    caller: &ruptime_auth::KeyAuth,
+    name: &str,
+    args: &Value,
+) -> Option<anyhow::Result<Value>> {
     let tool = TOOLS.iter().find(|t| t.0 == name)?;
+    if tool.4 {
+        if let Err(e) = may_write(s, caller).await {
+            return Some(Err(e));
+        }
+        let out = run(s, tool, args).await;
+        let target = args.get("id").map(Value::to_string).unwrap_or_default();
+        let details = json!({ "keyId": caller.key_id, "ok": out.is_ok() });
+        ruptime_auth::audit::record(
+            &s.db,
+            Some(caller.user_id),
+            &format!("API key #{}", caller.key_id),
+            &format!("mcp.{name}"),
+            &target,
+            details,
+            None,
+        )
+        .await;
+        return Some(out);
+    }
     Some(run(s, tool, args).await)
 }
 
-async fn run(s: &AppState, tool: &Tool, args: &Value) -> anyhow::Result<Value> {
-    if tool.4
-        && ruptime_state::get_setting(&s.db, "mcpWriteEnabled").await? != Some(Value::Bool(true))
-    {
+/// Changes need the key's `mcp_write` scope and the "Allow changes" setting.
+async fn may_write(s: &AppState, caller: &ruptime_auth::KeyAuth) -> anyhow::Result<()> {
+    if ruptime_state::get_setting(&s.db, "mcpWriteEnabled").await? != Some(Value::Bool(true)) {
         bail!("Changes through MCP are disabled. Enable \"Allow changes\" under Settings -> MCP.");
     }
+    if !caller.can("mcp_write") {
+        bail!("This API key may not make changes (scope mcp_write).");
+    }
+    Ok(())
+}
+
+async fn run(s: &AppState, tool: &Tool, args: &Value) -> anyhow::Result<Value> {
     let id = || {
         args.get("id")
             .and_then(Value::as_i64)

@@ -117,7 +117,9 @@ async fn authorized(db: &PgPool, headers: &HeaderMap) -> bool {
         return false;
     };
     match setting_is_true(db, "apiKeysEnabled").await {
-        Ok(true) => ruptime_auth::verify_api_key(db, password).await.is_some(),
+        Ok(true) => ruptime_auth::verify_key(db, password)
+            .await
+            .is_some_and(|k| k.can("rest_read")),
         Ok(false) => ruptime_auth::verify_password(db, user, password)
             .await
             .unwrap_or_else(|e| {

@@ -128,11 +128,20 @@ pub(crate) async fn put_settings(
             .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Invalid keepDataPeriodDays"))?;
     }
     let mut tx = state.db.begin().await?;
+    // Names only: some settings hold secrets.
+    let mut changed: Vec<&str> = vec![];
     for (k, v) in body
         .settings
         .iter()
         .filter(|(k, _)| GENERAL_KEYS.contains(&k.as_str()))
     {
+        let old: Option<Value> = sqlx::query_scalar("SELECT value FROM settings WHERE key = $1")
+            .bind(k)
+            .fetch_optional(&mut *tx)
+            .await?;
+        if old.as_ref() != Some(v) {
+            changed.push(k);
+        }
         sqlx::query("INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value")
             .bind(k)
             .bind(v)
@@ -147,6 +156,18 @@ pub(crate) async fn put_settings(
             .await?;
     }
     tx.commit().await?;
+    if !changed.is_empty() {
+        crate::audit::record(
+            &state.db,
+            Some(user.id),
+            &user.username,
+            "settings.change",
+            "",
+            serde_json::json!({ "keys": changed }),
+            None,
+        )
+        .await;
+    }
     if body.settings.contains_key("checkUpdate") {
         crate::update_check::wake();
     }

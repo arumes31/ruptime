@@ -10,10 +10,33 @@ use sqlx::PgPool;
 
 use crate::{AuthUser, Result, err, hash_secret, random_token, verify_secret};
 
-/// Returns the user id owning an active, unexpired API key.
+/// What a key may do: `rest_read` (REST API), `mcp_read` (MCP read tools), `mcp_write` (MCP changes,
+/// also gated by the "Allow changes" setting).
+pub const SCOPES: [&str; 3] = ["rest_read", "mcp_read", "mcp_write"];
+
+/// A verified API key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyAuth {
+    pub user_id: i64,
+    pub key_id: i64,
+    pub scopes: Vec<String>,
+}
+
+impl KeyAuth {
+    pub fn can(&self, scope: &str) -> bool {
+        self.scopes.iter().any(|s| s == scope)
+    }
+}
+
+/// Returns the user id owning an active, unexpired API key (any scope).
 pub async fn verify_api_key(db: &PgPool, key: &str) -> Option<i64> {
+    verify_key(db, key).await.map(|k| k.user_id)
+}
+
+/// An active, unexpired API key with its scopes.
+pub async fn verify_key(db: &PgPool, key: &str) -> Option<KeyAuth> {
     match verify_ruptime_key(db, key).await {
-        Some(user) => Some(user),
+        Some(k) => Some(k),
         None => verify_better_auth_key(db, key).await,
     }
 }
@@ -33,12 +56,12 @@ pub fn better_auth_key_hash(key: &str) -> String {
 }
 
 /// Keys imported from upstream 3.x are looked up by their hash, as better-auth does (high-entropy keys).
-async fn verify_better_auth_key(db: &PgPool, key: &str) -> Option<i64> {
+async fn verify_better_auth_key(db: &PgPool, key: &str) -> Option<KeyAuth> {
     if key.is_empty() {
         return None;
     }
-    let user = sqlx::query_scalar::<_, i64>(
-        "SELECT k.user_id FROM api_keys k JOIN users u ON u.id = k.user_id          WHERE k.key_hash = $1 AND k.active AND (k.expires IS NULL OR k.expires > now()) AND u.active",
+    let user = sqlx::query_as::<_, (i64, i64, Vec<String>)>(
+        "SELECT k.user_id, k.id, k.scopes FROM api_keys k JOIN users u ON u.id = k.user_id          WHERE k.key_hash = $1 AND k.active AND (k.expires IS NULL OR k.expires > now()) AND u.active",
     )
     .bind(better_auth_key_hash(key))
     .fetch_optional(db)
@@ -48,17 +71,21 @@ async fn verify_better_auth_key(db: &PgPool, key: &str) -> Option<i64> {
     if user.is_none() {
         tracing::warn!(target: "api-auth", "Failed API auth attempt: invalid API Key");
     }
-    user
+    user.map(|(user_id, key_id, scopes)| KeyAuth {
+        user_id,
+        key_id,
+        scopes,
+    })
 }
 
-async fn verify_ruptime_key(db: &PgPool, key: &str) -> Option<i64> {
+async fn verify_ruptime_key(db: &PgPool, key: &str) -> Option<KeyAuth> {
     let (id, secret) = key.strip_prefix("uk")?.split_once('_')?;
     let id: i64 = id.parse().ok()?;
     if secret.is_empty() {
         return None;
     }
-    let row = sqlx::query_as::<_, (i64, String)>(
-        "SELECT k.user_id, k.key_hash FROM api_keys k JOIN users u ON u.id = k.user_id \
+    let row = sqlx::query_as::<_, (i64, String, Vec<String>)>(
+        "SELECT k.user_id, k.key_hash, k.scopes FROM api_keys k JOIN users u ON u.id = k.user_id \
          WHERE k.id = $1 AND k.active AND (k.expires IS NULL OR k.expires > now()) AND u.active",
     )
     .bind(id)
@@ -73,12 +100,23 @@ async fn verify_ruptime_key(db: &PgPool, key: &str) -> Option<i64> {
     if !ok {
         tracing::warn!(target: "api-auth", "Failed API auth attempt: invalid API Key");
     }
-    row.filter(|_| ok).map(|r| r.0)
+    row.filter(|_| ok).map(|(user_id, _, scopes)| KeyAuth {
+        user_id,
+        key_id: id,
+        scopes,
+    })
 }
 
-type Row = (i64, String, bool, Option<DateTime<Utc>>, DateTime<Utc>);
+type Row = (
+    i64,
+    String,
+    bool,
+    Option<DateTime<Utc>>,
+    DateTime<Utc>,
+    Vec<String>,
+);
 
-fn to_dto((id, name, active, expires, created): Row, key: Option<String>) -> ApiKey {
+fn to_dto((id, name, active, expires, created, scopes): Row, key: Option<String>) -> ApiKey {
     ApiKey {
         id,
         name,
@@ -86,6 +124,7 @@ fn to_dto((id, name, active, expires, created): Row, key: Option<String>) -> Api
         expires,
         created_date: Some(created),
         key,
+        scopes,
     }
 }
 
@@ -94,7 +133,7 @@ pub(crate) async fn list(
     user: AuthUser,
 ) -> Result<Json<Vec<ApiKey>>> {
     let rows = sqlx::query_as::<_, Row>(
-        "SELECT id, name, active, expires, created_date FROM api_keys WHERE user_id = $1 ORDER BY id",
+        "SELECT id, name, active, expires, created_date, scopes FROM api_keys WHERE user_id = $1 ORDER BY id",
     )
     .bind(user.id)
     .fetch_all(&state.db)
@@ -111,38 +150,75 @@ pub(crate) async fn create(
     if name.is_empty() {
         return Err(err(StatusCode::BAD_REQUEST, "Name is required"));
     }
+    // No scopes given (older clients, upstream): read-only on both.
+    let scopes: Vec<String> = if req.scopes.is_empty() {
+        vec!["rest_read".into(), "mcp_read".into()]
+    } else {
+        req.scopes.clone()
+    };
+    if let Some(bad) = scopes.iter().find(|s| !SCOPES.contains(&s.as_str())) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            format!("Unknown scope: {bad}"),
+        ));
+    }
     let secret = random_token();
     let hash = hash_secret(secret.clone()).await?;
     let row = sqlx::query_as::<_, Row>(
-        "INSERT INTO api_keys (user_id, name, key_hash, active, expires) VALUES ($1, $2, $3, TRUE, $4) \
-         RETURNING id, name, active, expires, created_date",
+        "INSERT INTO api_keys (user_id, name, key_hash, active, expires, scopes) VALUES ($1, $2, $3, TRUE, $4, $5) \
+         RETURNING id, name, active, expires, created_date, scopes",
     )
     .bind(user.id)
     .bind(name)
     .bind(hash)
     // Upstream: an expiry in the past is dropped (the key never expires).
     .bind(req.expires.filter(|e| *e > Utc::now()))
+    .bind(&scopes)
     .fetch_one(&state.db)
     .await?;
+    crate::audit::record(
+        &state.db,
+        Some(user.id),
+        &user.username,
+        "api_key.create",
+        &format!("#{} {name}", row.0),
+        serde_json::json!({"scopes": scopes, "expires": row.3}),
+        None,
+    )
+    .await;
     // Upstream turns on API key auth once a key exists.
     ruptime_state::set_setting(&state.db, "apiKeysEnabled", &Value::Bool(true)).await?;
     let key = format!("uk{}_{secret}", row.0);
     Ok(Json(to_dto(row, Some(key))))
 }
 
-async fn set_active(db: &PgPool, user_id: i64, id: i64, active: bool) -> Result<StatusCode> {
+async fn set_active(db: &PgPool, user: &AuthUser, id: i64, active: bool) -> Result<StatusCode> {
     let n = sqlx::query("UPDATE api_keys SET active = $1 WHERE id = $2 AND user_id = $3")
         .bind(active)
         .bind(id)
-        .bind(user_id)
+        .bind(user.id)
         .execute(db)
         .await?
         .rows_affected();
     if n == 0 {
-        Err(err(StatusCode::NOT_FOUND, "API key not found"))
-    } else {
-        Ok(StatusCode::NO_CONTENT)
+        return Err(err(StatusCode::NOT_FOUND, "API key not found"));
     }
+    let action = if active {
+        "api_key.enable"
+    } else {
+        "api_key.disable"
+    };
+    crate::audit::record(
+        db,
+        Some(user.id),
+        &user.username,
+        action,
+        &format!("#{id}"),
+        serde_json::json!({}),
+        None,
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub(crate) async fn enable(
@@ -150,7 +226,7 @@ pub(crate) async fn enable(
     user: AuthUser,
     Path(id): Path<i64>,
 ) -> Result<StatusCode> {
-    set_active(&state.db, user.id, id, true).await
+    set_active(&state.db, &user, id, true).await
 }
 
 pub(crate) async fn disable(
@@ -158,7 +234,7 @@ pub(crate) async fn disable(
     user: AuthUser,
     Path(id): Path<i64>,
 ) -> Result<StatusCode> {
-    set_active(&state.db, user.id, id, false).await
+    set_active(&state.db, &user, id, false).await
 }
 
 pub(crate) async fn delete(
@@ -173,10 +249,19 @@ pub(crate) async fn delete(
         .await?
         .rows_affected();
     if n == 0 {
-        Err(err(StatusCode::NOT_FOUND, "API key not found"))
-    } else {
-        Ok(StatusCode::NO_CONTENT)
+        return Err(err(StatusCode::NOT_FOUND, "API key not found"));
     }
+    crate::audit::record(
+        &state.db,
+        Some(user.id),
+        &user.username,
+        "api_key.delete",
+        &format!("#{id}"),
+        serde_json::json!({}),
+        None,
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]

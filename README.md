@@ -42,9 +42,14 @@ services:
       DATABASE_URL: postgres://postgres:change-me@db:5432/postgres
       TZ: Europe/Vienna
     volumes: [data:/app/data]
+    # Optional hardening: the app writes only to /app/data and /tmp.
+    read_only: true
+    tmpfs: [/tmp]
 volumes: { db: {}, data: {} }
 ```
 </details>
+
+`GET /healthz` answers 200 while the database responds and the monitoring engine is running, 503 otherwise; the image's health check uses it.
 
 ## What it monitors
 
@@ -65,7 +70,8 @@ HTTP monitors support basic, bearer, OAuth2 client credentials, NTLM and mTLS au
 - **Maintenance windows** pause alerting: manual, single window, cron, every N days, weekdays or days of the month, each in its own timezone.
 - **Badges and metrics**: SVG badges (`/api/badge/:id/status`, uptime, ping, certificate expiry, …) and a Prometheus endpoint at `/metrics`.
 - **API**: with "API" enabled in Settings → General (off by default), API keys read `/api/info`, `/api/monitors` and `/api/uptime` (every monitor with the host it checks, its last status, ping and 24 h/30 d uptime, for dashboards such as [rdash](https://github.com/arumes31/rdash)); the reference is at `/api/docs`.
-- **MCP**: AI assistants connect to the MCP server at `/mcp` (Streamable HTTP, `Authorization: Bearer <API key>`). It has its own switch in Settings → MCP, on by default and independent of the API switch; every request still needs an API key. They can read monitors, their configuration, check results and uptime, and look up monitor types and notification channels. With **Allow changes** switched on as well, they can also create, change, pause, resume and delete monitors. The tools mask password fields, secret-like keys and credentials in URLs and connection strings. Other free text, such as request bodies, headers or scripts, is returned as stored, so keep secrets out of it when you connect an assistant.
+- **MCP**: AI assistants connect to the MCP server at `/mcp` (Streamable HTTP, `Authorization: Bearer <API key>`). It has its own switch in Settings → MCP, on by default and independent of the API switch; every request still needs an API key. Each key has its own permissions (REST API read, MCP read, MCP changes; new keys are read-only and expire after 90 days unless you choose otherwise). They can read monitors, their configuration, check results and uptime, and look up monitor types and notification channels. With **Allow changes** switched on as well, they can also create, change, pause, resume and delete monitors. The tools mask password fields, secret-like keys and credentials in URLs and connection strings. Other free text, such as request bodies, headers or scripts, is returned as stored, so keep secrets out of it when you connect an assistant.
+- **Security**: account lockout after 10 failed logins for one username from one IP (15 minutes), a list of your signed-in devices with "log out", and an audit log (Settings → Audit log) of logins, settings changes, API keys, sessions and changes made through MCP, kept for a year.
 - **Cloudflare Tunnel**: paste a tunnel token in Settings → Reverse Proxy (needs `cloudflared` on the server) to publish ruptime without opening ports.
 
 <p align="center">

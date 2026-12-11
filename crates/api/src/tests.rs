@@ -2256,8 +2256,38 @@ async fn public_api_and_mcp_with_api_key() {
     ruptime_state::set_setting(db, "mcpWriteEnabled", &json!(true))
         .await
         .expect("setting");
+    // New keys are read-only: the key also needs the mcp_write scope.
+    let (failed, text) = tool("create_monitor", new.clone()).await;
+    assert!(failed && text.contains("mcp_write"), "{text}");
+    let key_id: i64 = key
+        .strip_prefix("uk")
+        .and_then(|k| k.split_once('_'))
+        .and_then(|(id, _)| id.parse().ok())
+        .expect("key id");
+    sqlx::query("UPDATE api_keys SET scopes = '{rest_read,mcp_read,mcp_write}' WHERE id = $1")
+        .bind(key_id)
+        .execute(db)
+        .await
+        .expect("scopes");
     let (failed, text) = tool("create_monitor", new).await;
     assert!(!failed, "{text}");
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_log WHERE action = 'mcp.create_monitor' AND details->>'ok' = 'true' AND actor = $1",
+    )
+    .bind(format!("API key #{key_id}"))
+    .fetch_one(db)
+    .await
+    .expect("audit");
+    assert_eq!(audited, 1);
+    // Without rest_read the same key is refused by the REST API.
+    sqlx::query("UPDATE api_keys SET scopes = '{mcp_read,mcp_write}' WHERE id = $1")
+        .bind(key_id)
+        .execute(db)
+        .await
+        .expect("scopes");
+    let (st, _, b) = call_with(app, "GET", "/api/info", &auth, None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{}", String::from_utf8_lossy(&b));
+    assert!(String::from_utf8_lossy(&b).contains("rest_read"));
     let created = json_of(text.as_bytes());
     let mid = created["id"].as_i64().expect("id");
     assert_eq!(created["config"]["basic_auth_pass"], "********");
