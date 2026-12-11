@@ -211,10 +211,6 @@ pub(crate) fn validate(state: &AppState, m: &mut Monitor) -> Result<()> {
     if m.name.is_empty() {
         return Err(bad("Monitor name is required"));
     }
-    // ON CONFLICT DO UPDATE refuses to touch a row twice: duplicates (two same-named channels in a
-    // backup map to one) would fail the save.
-    m.notification_ids.sort_unstable();
-    m.notification_ids.dedup();
     if m.notification_delays
         .values()
         .any(|d| !(0..=10080).contains(d))
@@ -400,16 +396,20 @@ pub(crate) async fn save(
     }
     .fetch_one(&mut *conn)
     .await?;
+    // ON CONFLICT DO UPDATE refuses to touch a row twice: duplicates (two same-named channels in a
+    // backup remap to one, or API input) would fail the save.
+    let mut ids = m.notification_ids.clone();
+    ids.sort_unstable();
+    ids.dedup();
     // Upsert, not replace: a kept link keeps its alert state, so the recovery still reaches it.
     sqlx::query(
         "DELETE FROM monitor_notifications WHERE monitor_id = $1 AND NOT notification_id = ANY($2)",
     )
     .bind(id)
-    .bind(&m.notification_ids)
+    .bind(&ids)
     .execute(&mut *conn)
     .await?;
-    let delays: Vec<i32> = m
-        .notification_ids
+    let delays: Vec<i32> = ids
         .iter()
         .map(|n| m.notification_delays.get(n).copied().unwrap_or(0))
         .collect();
@@ -419,7 +419,7 @@ pub(crate) async fn save(
          ON CONFLICT (monitor_id, notification_id) DO UPDATE SET delay_minutes = EXCLUDED.delay_minutes",
     )
     .bind(id)
-    .bind(&m.notification_ids)
+    .bind(&ids)
     .bind(&delays)
     .execute(&mut *conn)
     .await?;

@@ -461,7 +461,13 @@ async fn send_notification(state: &AppState, first: bool, monitor: &Monitor, bea
         None
     };
     let now = local_now(&ctx.timezone);
-    let mut links = links;
+    let Some(mut links) = links else {
+        // Routing state unknown: every channel gets it, as before per-link delays existed.
+        for n in &list {
+            deliver(state, n, monitor, &hb, &msg, ctx.clone()).await;
+        }
+        return;
+    };
     if down && beat.important {
         // An outage that ended unnotified (via maintenance) must not leave channels marked as alerted.
         if let Some(o) = outage {
@@ -529,7 +535,8 @@ struct Link {
     alerted: Option<i64>,
 }
 
-async fn links(db: &PgPool, monitor_id: i64) -> HashMap<i64, Link> {
+/// `None` when the read fails: callers must not take that for "no delay, never alerted".
+async fn links(db: &PgPool, monitor_id: i64) -> Option<HashMap<i64, Link>> {
     sqlx::query_as::<_, (i64, i32, Option<i64>)>(
         "SELECT notification_id, delay_minutes, alerted_down_id FROM monitor_notifications WHERE monitor_id = $1",
     )
@@ -537,10 +544,12 @@ async fn links(db: &PgPool, monitor_id: i64) -> HashMap<i64, Link> {
     .fetch_all(db)
     .await
     .inspect_err(|e| tracing::error!("monitor {monitor_id}: cannot load notification links: {e}"))
-    .unwrap_or_default()
-    .into_iter()
-    .map(|(id, delay, alerted)| (id, Link { delay, alerted }))
-    .collect()
+    .ok()
+    .map(|rows| {
+        rows.into_iter()
+            .map(|(id, delay, alerted)| (id, Link { delay, alerted }))
+            .collect()
+    })
 }
 
 /// Records that channel `nid` (every channel when `None`) was alerted about outage `outage`.
@@ -641,8 +650,10 @@ async fn send_delayed(state: &AppState, monitor: &Monitor, beat: &Heartbeat) {
         return;
     };
     let minutes = (beat.time - since).num_minutes();
+    // A failed read escalates nothing now; the next DOWN beat tries again.
     let due: Vec<i64> = links(&state.db, monitor.id)
         .await
+        .unwrap_or_default()
         .into_iter()
         .filter(|(_, l)| l.delay > 0 && i64::from(l.delay) <= minutes && l.alerted != Some(outage))
         .map(|(id, _)| id)
