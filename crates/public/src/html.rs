@@ -221,9 +221,9 @@ fn markdown_text(src: &str) -> String {
     let mut out = String::new();
     for ev in Parser::new(src) {
         match ev {
-            Event::Text(t) | Event::Code(t) | Event::Html(t) | Event::InlineHtml(t) => {
-                out.push_str(&t)
-            }
+            // Entities such as `&lt;us-east&gt;` are text: only raw HTML loses its tags.
+            Event::Text(t) | Event::Code(t) => out.push_str(&t),
+            Event::Html(t) | Event::InlineHtml(t) => out.push_str(&strip_tags(&t)),
             Event::SoftBreak
             | Event::HardBreak
             | Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item) => out.push(' '),
@@ -236,9 +236,17 @@ fn markdown_text(src: &str) -> String {
 /// upstream `description155`: rendered from Markdown (upstream uses `marked`), tags removed, trimmed,
 /// first 155 characters.
 fn description155(description: Option<&str>) -> String {
+    markdown_text(description.unwrap_or(""))
+        .trim()
+        .chars()
+        .take(155)
+        .collect()
+}
+
+/// upstream's `<[^>]+>` removal.
+fn strip_tags(html: &str) -> String {
     let mut text = String::new();
-    let rendered = markdown_text(description.unwrap_or(""));
-    let mut rest = rendered.as_str();
+    let mut rest = html;
     while let Some(start) = rest.find('<') {
         text.push_str(&rest[..start]);
         match rest[start + 1..].find('>') {
@@ -251,7 +259,7 @@ fn description155(description: Option<&str>) -> String {
         }
     }
     text.push_str(rest);
-    text.trim().chars().take(155).collect()
+    text
 }
 
 /// Copy of `head` without the tags `drop` matches; it sees each tag lowercased and without quotes.
@@ -343,6 +351,10 @@ mod tests {
                 "# Status\n\n**All** systems [go](https://x.example) <b>now</b>"
             )),
             "Status All systems go now"
+        );
+        assert_eq!(
+            description155(Some("Region: &lt;us-east&gt;")),
+            "Region: <us-east>"
         );
     }
 

@@ -87,7 +87,7 @@ services:
       POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env, e.g. openssl rand -hex 24}
     volumes: [db:/var/lib/postgresql]
   ruptime:
-    # Pin a build for reproducible deploys: ghcr.io/arumes31/ruptime:sha-<commit> (every main build is tagged).
+    # Pin a build for reproducible deploys: ghcr.io/arumes31/ruptime:sha-<first 7 characters of the commit> (every published main build is tagged).
     image: ghcr.io/arumes31/ruptime:latest
     depends_on: [db]
     ports: ["127.0.0.1:3001:3001"]
@@ -141,7 +141,7 @@ ruptime import-upstream <kuma.db|mysql://…>  # [--auth-secret S], into an empt
 
 ### Behind a reverse proxy
 
-With `RUPTIME_SSL_KEY` / `RUPTIME_SSL_CERT` set, ruptime serves HTTP/2 and HTTP/1.1 itself (ALPN). Behind a proxy, forward port 3001 and WebSocket upgrades for `/api/ws` (the `Upgrade` and `Connection` headers). Then turn on **Trust Proxy** in Settings → Reverse Proxy, so client IPs and the HTTPS scheme come from `X-Forwarded-*`. Set **Primary Base URL** in Settings → General, so notifications link back to the dashboard.
+With `RUPTIME_SSL_KEY` / `RUPTIME_SSL_CERT` set, ruptime serves HTTP/2 and HTTP/1.1 itself (ALPN). Behind a proxy that terminates TLS, leave those unset (the proxy talks plain HTTP to ruptime), forward port 3001 and WebSocket upgrades for `/api/ws` (the `Upgrade` and `Connection` headers). Then turn on **Trust Proxy** in Settings → Reverse Proxy, so client IPs and the HTTPS scheme come from `X-Forwarded-*`. Set **Primary Base URL** in Settings → General, so notifications link back to the dashboard.
 
 ### Moving from upstream
 
