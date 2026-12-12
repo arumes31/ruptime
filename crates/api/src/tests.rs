@@ -7,7 +7,7 @@ use axum::body::Body;
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::http::{Request, StatusCode};
-use ruptime_core::{JsonMap, LiveEvent};
+use ruptime_core::{JsonMap, LiveEvent, Status};
 use ruptime_plugin::async_trait::async_trait;
 use ruptime_plugin::{
     CheckContext, CheckResult, MonitorRegistry, MonitorType, Notifier, NotifierRegistry,
@@ -539,6 +539,53 @@ async fn heartbeat_queries_and_clearing() {
 
     let (st, _) = ctx
         .call("GET", &format!("/api/monitors/{id}/chart?hours=0"), None)
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    // Percentiles come from the raw beats of each bucket.
+    let at = chrono::Utc::now() - chrono::Duration::minutes(5);
+    let at = at - chrono::Duration::seconds(at.timestamp() % 60);
+    for ping in [10.0, 20.0, 30.0] {
+        ruptime_engine::uptime::record(&ctx.state.db, id, Status::Up, Some(ping), at)
+            .await
+            .expect("record");
+        sqlx::query("INSERT INTO heartbeats (monitor_id, status, msg, time, ping) VALUES ($1, 1, '', $2, $3)")
+            .bind(id)
+            .bind(at)
+            .bind(ping)
+            .execute(&ctx.state.db)
+            .await
+            .expect("beat");
+    }
+    let (_, pts) = ctx
+        .call("GET", &format!("/api/monitors/{id}/chart?hours=1"), None)
+        .await;
+    let pt = pts
+        .as_array()
+        .and_then(|a| a.iter().find(|p| p["timestamp"] == at.timestamp()))
+        .expect("bucket");
+    assert_eq!(
+        (pt["ping_p50"].as_f64(), pt["ping_p5"].as_f64()),
+        (Some(20.0), Some(11.0))
+    );
+    let (st, last_week) = ctx
+        .call(
+            "GET",
+            &format!("/api/monitors/{id}/chart?hours=1&shift=168"),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        last_week
+            .as_array()
+            .is_some_and(|a| a.iter().all(|p| p["ping"].is_null()))
+    );
+    let (st, _) = ctx
+        .call(
+            "GET",
+            &format!("/api/monitors/{id}/chart?hours=1&shift=-1"),
+            None,
+        )
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     let (st, _) = ctx

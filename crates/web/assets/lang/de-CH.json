@@ -1946,5 +1946,8 @@
     "allTime": "Gesamter Zeitraum",
     "Period": "Zeitraum",
     "engineUnavailable": "Engine-Status nicht verfügbar (letzter Stand unten)",
-    "insightsUnavailable": "Konnte gerade nicht geladen werden."
+    "insightsUnavailable": "Konnte gerade nicht geladen werden.",
+    "medianP5P95": "Median (5. – 95. Perzentil)",
+    "resetZoom": "Zoom zurücksetzen",
+    "compareLastWeek": "Mit letzter Woche vergleichen"
 }
