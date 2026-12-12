@@ -1949,5 +1949,10 @@
     "insightsUnavailable": "Konnte gerade nicht geladen werden.",
     "medianP5P95": "Median (5. – 95. Perzentil)",
     "resetZoom": "Zoom zurücksetzen",
-    "compareLastWeek": "Mit letzter Woche vergleichen"
+    "compareLastWeek": "Mit letzter Woche vergleichen",
+    "High contrast": "Hoher Kontrast",
+    "Accent colour": "Akzentfarbe",
+    "Reset": "Zurücksetzen",
+    "Hide preview": "Vorschau ausblenden",
+    "Show preview": "Vorschau anzeigen"
 }

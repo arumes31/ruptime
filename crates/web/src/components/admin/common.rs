@@ -298,13 +298,6 @@ pub fn options(list: Vec<(String, String)>, current: Signal<String>) -> impl Int
         .collect_view()
 }
 
-/// Static (value, i18n key) pairs for `options`.
-pub fn static_options(list: &[(&str, &str)]) -> Vec<(String, String)> {
-    list.iter()
-        .map(|(v, k)| ((*v).to_string(), crate::i18n::t(k)))
-        .collect()
-}
-
 /// Selected ids of a checkbox list; toggles membership.
 pub fn toggle_id(list: RwSignal<Vec<i64>>, id: i64, on: bool) {
     list.update(|l| {

@@ -458,8 +458,10 @@ pub struct StatusPage {
     pub title: String,
     pub description: Option<String>,
     pub icon: Option<String>,
-    /// auto | light | dark
+    /// auto | light | dark | contrast
     pub theme: String,
+    /// "#rrggbb" accent of the page; None = the default green.
+    pub accent_color: Option<String>,
     pub published: bool,
     pub show_tags: bool,
     pub show_powered_by: bool,

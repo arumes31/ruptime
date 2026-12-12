@@ -2,7 +2,7 @@
 //! OWNER: web-admin agent.
 use crate::api;
 use crate::components::admin::common::{
-    PlainText, event_file, js_call, options, read_file_data_url, static_options,
+    PlainText, event_file, js_call, options, read_file_data_url,
 };
 use crate::components::confirm::confirm;
 use crate::components::format::fmt_datetime;
@@ -140,6 +140,51 @@ pub fn StatusPageEdit() -> impl IntoView {
     view! { <Layout><Editor/></Layout> }
 }
 
+/// The default accent (`--primary`).
+const DEFAULT_ACCENT: &str = "#5cdd8b";
+
+/// Live preview of the page's look: theme, accent, header, description, groups and footer.
+/// Custom CSS is left out, since it targets the whole page.
+#[component]
+fn Preview(page: RwSignal<StatusPage>) -> impl IntoView {
+    let open = RwSignal::new(true);
+    view! {
+        <section class="sp-preview-wrap mb-4">
+            <button type="button" class="btn btn-sm btn-outline mb-2" on:click=move |_| open.update(|o| *o = !*o)>
+                {move || if open.get() { t("Hide preview") } else { t("Show preview") }}
+            </button>
+            <Show when=move || open.get()>
+                <div class="sp-preview"
+                    attr:data-theme=move || page.with(|p| (p.theme != "auto").then(|| p.theme.clone()))
+                    style=move || page.with(|p| p.accent_color.clone().map(|c| format!("--primary:{c};--primary-text:{}", crate::pages::status_page::on_accent(&c))).unwrap_or_default())>
+                    <div class="sp-preview-head">
+                        <img src=move || page.with(|p| p.icon.clone().filter(|i| !i.is_empty()).unwrap_or_else(|| "/icon.svg".into())) alt="" width="32" height="32"/>
+                        <strong>{move || page.with(|p| p.title.clone())}</strong>
+                    </div>
+                    {move || page.with(|p| p.description.clone()).filter(|d| !d.is_empty()).map(|d| view! {
+                        <div class="sp-preview-desc markdown" inner_html=crate::components::admin::common::markdown_html(&d)></div>
+                    })}
+                    <div class="sp-preview-banner">{move || t("All Systems Operational")}</div>
+                    {move || page.with(|p| p.groups.iter().take(3).map(|g| {
+                        let names: Vec<String> = g.monitors.iter().take(3).map(|m| m.name.clone()).collect();
+                        view! {
+                            <div class="sp-preview-group">
+                                <h5>{g.name.clone()}</h5>
+                                {names.into_iter().map(|n| view! {
+                                    <div class="sp-preview-row"><span>{n}</span><span class="sp-preview-beats"></span></div>
+                                }).collect::<Vec<_>>()}
+                            </div>
+                        }
+                    }).collect::<Vec<_>>())}
+                    {move || page.with(|p| p.footer_text.clone()).filter(|f| !f.is_empty()).map(|f| view! {
+                        <div class="sp-preview-foot markdown" inner_html=crate::components::admin::common::markdown_html(&f)></div>
+                    })}
+                </div>
+            </Show>
+        </section>
+    }
+}
+
 #[component]
 fn Editor() -> impl IntoView {
     let params = use_params_map();
@@ -247,11 +292,29 @@ fn Editor() -> impl IntoView {
                         <div class="form-text">{move || tf("Refresh Interval Description", &[&page.with(|p| p.auto_refresh_interval.to_string())])}</div>
                     </div>
                     <div class="my-3">
-                        <label for="sp-theme" class="form-label">{move || t("Theme")}</label>
-                        <select id="sp-theme" class="form-select" prop:value=move || page.with(|p| p.theme.clone())
-                            on:change=move |ev| page.update(|p| p.theme = event_target_value(&ev))>
-                            {move || options(static_options(&[("auto", "Auto"), ("light", "Light"), ("dark", "Dark")]), Signal::derive(move || page.with(|p| p.theme.clone())))}
-                        </select>
+                        <span class="form-label d-block">{move || t("Theme")}</span>
+                        <div class="theme-presets" role="radiogroup" aria-label=move || t("Theme")>
+                            {[("auto", "Auto"), ("light", "Light"), ("dark", "Dark"), ("contrast", "High contrast")].into_iter().map(|(v, label)| view! {
+                                <button type="button" role="radio" class=format!("theme-preset {v}")
+                                    aria-checked=move || page.with(|p| p.theme == v).to_string()
+                                    class:on=move || page.with(|p| p.theme == v)
+                                    on:click=move |_| page.update(|p| p.theme = v.into())>
+                                    <span class="swatch"></span>{move || t(label)}
+                                </button>
+                            }).collect::<Vec<_>>()}
+                        </div>
+                    </div>
+                    <div class="my-3">
+                        <label for="sp-accent" class="form-label">{move || t("Accent colour")}</label>
+                        <div class="d-flex align-items-center gap-2">
+                            <input id="sp-accent" type="color" class="accent-input"
+                                prop:value=move || page.with(|p| p.accent_color.clone().unwrap_or_else(|| DEFAULT_ACCENT.into()))
+                                on:input=move |ev| page.update(|p| p.accent_color = Some(event_target_value(&ev)))/>
+                            <code>{move || page.with(|p| p.accent_color.clone().unwrap_or_else(|| DEFAULT_ACCENT.into()))}</code>
+                            <Show when=move || page.with(|p| p.accent_color.is_some())>
+                                <button type="button" class="btn btn-sm btn-outline" on:click=move |_| page.update(|p| p.accent_color = None)>{move || t("Reset")}</button>
+                            </Show>
+                        </div>
                     </div>
                     {switch(page, "sp-published", "Published", |p| p.published, |p, v| p.published = v)}
                     {switch(page, "sp-tags", "Show Tags", |p| p.show_tags, |p, v| p.show_tags = v)}
@@ -315,6 +378,7 @@ fn Editor() -> impl IntoView {
                 </aside>
                 <main class="col-lg-9">
                     <h1 class="title my-4">{move || page.with(|p| p.title.clone())}</h1>
+                    <Preview page/>
                     <IncidentEditor slug=slug() incidents load=load_incidents/>
                     <div class="mb-4">
                         <button type="button" class="btn btn-primary" on:click=add_group>
