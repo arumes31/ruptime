@@ -400,7 +400,7 @@ mod tests {
             ..Default::default()
         };
         // The band and the scale follow the 95th percentile, not the outlier max.
-        assert_eq!(data_max(&[p.clone()]), 90.0);
+        assert_eq!(data_max(std::slice::from_ref(&p)), 90.0);
         let mut q = p.clone();
         q.timestamp = 10;
         let g = geometry(&[p, q], 0, 10);
