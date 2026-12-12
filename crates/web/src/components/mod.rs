@@ -24,6 +24,7 @@ pub mod admin;
 pub mod badge_dialog;
 pub mod conditions;
 pub mod confirm;
+pub mod engine_health;
 pub mod events_table;
 pub mod favicon;
 pub mod field_form;

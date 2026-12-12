@@ -6,7 +6,7 @@ use lettre::message::dkim::{
     DkimSigningKey,
 };
 use lettre::message::header::{self, ContentType, HeaderName, HeaderValue};
-use lettre::message::{Attachment, Mailbox, Mailboxes, MultiPart};
+use lettre::message::{Attachment, Mailbox, Mailboxes, MultiPart, SinglePart};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::transport::smtp::client::{Tls, TlsParameters};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
@@ -226,30 +226,34 @@ impl Notifier for Smtp {
                     "1 (Highest)".into(),
                 ));
         }
-        let mut message = match layout {
-            Some(layout) => {
-                let alt = MultiPart::alternative_plain_html(body, layout);
-                // Maintenance notices invite to the window.
-                match ctx.details.get("ics").and_then(Value::as_str) {
-                    Some(ics) => {
-                        builder.multipart(MultiPart::mixed().multipart(alt).singlepart(
-                            Attachment::new("maintenance.ics".into()).body(
-                                ics.to_string(),
-                                ContentType::parse("text/calendar; charset=utf-8; method=PUBLISH")?,
-                            ),
-                        ))?
-                    }
-                    None => builder.multipart(alt)?,
-                }
+        // Maintenance notices invite to the window, also with a custom body.
+        let invite = match ctx.details.get("ics").and_then(Value::as_str) {
+            Some(ics) => Some(Attachment::new("maintenance.ics".into()).body(
+                ics.to_string(),
+                ContentType::parse("text/calendar; charset=utf-8; method=PUBLISH")?,
+            )),
+            None => None,
+        };
+        let content_type = if html {
+            ContentType::TEXT_HTML
+        } else {
+            ContentType::TEXT_PLAIN
+        };
+        let mut message = match (layout, invite) {
+            (Some(layout), Some(i)) => builder.multipart(
+                MultiPart::mixed()
+                    .multipart(MultiPart::alternative_plain_html(body, layout))
+                    .singlepart(i),
+            )?,
+            (Some(layout), None) => {
+                builder.multipart(MultiPart::alternative_plain_html(body, layout))?
             }
-            None => {
-                let content_type = if html {
-                    ContentType::TEXT_HTML
-                } else {
-                    ContentType::TEXT_PLAIN
-                };
-                builder.header(content_type).body(body)?
-            }
+            (None, Some(i)) => builder.multipart(
+                MultiPart::mixed()
+                    .singlepart(SinglePart::builder().header(content_type).body(body))
+                    .singlepart(i),
+            )?,
+            (None, None) => builder.header(content_type).body(body)?,
         };
 
         if let Some(domain) = cfg_opt(config, "smtpDkimDomain") {

@@ -31,11 +31,11 @@ pub async fn tick(state: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
             let (Some(start), Some(end)) = (slot.start_date, slot.end_date) else {
                 continue;
             };
-            if start <= now && now < end {
+            if start <= now {
                 // A running window that was extended or shortened ends when it now ends.
                 sqlx::query(
                     "UPDATE maintenance_notices SET slot_end = $3
-                     WHERE maintenance_id = $1 AND slot_start = $2 AND ended_at IS NULL",
+                     WHERE maintenance_id = $1 AND slot_start = $2 AND ended_at IS NULL AND slot_end IS DISTINCT FROM $3",
                 )
                 .bind(m.id)
                 .bind(start)
@@ -58,7 +58,13 @@ pub async fn tick(state: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
             .rows_affected()
                 == 1;
             if claimed {
-                let (names, channels) = audience(state, m.id).await?;
+                let (names, channels) = match audience(state, m.id).await {
+                    Ok(a) => a,
+                    Err(e) => {
+                        unclaim_start(db, m.id, start).await?;
+                        return Err(e);
+                    }
+                };
                 let when =
                     |t: DateTime<Utc>| t.with_timezone(&tz).format("%Y-%m-%d %H:%M %Z").to_string();
                 let msg = format!(
@@ -77,11 +83,7 @@ pub async fn tick(state: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
                 if !channels.is_empty()
                     && !crate::tls::send_all(state, &channels, &msg, details).await
                 {
-                    sqlx::query("DELETE FROM maintenance_notices WHERE maintenance_id = $1 AND slot_start = $2")
-                        .bind(m.id)
-                        .bind(start)
-                        .execute(db)
-                        .await?;
+                    unclaim_start(db, m.id, start).await?;
                 }
             }
         }
@@ -99,7 +101,14 @@ pub async fn tick(state: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
         if end < now - Duration::minutes(LEAD) {
             continue;
         }
-        let (names, channels) = audience(state, id).await?;
+        let (names, channels) = match audience(state, id).await {
+            Ok(a) => a,
+            Err(e) => {
+                tracing::warn!("maintenance notices: {e:#}");
+                unclaim_end(db, id, start).await?;
+                continue;
+            }
+        };
         let msg = format!(
             "Maintenance \"{title}\" is over: {} monitored as usual again.",
             names.join(", ")
@@ -108,17 +117,32 @@ pub async fn tick(state: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
             "kind": "maintenance-end", "title": title, "start": start, "end": end, "monitors": names,
         });
         if !channels.is_empty() && !crate::tls::send_all(state, &channels, &msg, details).await {
-            sqlx::query("UPDATE maintenance_notices SET ended_at = NULL WHERE maintenance_id = $1 AND slot_start = $2")
-                .bind(id)
-                .bind(start)
-                .execute(db)
-                .await?;
+            unclaim_end(db, id, start).await?;
         }
     }
     sqlx::query("DELETE FROM maintenance_notices WHERE ended_at < now() - interval '30 days'")
         .execute(db)
         .await?;
     Ok(())
+}
+
+/// Release claims whose notice did not go out, so the next tick tries again.
+async fn unclaim_start(db: &sqlx::PgPool, id: i64, start: DateTime<Utc>) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM maintenance_notices WHERE maintenance_id = $1 AND slot_start = $2")
+        .bind(id)
+        .bind(start)
+        .execute(db)
+        .await
+        .map(|_| ())
+}
+
+async fn unclaim_end(db: &sqlx::PgPool, id: i64, start: DateTime<Utc>) -> sqlx::Result<()> {
+    sqlx::query("UPDATE maintenance_notices SET ended_at = NULL WHERE maintenance_id = $1 AND slot_start = $2")
+        .bind(id)
+        .bind(start)
+        .execute(db)
+        .await
+        .map(|_| ())
 }
 
 /// Names of the window's monitors and the union of their channels.
@@ -158,7 +182,7 @@ pub fn ics(
             .replace(';', "\\;")
             .replace(',', "\\,")
             .replace("\r\n", "\\n")
-            .replace('\n', "\\n")
+            .replace(['\r', '\n'], "\\n")
     };
     [
         "BEGIN:VCALENDAR".to_string(),

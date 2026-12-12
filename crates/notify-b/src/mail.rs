@@ -504,7 +504,7 @@ fn writeup_link(ctx: &NotifyContext, k: Kind, name: &str) -> Option<(String, Str
         .append_pair("writeupContent", &content)
         .finish();
     Some((
-        format!("{page}/edit?{query}"),
+        format!("{}/edit?{query}", page.trim_end_matches('/')),
         "Write up this outage".into(),
         false,
     ))

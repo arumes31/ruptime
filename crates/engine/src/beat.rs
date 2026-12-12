@@ -63,11 +63,15 @@ fn early_notice(
     {
         return Some(bean.clone());
     }
-    let limit = m
+    let Some(limit) = m
         .config
         .get("slowResponseMs")
         .and_then(Value::as_f64)
-        .filter(|l| *l > 0.0)?;
+        .filter(|l| *l > 0.0)
+    else {
+        *slow = false;
+        return None;
+    };
     let ping = bean.ping.filter(|_| bean.status == Status::Up)?;
     if (ping > limit) == *slow {
         return None;
@@ -1159,6 +1163,7 @@ fn conditions_failed_msg(kind: &str, r: &CheckResult) -> String {
 /// Store the heartbeat and its stats in one transaction; sets `bean.id`.
 /// Dropping the future (task cancelled) rolls the transaction back.
 async fn store(state: &AppState, bean: &mut Heartbeat) -> anyhow::Result<()> {
+    let started = std::time::Instant::now();
     let mut tx = state.db.begin().await?;
     bean.id = sqlx::query_scalar(
         "INSERT INTO heartbeats (monitor_id, status, msg, time, ping, duration, important, retries, down_count, response)
@@ -1178,6 +1183,7 @@ async fn store(state: &AppState, bean: &mut Heartbeat) -> anyhow::Result<()> {
     .await?;
     crate::uptime::record_in(&mut tx, bean.monitor_id, bean.status, bean.ping, bean.time).await?;
     tx.commit().await?;
+    crate::stats::record_store(started.elapsed());
     Ok(())
 }
 
@@ -1555,6 +1561,9 @@ pub async fn beat_once(
     }
     if notify.is_none() {
         notify = early_notice(&monitor, prev_status, &bean, &mut ls.slow);
+    } else {
+        // A status change starts over: the next slow UP is news again.
+        ls.slow = false;
     }
 
     if bean.status == Status::Pending && monitor.retry_interval > 0 {

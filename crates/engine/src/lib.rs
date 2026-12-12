@@ -20,6 +20,7 @@ pub mod maintenance_notices;
 pub mod notify;
 mod queue;
 pub mod retention;
+pub mod stats;
 mod tls;
 pub mod uptime;
 

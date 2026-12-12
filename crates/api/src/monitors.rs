@@ -47,6 +47,7 @@ pub(crate) fn routes<A: Auth>() -> Router<AppState> {
         .route("/api/push-examples", get(push_examples_h::<A>))
         .route("/api/heartbeats/latest", get(latest_h::<A>))
         .route("/api/important-heartbeats", get(important_all_h::<A>))
+        .route("/api/dashboard/insights", get(insights_h::<A>))
         .route("/api/statistics", delete(clear_statistics_h::<A>))
         .route("/api/uptime", get(uptime_h::<A>))
 }
@@ -848,14 +849,128 @@ async fn important_h<A: Auth>(
     ))
 }
 
+#[derive(Deserialize)]
+struct EventsQuery {
+    page: Option<i64>,
+    per_page: Option<i64>,
+    /// Comma-separated status numbers (0 down, 1 up, 2 pending, 3 maintenance).
+    status: Option<String>,
+    /// A group: its monitors and every monitor below it.
+    group: Option<i64>,
+    /// Only the last this many hours.
+    hours: Option<i64>,
+}
+
 async fn important_all_h<A: Auth>(
     _: A,
     State(s): State<AppState>,
-    Query(q): Query<PageQuery>,
+    Query(q): Query<EventsQuery>,
 ) -> Result<Json<Page<Heartbeat>>> {
-    Ok(Json(
-        important(&s.db, None, q.page.unwrap_or(1), q.per_page.unwrap_or(25)).await?,
-    ))
+    let status: Option<Vec<i16>> = q
+        .status
+        .as_deref()
+        .filter(|v| !v.is_empty())
+        .map(|v| {
+            v.split(',')
+                .map(|x| x.trim().parse().map_err(|_| bad("Invalid status filter.")))
+                .collect::<Result<_>>()
+        })
+        .transpose()?;
+    let since = q
+        .hours
+        .filter(|h| *h > 0)
+        .map(|h| Utc::now() - chrono::Duration::hours(h.min(24 * 366)));
+    let per_page = q.per_page.unwrap_or(25).clamp(1, 100);
+    let offset = (q.page.unwrap_or(1).max(1) - 1).saturating_mul(per_page);
+    // UNION (not ALL) ends a parent cycle.
+    let filter = "important AND ($1::smallint[] IS NULL OR status = ANY($1)) \
+         AND ($2::bigint IS NULL OR monitor_id IN (WITH RECURSIVE d(id) AS (SELECT $2::bigint \
+             UNION SELECT m.id FROM monitors m JOIN d ON m.parent_id = d.id) SELECT id FROM d)) \
+         AND ($3::timestamptz IS NULL OR time >= $3)";
+    let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT COUNT(*) FROM heartbeats WHERE {filter}"
+    )))
+    .bind(&status)
+    .bind(q.group)
+    .bind(since)
+    .fetch_one(&s.db)
+    .await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {HB_COLS} FROM heartbeats WHERE {filter} ORDER BY time DESC, id DESC LIMIT $4 OFFSET $5"
+    )))
+    .bind(&status)
+    .bind(q.group)
+    .bind(since)
+    .bind(per_page)
+    .bind(offset)
+    .fetch_all(&s.db)
+    .await?;
+    Ok(Json(Page {
+        items: rows.iter().map(hb_from_row).collect::<sqlx::Result<_>>()?,
+        total,
+    }))
+}
+
+/// Dashboard widgets: status counts an hour ago (for trends), the monitors that changed state most
+/// in 24 h, and domains whose registration lapses within 60 days.
+async fn insights_h<A: Auth>(_: A, State(s): State<AppState>) -> Result<Json<serde_json::Value>> {
+    let hour_ago: Vec<(i16, i64)> = sqlx::query_as(
+        // Monitors without a beat an hour ago (new ones) count with their current status: no false trend.
+        "SELECT COALESCE(h.status, n.status) AS st, COUNT(*) FROM monitors m
+         LEFT JOIN LATERAL (
+             SELECT status FROM heartbeats WHERE monitor_id = m.id AND time <= now() - interval '1 hour'
+             ORDER BY time DESC LIMIT 1) h ON true
+         LEFT JOIN LATERAL (
+             SELECT status FROM heartbeats WHERE monitor_id = m.id ORDER BY time DESC LIMIT 1) n ON true
+         WHERE m.active AND COALESCE(h.status, n.status) IS NOT NULL GROUP BY st",
+    )
+    .fetch_all(&s.db)
+    .await?;
+    let count = |st: i16| {
+        hour_ago
+            .iter()
+            .find(|(s, _)| *s == st)
+            .map_or(0, |(_, n)| *n)
+    };
+    let flapping: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT monitor_id, COUNT(*) FROM heartbeats WHERE important AND time > now() - interval '24 hours'
+         GROUP BY monitor_id HAVING COUNT(*) >= 3 ORDER BY COUNT(*) DESC, monitor_id LIMIT 10",
+    )
+    .fetch_all(&s.db)
+    .await?;
+    let soon: Vec<(String, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT domain, expiry FROM domain_expiry WHERE expiry IS NOT NULL
+         AND expiry < now() + interval '60 days' ORDER BY expiry LIMIT 20",
+    )
+    .fetch_all(&s.db)
+    .await?;
+    let mut domains = Vec::new();
+    if !soon.is_empty() {
+        let mut conn = s.db.acquire().await?;
+        let mut by_domain: std::collections::HashMap<String, Vec<i64>> =
+            soon.iter().map(|(d, _)| (d.clone(), Vec::new())).collect();
+        for m in list(&mut conn).await? {
+            if let Some(ids) =
+                ruptime_engine::domain_expiry::domain_of(&m).and_then(|d| by_domain.get_mut(&d))
+            {
+                ids.push(m.id);
+            }
+        }
+        for (domain, expiry) in soon {
+            let ids = by_domain.remove(&domain).unwrap_or_default();
+            domains.push(serde_json::json!({
+                "domain": domain,
+                "expiresOn": expiry,
+                "daysRemaining": (expiry - Utc::now()).num_days(),
+                "monitorIds": ids,
+            }));
+        }
+    }
+    Ok(Json(serde_json::json!({
+        "statusHourAgo": { "down": count(0), "up": count(1), "pending": count(2), "maintenance": count(3) },
+        "flapping": flapping.iter().map(|(id, n)| serde_json::json!({ "monitorId": id, "changes": n })).collect::<Vec<_>>(),
+        "domains": domains,
+    })))
 }
 
 #[derive(Deserialize)]
