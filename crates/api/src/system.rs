@@ -29,6 +29,23 @@ pub(crate) fn routes<A: Auth>() -> Router<AppState> {
         .route("/api/apprise", get(apprise_h::<A>))
         .route("/api/chrome/test", post(chrome_test_h::<A>))
         .route("/api/server-timezone/init", post(timezone_init_h::<A>))
+        .route("/api/engine/health", get(engine_health_h::<A>))
+}
+
+/// Engine health for the header: checks stored in the last minute, their average database write time,
+/// whether a monitor loop is stuck, and failed notifications waiting for a retry.
+async fn engine_health_h<A: Auth>(_: A, State(s): State<AppState>) -> Result<Json<Value>> {
+    let (checks, store_ms) = ruptime_engine::stats::last_minute();
+    let queue: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM notification_queue")
+        .fetch_one(&s.db)
+        .await
+        .map_err(anyhow::Error::from)?;
+    Ok(Json(json!({
+        "checksPerMinute": checks,
+        "storeMs": store_ms,
+        "stalled": ruptime_engine::is_stalled(ruptime_engine::seconds_overdue()),
+        "notificationQueue": queue,
+    })))
 }
 
 async fn ws_h<A: Auth>(
