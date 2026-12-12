@@ -302,9 +302,22 @@ async fn retries_pending_down_resend_and_recovery() -> anyhow::Result<()> {
         Some("[Site] [✅ Up] ok")
     );
     // The recovery carries the beats before it and the error that opened the outage.
-    let details = rec.2.lock().map(|d| d.last().cloned()).ok().flatten().unwrap_or_default();
-    assert_eq!(details["recent"].as_array().map(Vec::len), Some(5), "{details}");
-    assert_eq!(details["recent"][4][2], 1, "oldest first, the recovery last");
+    let details = rec
+        .2
+        .lock()
+        .map(|d| d.last().cloned())
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    assert_eq!(
+        details["recent"].as_array().map(Vec::len),
+        Some(5),
+        "{details}"
+    );
+    assert_eq!(
+        details["recent"][4][2], 1,
+        "oldest first, the recovery last"
+    );
     assert_eq!(details["firstError"], "boom");
 
     // Stats: 1 pending + 3 down + 1 up in this minute (unless the minute rolled over mid-test).
