@@ -64,17 +64,21 @@ fn status_word(v: &str) -> Option<Option<Status>> {
 
 pub fn parse_query(q: &str) -> Vec<Term> {
     q.split_whitespace()
-        .map(|tok| {
+        .filter_map(|tok| {
             let lower = tok.to_lowercase();
+            // A picked key suggestion without its value yet filters nothing (instead of everything).
+            if matches!(lower.as_str(), "status:" | "is:" | "tag:" | "type:" | "latency>" | "latency<" | "uptime>" | "uptime<") {
+                return None;
+            }
             if let Some((k, v)) = lower.split_once(':') {
                 match k {
                     "status" | "is" => {
                         if let Some(st) = status_word(v) {
-                            return Term::Status(st);
+                            return Some(Term::Status(st));
                         }
                     }
-                    "tag" if !v.is_empty() => return Term::Tag(v.into()),
-                    "type" if !v.is_empty() => return Term::Type(v.into()),
+                    "tag" if !v.is_empty() => return Some(Term::Tag(v.into()),
+                    "type" if !v.is_empty() => return Some(Term::Type(v.into()),
                     _ => {}
                 }
             }
@@ -88,14 +92,14 @@ pub fn parse_query(q: &str) -> Vec<Term> {
                     _ => continue,
                 };
                 if let Ok(n) = rest[1..].trim_end_matches(['%', 'm', 's']).parse::<f64>() {
-                    return if key == "latency" {
+                    return Some(if key == "latency" {
                         Term::Latency(op, n)
                     } else {
                         Term::Uptime(op, n)
-                    };
+                    });
                 }
             }
-            Term::Word(lower)
+            Some(Term::Word(lower))
         })
         .collect()
 }
@@ -1302,6 +1306,7 @@ mod tests {
             parse_query("status:nope"),
             [Term::Word("status:nope".into())]
         );
+        assert_eq!(parse_query("api status: latency>"), [Term::Word("api".into())]);
         let types = ["http".to_string(), "dns".to_string()];
         let tags = ["Prod".to_string()];
         assert_eq!(suggestions("st", &types, &tags), ["status:"]);

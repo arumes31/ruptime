@@ -360,6 +360,7 @@ fn Details(id: i64) -> impl IntoView {
                         s.heartbeats.update(|h| {
                             h.remove(&id);
                         });
+                        s.status_rev.update(|r| *r += 1);
                     }
                     s.important_live
                         .update(|v| v.retain(|b| b.monitor_id != id));
