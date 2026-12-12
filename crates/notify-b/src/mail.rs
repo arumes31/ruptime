@@ -354,7 +354,7 @@ fn recent(ctx: &NotifyContext) -> Vec<(i64, Option<f64>, Status)> {
             a.iter()
                 .filter_map(|r| {
                     let ts = r.get(0)?.as_i64()?;
-                    let st = Status::try_from(r.get(2)?.as_i64()? as i16).ok()?;
+                    let st = Status::try_from(i16::try_from(r.get(2)?.as_i64()?).ok()?).ok()?;
                     Some((ts, r.get(1).and_then(Value::as_f64), st))
                 })
                 .collect()
@@ -428,7 +428,11 @@ fn button(href: &str, label: &str, primary: bool) -> String {
 /// Subject per the `subjectFormat` setting: "" keeps the upstream message as the subject.
 pub fn subject(ctx: &NotifyContext, k: Kind, format: &str, prefix: &str) -> String {
     let (_, _, word, _) = look(k, None);
-    let name = ctx.monitor.as_ref().map(|m| m.name.as_str());
+    let name = ctx
+        .monitor
+        .as_ref()
+        .map(|m| m.name.as_str())
+        .or_else(|| ctx.details.get("monitorName").and_then(Value::as_str));
     let short = ctx
         .heartbeat
         .as_ref()
@@ -443,10 +447,14 @@ pub fn subject(ctx: &NotifyContext, k: Kind, format: &str, prefix: &str) -> Stri
         ("name", Some(n)) => format!("{n}: {word}"),
         _ => ctx.msg.clone(),
     };
-    match prefix.trim() {
+    let s = match prefix.trim() {
         "" => s,
         p => format!("{p} {s}"),
-    }
+    };
+    // One header line: no CR, LF or other control characters from names or messages.
+    s.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 /// The default mail for `ctx` (a test send renders a sample alert).
@@ -613,6 +621,9 @@ pub fn render(ctx: &NotifyContext, subject_format: &str, prefix: &str) -> Mail {
             links.push((u.to_string(), format!("Status page: {t}"), false));
         }
     }
+
+    // Only web links become buttons (status page URLs and the base URL come from settings).
+    links.retain(|(u, _, _)| u.starts_with("http://") || u.starts_with("https://"));
 
     // Preheader: the line inbox lists show under the subject.
     let preheader = match (k, h) {
@@ -925,6 +936,11 @@ mod tests {
             "[DOWN] web <b> · timeout"
         );
         assert_eq!(subject(&d, kind(&d), "name", ""), "web <b>: DOWN");
+        let mut x = ctx(Status::Down, true, "x");
+        if let Some(m) = x.monitor.as_mut() {
+            m.name = "a\r\nBcc: z@example.com".into();
+        }
+        assert!(!subject(&x, kind(&x), "status", "").contains(['\r', '\n']));
     }
 
     #[test]
