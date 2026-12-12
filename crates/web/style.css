@@ -196,10 +196,11 @@ textarea.form-control { resize: vertical; }
 .selection-row .bulk-tag { width: auto; }
 .selected-count { color: var(--muted); font-size: .85rem; }
 .monitor-list { overflow-y: auto; flex: 1; padding: 0 .5rem; }
-.monitor-item { display: flex; align-items: flex-start; gap: .3rem; border-radius: 10px; margin: .25rem 0; }
-.monitor-item-wrap.filtered-out { display: none; }
-/* Off-screen rows skip layout and paint, so showing all rows again (clearing the search) stays fast. */
-.monitor-item-wrap { content-visibility: auto; contain-intrinsic-size: auto 72px; }
+/* Rows have fixed heights (row_height in monitor_list.rs): the list renders only the rows in view. */
+.monitor-item-wrap { padding: .25rem 0; overflow: hidden; }
+.monitor-item { display: flex; align-items: flex-start; gap: .3rem; border-radius: 10px; }
+.monitor-item .tags { flex-wrap: nowrap; overflow: hidden; }
+.monitor-item .tag { flex-shrink: 0; white-space: nowrap; }
 .monitor-item:hover { background: var(--hover); }
 .monitor-item.active { background: color-mix(in srgb, var(--primary) 18%, transparent); }
 .monitor-item.disabled { opacity: .55; }
@@ -247,12 +248,15 @@ textarea.form-control { resize: vertical; }
 /* chart */
 .chart-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: .5rem; gap: .5rem; flex-wrap: wrap; }
 .ping-chart { width: 100%; height: 240px; display: block; }
-.ping-chart .grid { stroke: var(--border); stroke-width: 1; }
-.ping-chart .axis { fill: var(--muted); font-size: 11px; }
+.ping-chart .grid { stroke: var(--border); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.ping-plot { position: relative; }
+.ping-plot .axis { position: absolute; color: var(--muted); font-size: 11px; line-height: 1; white-space: nowrap; pointer-events: none; }
+.ping-plot .axis.y { transform: translate(-100%, -50%); }
+.ping-plot .axis.x { transform: translate(-50%, -100%); }
+.ping-plot .dot { position: absolute; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; background: var(--primary); pointer-events: none; }
 .ping-chart .line { fill: none; stroke: var(--primary); stroke-width: 2; vector-effect: non-scaling-stroke; }
 .ping-chart .band { fill: color-mix(in srgb, var(--primary) 20%, transparent); stroke: none; }
 .ping-chart .bar-down { fill: color-mix(in srgb, var(--danger) 35%, transparent); }
-.ping-chart .dot { fill: var(--primary); }
 .ping-chart .bar-maint { fill: color-mix(in srgb, var(--maintenance) 30%, transparent); }
 .chart-empty { text-align: center; color: var(--muted); }
 
@@ -424,3 +428,49 @@ h5.settings-subheading { margin-top: 0; padding-top: 1.5rem; border-top: 1px sol
   .spl-row { flex-wrap: wrap; }
   .spl-actions { margin-left: 44px; }
 }
+
+/* dashboard: trends, widgets, events filters, engine health pill */
+.quick-stats .trend { display: block; font-size: .8rem; font-weight: 600; margin-top: .15rem; }
+.widgets { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1rem; }
+.widget { padding: 1rem 1.2rem; }
+.widget h4 { font-size: 1rem; margin: 0 0 .6rem; }
+.widget-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .35rem; }
+.widget-list li { display: flex; justify-content: space-between; align-items: center; gap: .5rem; min-width: 0; }
+.widget-list a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.events-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .5rem; }
+.events-filters { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.events-filters .form-select { width: auto; }
+.chip.on { background: color-mix(in srgb, var(--primary) 25%, transparent); border-color: var(--primary); }
+.engine-pill { display: inline-flex; align-items: center; gap: .35rem; padding: .15rem .6rem; border: 1px solid var(--border); border-radius: 50rem; font-size: .8rem; color: var(--muted); white-space: nowrap; cursor: default; }
+.engine-pill .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--primary); }
+.engine-pill.warn .dot { background: var(--warning); }
+.engine-pill.bad .dot { background: var(--danger); }
+.engine-pill.unknown .dot { background: var(--muted); }
+/* monitor list: meta row, search suggestions, filter counts, hover actions, pins, tints, empty result */
+.list-meta { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-top: .5rem; font-size: .85rem; }
+.list-meta .btn-sm { padding: .1rem .5rem; font-size: .75rem; }
+.search-suggest { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 30; display: flex; flex-wrap: wrap; gap: 4px; padding: 6px; background: var(--box); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
+.chip { border: 1px solid var(--border); background: var(--hover); color: var(--text); border-radius: 50rem; padding: .1rem .6rem; font-size: .8rem; cursor: pointer; }
+.chip:hover { border-color: var(--primary); }
+.facet-count { margin-left: .35rem; color: var(--muted); font-size: .8em; font-variant-numeric: tabular-nums; }
+.monitor-item { position: relative; }
+.monitor-item.row-down:not(.active):not(:hover) { background: color-mix(in srgb, var(--danger) 9%, transparent); }
+.monitor-item.row-pending:not(.active):not(:hover) { background: color-mix(in srgb, var(--warning) 9%, transparent); }
+.monitor-item.pinned .monitor-name { font-weight: 600; }
+.pin-mark { color: var(--warning); display: inline-flex; }
+.pin-mark svg { width: 12px; height: 12px; fill: currentColor; }
+.row-actions { position: absolute; top: .35rem; right: .35rem; display: none; gap: 2px; padding: 2px; background: var(--box); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow); }
+.monitor-item:hover .row-actions, .monitor-item:focus-within .row-actions { display: flex; }
+.row-actions .btn-icon { width: 26px; height: 26px; }
+.row-actions .btn-icon svg { width: 14px; height: 14px; }
+.row-actions .btn-icon.on { color: var(--warning); }
+.row-actions .btn-icon.on svg { fill: currentColor; }
+.empty-filter { padding: 1rem .5rem; text-align: center; color: var(--muted); }
+.empty-filter .chips { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin: .5rem 0 .8rem; }
+.selection-bar { margin: 0; padding: .5rem .6rem; border-top: 1px solid var(--border); background: var(--box); box-shadow: 0 -6px 18px rgba(0, 0, 0, .15); border-radius: 0 0 var(--radius) var(--radius); }
+
+/* status shapes, not only colours: down beats are striped, pending beats notched, badges carry a glyph */
+.beat.down { background-image: repeating-linear-gradient(135deg, rgba(0, 0, 0, .28) 0 2px, transparent 2px 4px); }
+.beat.pending { clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 82%, 0 100%); }
+.uptime.bg-danger::before { content: "\2715\00a0"; }
+.uptime.bg-warning::before { content: "!\00a0"; }

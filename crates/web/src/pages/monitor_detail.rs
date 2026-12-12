@@ -262,6 +262,34 @@ fn Details(id: i64) -> impl IntoView {
     });
     let last = Memo::new(move |_| s.last_beat(id));
     let uptime = Memo::new(move |_| s.uptime.with(|u| u.get(&id).cloned()));
+    // The start snapshot has only the list's beats; load this monitor's full bar, keeping live beats
+    // that arrived meanwhile.
+    // A bar that disappears meanwhile was cleared: the answer is stale then.
+    let had = s.heartbeats.with_untracked(|h| h.contains_key(&id));
+    leptos::task::spawn_local(async move {
+        let url = format!("/api/monitors/{id}/heartbeats?limit={}", state::MAX_BEATS);
+        if let Ok(mut full) = api::get::<Vec<Heartbeat>>(&url).await {
+            full.reverse(); // newest first from the API
+            s.heartbeats.update(|h| {
+                if had && !h.contains_key(&id) {
+                    return;
+                }
+                let list = h.entry(id).or_default();
+                // Saved response bodies stay out of the shared map (the events table loads its own),
+                // except those live events already brought.
+                let kept: std::collections::HashMap<i64, Option<String>> =
+                    list.iter().map(|b| (b.id, b.response.clone())).collect();
+                full.iter_mut()
+                    .for_each(|b| b.response = kept.get(&b.id).cloned().flatten());
+                let newest = full.last().map_or(0, |b| b.id);
+                let live: Vec<Heartbeat> = list.drain(..).filter(|b| b.id > newest).collect();
+                *list = full;
+                for b in live {
+                    state::push_beat(list, b);
+                }
+            });
+        }
+    });
     // Refresh this monitor's summary when opened (live Uptime events keep it current after that).
     leptos::task::spawn_local(async move {
         if let Ok(u) = api::get::<UptimeSummary>(&format!("/api/monitors/{id}/uptime")).await {
@@ -360,6 +388,7 @@ fn Details(id: i64) -> impl IntoView {
                         s.heartbeats.update(|h| {
                             h.remove(&id);
                         });
+                        s.status_rev.update(|r| *r += 1);
                     }
                     s.important_live
                         .update(|v| v.retain(|b| b.monitor_id != id));

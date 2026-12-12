@@ -9,6 +9,9 @@ use crate::state;
 
 /// Slots drawn; blocks that don't fit the width are clipped on the left by CSS.
 const SLOTS: usize = 100;
+/// Compact list bars show at most ~30 blocks (the start snapshot has 40); fewer slots keep rows cheap
+/// to build while scrolling.
+const SMALL_SLOTS: usize = 40;
 
 fn beat_class(s: Status) -> &'static str {
     match s {
@@ -74,13 +77,14 @@ pub fn HeartbeatBar(
             </div>
         })
     };
+    let slots = if small { SMALL_SLOTS } else { SLOTS };
     view! {
         <div class="hp-bar" class:hp-small=small>
             {move || {
                 beats.with(|b| {
-                    let pad = SLOTS.saturating_sub(b.len());
+                    let pad = slots.saturating_sub(b.len());
                     let empty = (0..pad).map(|_| view! { <div class="beat empty"></div> }.into_any());
-                    let full = b.iter().rev().take(SLOTS).rev().map(|hb| {
+                    let full = b.iter().rev().take(slots).rev().map(|hb| {
                         let title = if hb.msg.is_empty() {
                             fmt_datetime(&hb.time)
                         } else {

@@ -106,6 +106,11 @@ fn host_of(target: &str) -> Option<String> {
     (!host.is_empty()).then_some(host)
 }
 
+/// The registrable domain of the monitor's target, if its type has one.
+pub fn domain_of(monitor: &Monitor) -> Option<String> {
+    parse_target(monitor).ok().map(|(d, _)| d)
+}
+
 /// Registrable domain and ICANN public suffix of the monitor's target (upstream `checkSupport`
 /// without the RDAP lookup). Private PSL entries are skipped, as tldts does by default.
 fn parse_target(monitor: &Monitor) -> Result<(String, String), Unsupported> {

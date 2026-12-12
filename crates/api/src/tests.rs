@@ -470,6 +470,52 @@ async fn heartbeat_queries_and_clearing() {
         mine[0]["time"].as_str() < mine[2]["time"].as_str(),
         "oldest first"
     );
+    // Dashboard event filters: status, group (a plain monitor is its own group), period.
+    let (_, down) = ctx
+        .call(
+            "GET",
+            &format!("/api/important-heartbeats?status=0&group={id}"),
+            None,
+        )
+        .await;
+    assert_eq!(down["total"], 2);
+    let (_, both) = ctx
+        .call(
+            "GET",
+            &format!("/api/important-heartbeats?status=0,1&group={id}&hours=1"),
+            None,
+        )
+        .await;
+    assert_eq!(both["total"], 3);
+    let (st, _) = ctx
+        .call("GET", "/api/important-heartbeats?status=x", None)
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, ins) = ctx.call("GET", "/api/dashboard/insights", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        ins["statusHourAgo"]["down"].is_i64()
+            && ins["flapping"].is_array()
+            && ins["domains"].is_array()
+    );
+    // Its beats are all recent, so it counts with its current status instead of being left out.
+    let h = &ins["statusHourAgo"];
+    let counted: i64 = ["down", "up", "pending", "maintenance"]
+        .iter()
+        .map(|k| h[k].as_i64().unwrap_or(0))
+        .sum();
+    assert!(counted >= 1, "{h}");
+    let (_, health) = ctx.call("GET", "/api/engine/health", None).await;
+    assert!(health["notificationQueue"].is_i64() && health["checksPerMinute"].is_u64());
+    // The web UI's compact form: same beats, no monitor id, default fields left out.
+    let (_, slim) = ctx
+        .call("GET", "/api/heartbeats/latest?limit=3&compact=true", None)
+        .await;
+    let slim = slim[id.to_string()].as_array().expect("compact beats");
+    assert_eq!(slim.len(), 3);
+    assert_eq!(slim[2]["id"], mine[2]["id"]);
+    assert_eq!(slim[2]["time"], mine[2]["time"]);
+    assert!(slim[2].get("monitor_id").is_none());
 
     ctx.call("DELETE", &format!("/api/monitors/{id}/events"), None)
         .await;
