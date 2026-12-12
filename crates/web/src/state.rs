@@ -15,6 +15,8 @@ use crate::api;
 
 /// Beats kept per monitor (same as upstream's heartbeat list).
 pub const MAX_BEATS: usize = 100;
+/// Beats per monitor in the start snapshot (the list bars show fewer).
+const SNAPSHOT_BEATS: usize = 40;
 
 #[derive(Clone, Copy)]
 pub struct AppState {
@@ -116,9 +118,11 @@ pub async fn reload() {
 
 async fn install_snapshot() {
     let s = app();
+    // Enough for the list bars; the detail page loads its monitor's full beats.
+    let beats_url = format!("/api/heartbeats/latest?limit={SNAPSHOT_BEATS}&compact=true");
     let (monitors, beats, uptime, types, providers) = futures::join!(
         api::get::<Vec<Monitor>>("/api/monitors"),
-        api::get::<HashMap<String, Vec<Heartbeat>>>("/api/heartbeats/latest?limit=100"),
+        api::get::<HashMap<String, Vec<Heartbeat>>>(&beats_url),
         api::get::<Vec<UptimeSummary>>("/api/uptime"),
         api::get::<Vec<MonitorTypeInfo>>("/api/monitor-types"),
         api::get::<Vec<ProviderInfo>>("/api/notification-providers"),
@@ -136,11 +140,17 @@ async fn install_snapshot() {
         Err(e) => report("monitors", e),
     }
     match beats {
-        Ok(v) => s.heartbeats.set(
-            v.into_iter()
-                .filter_map(|(k, b)| k.parse().ok().map(|k| (k, b)))
-                .collect(),
-        ),
+        Ok(v) => s.heartbeats.update(|old| {
+            *old = v
+                .into_iter()
+                .filter_map(|(k, mut b)| {
+                    let id: i64 = k.parse().ok()?;
+                    // The compact form leaves the monitor id to the map key.
+                    b.iter_mut().for_each(|hb| hb.monitor_id = id);
+                    Some((id, merge_snapshot(old.remove(&id).unwrap_or_default(), b)))
+                })
+                .collect();
+        }),
         Err(e) => report("heartbeats/latest", e),
     }
     match uptime {
@@ -236,7 +246,7 @@ pub fn apply(ev: LiveEvent) {
     }
 }
 
-fn push_beat(list: &mut Vec<Heartbeat>, hb: Heartbeat) {
+pub(crate) fn push_beat(list: &mut Vec<Heartbeat>, hb: Heartbeat) {
     // Replayed events may already be part of the snapshot.
     if hb.id != 0 && list.iter().rev().take(MAX_BEATS).any(|b| b.id == hb.id) {
         return;
@@ -246,6 +256,19 @@ fn push_beat(list: &mut Vec<Heartbeat>, hb: Heartbeat) {
         let extra = list.len() - MAX_BEATS;
         list.drain(..extra);
     }
+}
+
+/// Keeps beats already loaded (a detail page's longer history) when a snapshot is installed again
+/// (reconnect): appends the snapshot's newer beats, or takes the snapshot when there is a gap.
+pub(crate) fn merge_snapshot(mut have: Vec<Heartbeat>, snap: Vec<Heartbeat>) -> Vec<Heartbeat> {
+    let last = have.last().map_or(0, |b| b.id);
+    if have.is_empty() || snap.first().is_some_and(|b| b.id > last) {
+        return snap; // nothing loaded, or beats missing between the two
+    }
+    for b in snap.into_iter().filter(|b| b.id > last) {
+        push_beat(&mut have, b);
+    }
+    have
 }
 
 /// Ids of every monitor below `id` in the group tree.
@@ -381,6 +404,27 @@ pub fn apply_theme() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_keeps_longer_history() {
+        let beats = |r: std::ops::Range<i64>| {
+            r.map(|id| Heartbeat {
+                id,
+                ..Default::default()
+            })
+            .collect::<Vec<_>>()
+        };
+        let ids = |v: Vec<Heartbeat>| v.iter().map(|b| b.id).collect::<Vec<_>>();
+        // Detail page loaded 1..=100; the reconnect snapshot has 71..=105: keep all, add 101..=105.
+        let merged = merge_snapshot(beats(1..101), beats(71..106));
+        assert_eq!(ids(merged), (6..106).collect::<Vec<_>>());
+        // A gap (snapshot starts after what is loaded): take the snapshot.
+        assert_eq!(
+            ids(merge_snapshot(beats(1..11), beats(50..60))),
+            (50..60).collect::<Vec<_>>()
+        );
+        assert_eq!(ids(merge_snapshot(vec![], beats(1..4))), [1, 2, 3]);
+    }
 
     #[test]
     fn beats_are_capped() {
