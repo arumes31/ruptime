@@ -25,11 +25,16 @@ pub enum Kind {
     Reminder,
     Flapping,
     Stable,
+    /// Response time above the monitor's limit, and back under it.
+    Slow,
+    Fast,
     Cert,
     Domain,
     Test,
     Info,
 }
+
+use ruptime_plugin::{FAST_AGAIN as FAST, SLOW_RESPONSE as SLOW};
 
 pub fn kind(ctx: &NotifyContext) -> Kind {
     match ctx.details.get("kind").and_then(Value::as_str) {
@@ -49,6 +54,12 @@ pub fn kind(ctx: &NotifyContext) -> Kind {
     }
     if h.msg.starts_with("Stable again after flapping") {
         return Kind::Stable;
+    }
+    if h.msg.starts_with(SLOW) {
+        return Kind::Slow;
+    }
+    if h.msg.starts_with(FAST) {
+        return Kind::Fast;
     }
     match h.status {
         Status::Down if !h.important => Kind::Reminder,
@@ -71,6 +82,8 @@ fn look(k: Kind, days: Option<i64>) -> (&'static str, &'static str, &'static str
         Kind::Stable => (GREEN, "#0b2e17", "STABLE", "&#10004;"),
         Kind::Pending => (AMBER, "#2b1d00", "PENDING", "!"),
         Kind::Flapping => (AMBER, "#2b1d00", "FLAPPING", "&#8645;"),
+        Kind::Slow => (AMBER, "#2b1d00", "SLOW", "&#9203;"),
+        Kind::Fast => (GREEN, "#0b2e17", "NORMAL", "&#10004;"),
         Kind::Maintenance => ("#1747f5", "#ffffff", "MAINTENANCE", "&#9881;"),
         Kind::Cert | Kind::Domain if days.is_some_and(|d| d <= 7) => {
             (RED, "#ffffff", "EXPIRES", "!")
@@ -478,6 +491,8 @@ pub fn render(ctx: &NotifyContext, subject_format: &str, prefix: &str) -> Mail {
         Kind::Reminder => format!("{name} is still down"),
         Kind::Flapping => format!("{name} keeps changing state"),
         Kind::Stable => format!("{name} is stable again"),
+        Kind::Slow => format!("{name} answers slowly"),
+        Kind::Fast => format!("{name} answers at normal speed again"),
         Kind::Cert => format!(
             "A certificate of {name} expires in {} days",
             days.unwrap_or_default()
@@ -608,9 +623,10 @@ pub fn render(ctx: &NotifyContext, subject_format: &str, prefix: &str) -> Mail {
             ),
             None => "Back up.".into(),
         },
-        (Kind::Down | Kind::Reminder | Kind::Pending | Kind::Flapping, Some(h)) => {
-            cut(h.msg.lines().next().unwrap_or_default(), 120)
-        }
+        (
+            Kind::Down | Kind::Reminder | Kind::Pending | Kind::Flapping | Kind::Slow | Kind::Fast,
+            Some(h),
+        ) => cut(h.msg.lines().next().unwrap_or_default(), 120),
         (Kind::Cert | Kind::Domain, _) => format!(
             "{} days left. Renew before it runs out.",
             days.unwrap_or_default()
@@ -806,6 +822,18 @@ mod tests {
         assert_eq!(kind(&ctx(Status::Down, true, "x")), Kind::Down);
         assert_eq!(kind(&ctx(Status::Down, false, "x")), Kind::Reminder);
         assert_eq!(kind(&ctx(Status::Up, true, "x")), Kind::Up);
+        assert_eq!(
+            kind(&ctx(Status::Up, false, "Slow response: 900 ms")),
+            Kind::Slow
+        );
+        assert_eq!(
+            kind(&ctx(
+                Status::Up,
+                false,
+                "Response time back to normal: 90 ms"
+            )),
+            Kind::Fast
+        );
         assert_eq!(
             kind(&ctx(Status::Down, true, "Flapping: 4 status changes")),
             Kind::Flapping

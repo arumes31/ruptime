@@ -19,6 +19,8 @@ pub struct LoopState {
     pub prev: Option<Heartbeat>,
     pub retries: i32,
     last_prune_hour: Option<i64>,
+    /// Above the monitor's `slowResponseMs` at the last UP beat.
+    slow: bool,
 }
 
 /// Upstream `Monitor.isImportantBeat`.
@@ -45,6 +47,42 @@ pub fn is_important_for_notification(first: bool, prev: Option<Status>, cur: Sta
             (prev, cur),
             (Some(Maintenance), Down) | (Some(Up), Down) | (Some(Down), Up) | (Some(Pending), Down)
         )
+}
+
+/// Opt-in notices besides DOWN/UP: the first failed check while retries remain (`notifyPending`), and
+/// UP responses crossing `slowResponseMs` in either direction.
+fn early_notice(
+    m: &Monitor,
+    prev: Option<Status>,
+    bean: &Heartbeat,
+    slow: &mut bool,
+) -> Option<Heartbeat> {
+    if prev == Some(Status::Up)
+        && bean.status == Status::Pending
+        && m.config.get("notifyPending").and_then(Value::as_bool) == Some(true)
+    {
+        return Some(bean.clone());
+    }
+    let limit = m
+        .config
+        .get("slowResponseMs")
+        .and_then(Value::as_f64)
+        .filter(|l| *l > 0.0)?;
+    let ping = bean.ping.filter(|_| bean.status == Status::Up)?;
+    if (ping > limit) == *slow {
+        return None;
+    }
+    *slow = ping > limit;
+    let mut n = bean.clone();
+    n.msg = if *slow {
+        format!(
+            "{} {ping:.0} ms, above the limit of {limit:.0} ms",
+            ruptime_plugin::SLOW_RESPONSE
+        )
+    } else {
+        format!("{} {ping:.0} ms", ruptime_plugin::FAST_AGAIN)
+    };
+    Some(n)
 }
 
 /// Upstream `flipStatus`.
@@ -1394,6 +1432,9 @@ pub async fn beat_once(
             bean.down_count = 0;
         }
     }
+    if notify.is_none() {
+        notify = early_notice(&monitor, prev_status, &bean, &mut ls.slow);
+    }
 
     if bean.status == Status::Pending && monitor.retry_interval > 0 {
         interval = i64::from(monitor.retry_interval);
@@ -1511,6 +1552,37 @@ mod tests {
             assert!(is_important_beat(true, None, s));
             assert!(is_important_for_notification(true, None, s));
         }
+    }
+
+    #[test]
+    fn early_notices_are_opt_in() {
+        let beat = |status, ping| Heartbeat {
+            status,
+            ping: Some(ping),
+            ..Default::default()
+        };
+        let mut m = Monitor::default();
+        let mut slow = false;
+        assert!(early_notice(&m, Some(Up), &beat(Pending, 1.0), &mut slow).is_none());
+        assert!(early_notice(&m, Some(Up), &beat(Up, 5000.0), &mut slow).is_none());
+        m.config
+            .insert("notifyPending".into(), serde_json::json!(true));
+        m.config
+            .insert("slowResponseMs".into(), serde_json::json!(800));
+        assert!(early_notice(&m, Some(Up), &beat(Pending, 1.0), &mut slow).is_some());
+        assert!(early_notice(&m, Some(Pending), &beat(Pending, 1.0), &mut slow).is_none());
+        let n = early_notice(&m, Some(Up), &beat(Up, 950.0), &mut slow).expect("slow");
+        assert!(
+            n.msg.starts_with(ruptime_plugin::SLOW_RESPONSE) && slow,
+            "{}",
+            n.msg
+        );
+        assert!(
+            early_notice(&m, Some(Up), &beat(Up, 990.0), &mut slow).is_none(),
+            "once per episode"
+        );
+        let n = early_notice(&m, Some(Up), &beat(Up, 120.0), &mut slow).expect("fast");
+        assert!(n.msg.starts_with(ruptime_plugin::FAST_AGAIN) && !slow);
     }
 
     #[test]
