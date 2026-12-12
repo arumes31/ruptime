@@ -1941,5 +1941,9 @@
     "Setup has expired. Please restart the server": "Die Einrichtung ist abgelaufen. Bitte den Server neu starten",
     "ruptime has been initialized. If you want to run setup again, please delete the database.": "ruptime ist bereits eingerichtet. Um die Einrichtung erneut auszuführen, bitte die Datenbank löschen.",
     "Show language switcher": "Sprachauswahl anzeigen",
-    "Add tag": "Tag hinzufügen"
+    "Add tag": "Tag hinzufügen",
+    "notifyPendingLabel": "Beim ersten fehlgeschlagenen Check warnen",
+    "notifyPendingHelp": "Sendet eine Meldung, solange noch Wiederholungen übrig sind, bevor der Monitor als ausgefallen gilt.",
+    "slowResponseLabel": "Warnung bei langsamer Antwort (ms)",
+    "slowResponseHelp": "Meldet, wenn ein erfolgreicher Check länger dauert, und erneut, sobald er wieder darunter liegt. Leer: aus."
 }

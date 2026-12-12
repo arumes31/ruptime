@@ -141,10 +141,6 @@ pub trait MonitorType: Send + Sync {
     }
 }
 
-/// Message prefixes of the engine's response-time notices (providers pick their layout by them).
-pub const SLOW_RESPONSE: &str = "Slow response:";
-pub const FAST_AGAIN: &str = "Response time back to normal:";
-
 /// Input for one notification send.
 #[derive(Clone, Default)]
 pub struct NotifyContext {

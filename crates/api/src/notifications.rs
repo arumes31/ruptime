@@ -384,6 +384,7 @@ async fn preview_h<A: Auth>(
         retries: 0,
         down_count: 0,
         response: None,
+        notice: None,
     };
     let ctx = NotifyContext {
         msg: format!("[{}] [🔴 Down] {}", monitor.name, beat.msg),

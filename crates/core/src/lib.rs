@@ -313,6 +313,10 @@ pub struct Heartbeat {
     /// Saved response body (monitor config `saveResponse` / `saveErrorResponse`), already truncated.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response: Option<String>,
+    /// Set by the engine on notices it writes itself ("flapping", "stable"), never from input: rich
+    /// messages pick their layout by it, not by message text a push sender controls.
+    #[serde(skip)]
+    pub notice: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

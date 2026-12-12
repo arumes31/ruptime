@@ -74,13 +74,16 @@ fn early_notice(
     }
     *slow = ping > limit;
     let mut n = bean.clone();
-    n.msg = if *slow {
-        format!(
-            "{} {ping:.0} ms, above the limit of {limit:.0} ms",
-            ruptime_plugin::SLOW_RESPONSE
+    (n.msg, n.notice) = if *slow {
+        (
+            format!("Slow response: {ping:.0} ms, above the limit of {limit:.0} ms"),
+            Some("slow"),
         )
     } else {
-        format!("{} {ping:.0} ms", ruptime_plugin::FAST_AGAIN)
+        (
+            format!("Response time back to normal: {ping:.0} ms"),
+            Some("fast"),
+        )
     };
     Some(n)
 }
@@ -211,6 +214,7 @@ fn row_heartbeat(r: &sqlx::postgres::PgRow) -> anyhow::Result<Heartbeat> {
         retries: r.try_get("retries")?,
         down_count: r.try_get("down_count")?,
         response: r.try_get("response")?,
+        notice: None,
     })
 }
 
@@ -449,6 +453,7 @@ async fn apply_flap(
                     "Flapping: {changes} status changes in {FLAP_WINDOW_MIN} minutes, notifications paused until it is stable. {}",
                     n.msg
                 );
+                n.notice = Some("flapping");
             }
             Some(true)
         }
@@ -457,6 +462,7 @@ async fn apply_flap(
         (true, _) if changes <= i64::from(bean.important) => {
             let mut n = bean.clone();
             n.msg = format!("Stable again after flapping. {}", bean.msg);
+            n.notice = Some("stable");
             *notify = Some(n);
             Some(false)
         }
@@ -1572,17 +1578,13 @@ mod tests {
         assert!(early_notice(&m, Some(Up), &beat(Pending, 1.0), &mut slow).is_some());
         assert!(early_notice(&m, Some(Pending), &beat(Pending, 1.0), &mut slow).is_none());
         let n = early_notice(&m, Some(Up), &beat(Up, 950.0), &mut slow).expect("slow");
-        assert!(
-            n.msg.starts_with(ruptime_plugin::SLOW_RESPONSE) && slow,
-            "{}",
-            n.msg
-        );
+        assert!(n.notice == Some("slow") && slow, "{}", n.msg);
         assert!(
             early_notice(&m, Some(Up), &beat(Up, 990.0), &mut slow).is_none(),
             "once per episode"
         );
         let n = early_notice(&m, Some(Up), &beat(Up, 120.0), &mut slow).expect("fast");
-        assert!(n.msg.starts_with(ruptime_plugin::FAST_AGAIN) && !slow);
+        assert!(n.notice == Some("fast") && !slow);
     }
 
     #[test]

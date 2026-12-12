@@ -168,6 +168,7 @@ fn heartbeat_from_row(r: &PgRow) -> sqlx::Result<Heartbeat> {
         down_count: r.try_get("down_count")?,
         // Never read for public routes: it can hold private response bodies.
         response: None,
+        notice: None,
     })
 }
 
