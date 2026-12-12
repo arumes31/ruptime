@@ -438,6 +438,45 @@ pub async fn password_matches(db: &PgPool, user_id: i64, password: &str) -> sqlx
     Ok(verify_secret(password.to_string(), hash).await)
 }
 
+/// Re-authentication for sensitive actions (backups): the password, or for an account that signs in
+/// only with Microsoft Entra ID (no local password) a current session started in the last 10
+/// minutes. `Err` holds the message to show.
+pub async fn reauthenticate(
+    db: &PgPool,
+    user_id: i64,
+    password: &str,
+    headers: &HeaderMap,
+) -> sqlx::Result<std::result::Result<(), &'static str>> {
+    let hash = sqlx::query_scalar::<_, String>("SELECT password_hash FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_optional(db)
+        .await?;
+    if hash.as_deref() == Some(entra::NO_PASSWORD) {
+        let fresh =
+            match session_hash(headers) {
+                Some(token) => sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT 1 FROM sessions WHERE token_hash = $1 AND user_id = $2 \
+                 AND expires_at > now() AND created_at > now() - interval '10 minutes')",
+                )
+                .bind(token)
+                .bind(user_id)
+                .fetch_one(db)
+                .await?,
+                None => false,
+            };
+        return Ok(if fresh {
+            Ok(())
+        } else {
+            Err("Sign in with Microsoft again, then retry within 10 minutes.")
+        });
+    }
+    Ok(if verify_secret(password.to_string(), hash).await {
+        Ok(())
+    } else {
+        Err("Incorrect current password")
+    })
+}
+
 /// Username + password check against the active user (for /metrics basic auth). Users with 2FA never
 /// pass: a password alone must not unlock an account that needs a second factor (use an API key).
 /// Unknown users burn the same argon2 time. Rate limiting is the caller's job.

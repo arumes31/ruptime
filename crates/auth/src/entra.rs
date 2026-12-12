@@ -25,7 +25,7 @@ const FLOW_TTL: Duration = Duration::from_secs(600);
 /// Allowed clock difference for exp and nbf, in seconds.
 const CLOCK_SKEW: i64 = 300;
 /// Password hash of accounts created by Entra: never verifies, so they have no local password.
-const NO_PASSWORD: &str = "!entra";
+pub(crate) const NO_PASSWORD: &str = "!entra";
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -524,13 +524,13 @@ async fn finish(
         .find(|v| !v.is_empty())
         .unwrap_or_default()
         .trim();
+    let db_err = |e: sqlx::Error| ("failed", format!("database: {e}"));
+    // Fails closed: an unreadable setting must not fall back to an env default that provisions.
     let auto = ruptime_state::get_setting(&state.db, "entraAutoProvision")
         .await
-        .ok()
-        .flatten()
+        .map_err(|e| ("failed", format!("database: {e:#}")))?
         .and_then(|v| v.as_bool())
         .unwrap_or_else(auto_provision_default);
-    let db_err = |e: sqlx::Error| ("failed", format!("database: {e}"));
     let id = match resolve_account(&state.db, s("tid"), s("oid"), upn, auto)
         .await
         .map_err(db_err)?

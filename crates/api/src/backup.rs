@@ -373,6 +373,7 @@ pub(crate) async fn import(s: &AppState, mut data: Backup, mode: &str) -> Result
 async fn reauth(
     s: &AppState,
     user: Option<&ruptime_auth::AuthUser>,
+    headers: &axum::http::HeaderMap,
     password: &str,
     action: &str,
     details: serde_json::Value,
@@ -380,8 +381,8 @@ async fn reauth(
     let Some(u) = user else {
         return Ok(());
     };
-    if !ruptime_auth::password_matches(&s.db, u.id, password).await? {
-        return Err(bad("Incorrect current password"));
+    if let Err(msg) = ruptime_auth::reauthenticate(&s.db, u.id, password, headers).await? {
+        return Err(bad(msg));
     }
     ruptime_auth::audit::record(&s.db, Some(u.id), &u.username, action, "", details, None).await;
     Ok(())
@@ -396,11 +397,13 @@ struct ExportRequest {
 async fn export_h<A: Auth>(
     a: A,
     State(s): State<AppState>,
+    headers: axum::http::HeaderMap,
     Body(req): Body<ExportRequest>,
 ) -> Result<impl axum::response::IntoResponse> {
     reauth(
         &s,
         a.user(),
+        &headers,
         &req.password,
         "backup.export",
         serde_json::json!({}),
@@ -429,11 +432,13 @@ struct ImportRequest {
 async fn import_h<A: Auth>(
     a: A,
     State(s): State<AppState>,
+    headers: axum::http::HeaderMap,
     Body(req): Body<ImportRequest>,
 ) -> Result<StatusCode> {
     reauth(
         &s,
         a.user(),
+        &headers,
         &req.password,
         "backup.import",
         serde_json::json!({ "mode": req.mode }),

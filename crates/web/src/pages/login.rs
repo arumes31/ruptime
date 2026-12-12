@@ -113,6 +113,7 @@ pub fn Login() -> impl IntoView {
                     <a class="btn btn-outline-secondary w-100 mt-2" href="/auth/entra/login" rel="external">
                         {move || t("Sign in with Microsoft")}
                     </a>
+                    <div class="form-text text-center">{move || t("entraRememberNote")}</div>
                 </Show>
                 {move || error.get().map(|e| view! { <div class="alert alert-danger mt-3" role="alert">{t(&e)}</div> })}
             </form>

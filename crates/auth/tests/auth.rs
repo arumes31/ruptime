@@ -1316,6 +1316,37 @@ async fn entra_sign_in() {
     )
     .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
+    // Without a password, a fresh Microsoft sign-in is the re-authentication for backups.
+    let id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE username = 'new@example.com'")
+        .fetch_one(&state.db)
+        .await
+        .expect("user");
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        header::COOKIE,
+        session.clone().unwrap_or_default().parse().expect("cookie"),
+    );
+    let reauth = |h: axum::http::HeaderMap| {
+        let db = state.db.clone();
+        async move {
+            ruptime_auth::reauthenticate(&db, id, "", &h)
+                .await
+                .expect("db")
+        }
+    };
+    assert_eq!(reauth(headers.clone()).await, Ok(()));
+    assert!(reauth(axum::http::HeaderMap::new()).await.is_err());
+    sqlx::query(
+        "UPDATE sessions SET created_at = now() - interval '11 minutes' WHERE user_id = $1",
+    )
+    .bind(id)
+    .execute(&state.db)
+    .await
+    .expect("age session");
+    assert!(
+        reauth(headers).await.is_err(),
+        "an old session is not a re-authentication"
+    );
     // Microsoft's own refusal is shown.
     let (_, loc, cookies) = get_raw(&app, "/auth/entra/login", None).await;
     let url = reqwest::Url::parse(&loc).expect("url");

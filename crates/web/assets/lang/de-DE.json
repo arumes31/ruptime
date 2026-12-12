@@ -1957,5 +1957,6 @@
     "entraErrorRateLimited": "Zu viele Anmeldeversuche. Bitte eine Minute warten.",
     "entraErrorUnavailable": "Die Microsoft-Anmeldung ist gerade nicht erreichbar.",
     "entraErrorFailed": "Die Microsoft-Anmeldung ist fehlgeschlagen. Bitte erneut versuchen.",
-    "entraErrorNoIdentity": "Microsoft hat die ID oder den Namen des Benutzers nicht gesendet. Prüfe die Token-Konfiguration der App-Registrierung."
+    "entraErrorNoIdentity": "Microsoft hat die ID oder den Namen des Benutzers nicht gesendet. Prüfe die Token-Konfiguration der App-Registrierung.",
+    "entraRememberNote": "Angemeldet bleiben gilt nur für die Anmeldung mit Passwort."
 }
