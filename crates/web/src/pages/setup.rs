@@ -54,6 +54,7 @@ pub fn Setup() -> impl IntoView {
                         setup_required: false,
                         logged_in: true,
                         me: Some(me),
+                        ..Default::default()
                     }));
                     navigate("/dashboard", NavigateOptions::default());
                 }

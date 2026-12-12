@@ -110,6 +110,8 @@ pub fn SecuritySettings() -> impl IntoView {
                 <TwoFa me load_me/>
             </Show>
 
+            <EntraSettings/>
+
             <h5 class="my-4 settings-subheading">{move || t("Advanced")}</h5>
             <Show when=auth_disabled fallback=move || view! {
                 <button id="disableAuth-btn" class="btn btn-primary me-2 mb-2" type="button" on:click=move |_| disable_open.set(true)>
@@ -323,5 +325,38 @@ mod tests {
         let edge = format!("{chrome} Edg/140.0");
         assert_eq!(super::device_label(&edge), "Edge · Windows");
         assert_eq!(super::device_label("curl/8.0"), "curl/8.0");
+    }
+}
+
+/// Microsoft Entra ID provisioning mode; shown only when Entra sign-in is configured on the server.
+#[component]
+fn EntraSettings() -> impl IntoView {
+    let ctx = settings_ctx();
+    let enabled = RwSignal::new(false);
+    spawn_local(async move {
+        if let Ok(st) = api::get::<ruptime_core::AuthStatus>("/api/auth/status").await {
+            enabled.set(st.entra_enabled);
+        }
+    });
+    let radio = move |id: &'static str, label: &'static str, v: bool| {
+        view! {
+            <div class="form-check">
+                <input id=id class="form-check-input" type="radio" name="entraAutoProvision"
+                    prop:checked=move || ctx.bool("entraAutoProvision") == v
+                    on:change=move |_| ctx.set("entraAutoProvision", v)/>
+                <label class="form-check-label" for=id>{move || t(label)}</label>
+            </div>
+        }
+    };
+    view! {
+        <Show when=move || enabled.get()>
+            <h5 class="my-4 settings-subheading">{move || t("Microsoft Entra ID")}</h5>
+            <div class="mb-3">
+                {radio("entraPre", "entraPreProvisioned", false)}
+                {radio("entraAuto", "entraAutoProvision", true)}
+                <div class="form-text">{move || t("entraProvisioningHelp")}</div>
+            </div>
+            <button class="btn btn-primary mb-2" type="button" on:click=move |_| ctx.save(None, |_| ())>{move || t("Save")}</button>
+        </Show>
     }
 }

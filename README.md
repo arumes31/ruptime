@@ -143,6 +143,22 @@ ruptime import-upstream <kuma.db|mysql://…>  # [--auth-secret S], into an empt
 
 With `RUPTIME_SSL_KEY` / `RUPTIME_SSL_CERT` set, ruptime serves HTTP/2 and HTTP/1.1 itself (ALPN). Behind a proxy that terminates TLS, leave those unset (the proxy talks plain HTTP to ruptime), forward port 3001 and WebSocket upgrades for `/api/ws` (the `Upgrade` and `Connection` headers). Then turn on **Trust Proxy** in Settings → Reverse Proxy, so client IPs and the HTTPS scheme come from `X-Forwarded-*`. Set **Primary Base URL** in Settings → General, so notifications link back to the dashboard.
 
+### Microsoft Entra ID sign-in
+
+Optional single sign-on with Microsoft Entra ID (OpenID Connect, authorization code flow with PKCE), configured only through the environment. Without it the routes stay off and the login page shows no Microsoft button.
+
+| Variable | Purpose |
+|---|---|
+| `ENTRA_ENABLED` | `true` turns on the "Sign in with Microsoft" button and `/auth/entra/login`, `/auth/entra/callback` |
+| `ENTRA_TENANT_ID` / `ENTRA_CLIENT_ID` | App registration; the tenant ID is the directory GUID, not a domain (single tenant, checked on every sign-in) |
+| `ENTRA_REDIRECT_URL` | Must match the registration, e.g. `https://status.example.com/auth/entra/callback` |
+| `ENTRA_CLIENT_SECRET_FILE` | Path to a mounted file with the client secret (never in the environment or database) |
+| `ENTRA_SCOPES` | Default `openid profile email` |
+| `ENTRA_ADMIN_APP_ROLE` | App Role value required to sign in, default `Ruptime.Admin` |
+| `ENTRA_AUTO_PROVISION` | Start value of the provisioning switch in Settings → Security |
+
+Sign-in needs the App Role in the ID token's `roles` claim: create it in the app registration and assign users or groups to it in the Enterprise Application. ruptime has no roles of its own, so every Entra user gets full access. Settings → Security switches between **existing accounts only** (the account whose username equals the Microsoft user name binds to the Entra identity on first sign-in) and **create accounts automatically** (new accounts have no local password). Accounts are matched by `preferred_username` (never by the unverified `email` claim), and an account with two-factor authentication is never linked automatically. A bound account keeps its local password, if it had one, so you can still sign in when Entra is unavailable; this also means that removing a user in Entra does not lock their local password out, and existing ruptime sessions stay valid until they expire or are logged out. ruptime stores only the tenant and object id of the binding, never Microsoft's tokens; Microsoft handles MFA for Entra sign-ins.
+
 ### Moving from upstream
 
 Push URLs, badges, RSS, `/metrics`, the public REST API and `/mcp` keep upstream's paths, query parameters and output, so push scripts, embedded badges, Prometheus scrapes and API clients keep working (checked by replaying 109 requests against upstream, see [`port/research/compat-replay.md`](port/research/compat-replay.md)).
@@ -205,6 +221,7 @@ HTTP monitors support basic, bearer, OAuth2 client credentials, NTLM and mTLS au
 - **Badges and metrics**: SVG badges (`/api/badge/:id/status`, uptime, ping, certificate expiry, …) and a Prometheus endpoint at `/metrics`.
 - **API**: with "API" enabled in Settings → General (off by default), API keys read `/api/info`, `/api/monitors` and `/api/uptime` (every monitor with the host it checks, its last status, ping and 24 h/30 d uptime, for dashboards such as [rdash](https://github.com/arumes31/rdash)); both lists take `limit`, `offset`, `tag`, `type` and `active` (and `status` for `/api/uptime`) and return `total`. The reference is at `/api/docs`.
 - **MCP**: AI assistants connect to the MCP server at `/mcp` (Streamable HTTP, `Authorization: Bearer <API key>`). It has its own switch in Settings → MCP, on by default and independent of the API switch; every request still needs an API key. Each key has its own permissions (REST API read, MCP read, MCP changes; new keys are read-only and expire after 90 days unless you choose otherwise). They can read monitors, their configuration, check results and uptime, and look up monitor types and notification channels. They can also read maintenance windows, status pages and incidents, read monitors and status pages as MCP resources (`ruptime://monitor/{id}`, `ruptime://status-page/{slug}`, …), and use two prompts (`triage_down_monitors`, `uptime_report`). With **Allow changes** switched on as well, they can create, change, pause, resume and delete monitors and maintenance windows, and post and resolve incidents. The tools mask password fields, secret-like keys and credentials in URLs and connection strings. Other free text, such as request bodies, headers or scripts, is returned as stored, so keep secrets out of it when you connect an assistant.
+- **Single sign-on**: optional Microsoft Entra ID sign-in gated by an App Role (see [Microsoft Entra ID sign-in](#microsoft-entra-id-sign-in)).
 - **Security**: backup export and import (Settings → Backup) ask for your password again and are audited; push tokens are never shown to MCP clients; monitor URLs in notifications and `/metrics` drop credentials and query strings; `/metrics` refuses password logins for accounts with 2FA (use an API key). Also: account lockout after 10 failed logins for one username from one IP (15 minutes), a list of your signed-in devices with "log out", and an audit log (Settings → Audit log) of logins, settings changes, API keys, sessions and changes made through MCP, kept for a year.
 - **Cloudflare Tunnel**: paste a tunnel token in Settings → Reverse Proxy (needs `cloudflared` on the server) to publish ruptime without opening ports.
 
