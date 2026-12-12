@@ -25,6 +25,12 @@ pub enum Kind {
     Reminder,
     Flapping,
     Stable,
+    /// Response time above the monitor's limit, and back under it.
+    Slow,
+    Fast,
+    /// A maintenance window with notices on: about to start, over.
+    MaintStart,
+    MaintEnd,
     Cert,
     Domain,
     Test,
@@ -35,6 +41,8 @@ pub fn kind(ctx: &NotifyContext) -> Kind {
     match ctx.details.get("kind").and_then(Value::as_str) {
         Some("cert") => return Kind::Cert,
         Some("domain") => return Kind::Domain,
+        Some("maintenance-start") => return Kind::MaintStart,
+        Some("maintenance-end") => return Kind::MaintEnd,
         _ => {}
     }
     let Some(h) = &ctx.heartbeat else {
@@ -47,6 +55,8 @@ pub fn kind(ctx: &NotifyContext) -> Kind {
     match h.notice {
         Some("flapping") => return Kind::Flapping,
         Some("stable") => return Kind::Stable,
+        Some("slow") => return Kind::Slow,
+        Some("fast") => return Kind::Fast,
         _ => {}
     }
     match h.status {
@@ -70,6 +80,10 @@ fn look(k: Kind, days: Option<i64>) -> (&'static str, &'static str, &'static str
         Kind::Stable => (GREEN, "#0b2e17", "STABLE", "&#10004;"),
         Kind::Pending => (AMBER, "#2b1d00", "PENDING", "!"),
         Kind::Flapping => (AMBER, "#2b1d00", "FLAPPING", "&#8645;"),
+        Kind::Slow => (AMBER, "#2b1d00", "SLOW", "&#9203;"),
+        Kind::Fast => (GREEN, "#0b2e17", "NORMAL", "&#10004;"),
+        Kind::MaintStart => ("#1747f5", "#ffffff", "MAINTENANCE", "&#9881;"),
+        Kind::MaintEnd => (GREEN, "#0b2e17", "MAINTENANCE OVER", "&#10004;"),
         Kind::Maintenance => ("#1747f5", "#ffffff", "MAINTENANCE", "&#9881;"),
         Kind::Cert | Kind::Domain if days.is_some_and(|d| d <= 7) => {
             (RED, "#ffffff", "EXPIRES", "!")
@@ -457,6 +471,45 @@ pub fn subject(ctx: &NotifyContext, k: Kind, format: &str, prefix: &str) -> Stri
         .collect()
 }
 
+/// After an outage of 30 minutes or more: a link to the first status page's editor with an incident
+/// draft (the admin reviews it before anything is published).
+fn writeup_link(ctx: &NotifyContext, k: Kind, name: &str) -> Option<(String, String, bool)> {
+    let h = ctx.heartbeat.as_ref().filter(|_| k == Kind::Up)?;
+    let start = ctx
+        .last_down_time
+        .filter(|s| (h.time - *s).num_minutes() >= 30)?;
+    let page = ctx
+        .details
+        .get("statusPages")?
+        .as_array()?
+        .first()?
+        .get("url")?
+        .as_str()?;
+    let mut content = format!(
+        "{name} was down from {} to {} ({}).",
+        local(ctx, start),
+        local(ctx, h.time),
+        fmt_duration((h.time - start).num_seconds())
+    );
+    if let Some(e) = ctx
+        .details
+        .get("firstError")
+        .and_then(Value::as_str)
+        .filter(|e| !e.is_empty())
+    {
+        content.push_str(&format!("\n\nFirst error: {}", cut(e, 300)));
+    }
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("writeupTitle", &format!("{name} outage"))
+        .append_pair("writeupContent", &content)
+        .finish();
+    Some((
+        format!("{}/edit?{query}", page.trim_end_matches('/')),
+        "Write up this outage".into(),
+        false,
+    ))
+}
+
 /// The default mail for `ctx` (a test send renders a sample alert).
 pub fn render(ctx: &NotifyContext, subject_format: &str, prefix: &str) -> Mail {
     let k = kind(ctx);
@@ -501,6 +554,10 @@ pub fn render(ctx: &NotifyContext, subject_format: &str, prefix: &str) -> Mail {
         Kind::Reminder => format!("{name} is still down"),
         Kind::Flapping => format!("{name} keeps changing state"),
         Kind::Stable => format!("{name} is stable again"),
+        Kind::Slow => format!("{name} answers slowly"),
+        Kind::Fast => format!("{name} answers at normal speed again"),
+        Kind::MaintStart => format!("Maintenance starts soon: {}", detail_str("title")),
+        Kind::MaintEnd => format!("Maintenance is over: {}", detail_str("title")),
         Kind::Cert => format!(
             "A certificate of {name} expires in {} days",
             days.unwrap_or_default()
@@ -553,6 +610,28 @@ pub fn render(ctx: &NotifyContext, subject_format: &str, prefix: &str) -> Mail {
         }
         if let Some(m) = m {
             facts.extend(type_rows(m, h));
+        }
+    }
+    if matches!(k, Kind::MaintStart | Kind::MaintEnd) {
+        for (label, key) in [("Starts", "start"), ("Ends", "end")] {
+            if let Ok(t) = detail_str(key).parse::<DateTime<Utc>>() {
+                facts.push((label.into(), local(ctx, t)));
+            }
+        }
+        let monitors: Vec<&str> = ctx
+            .details
+            .get("monitors")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        if !monitors.is_empty() {
+            facts.push(("Monitors".into(), cut(&monitors.join(", "), 500)));
+        }
+        let description = detail_str("description");
+        if k == Kind::MaintStart && !description.trim().is_empty() {
+            facts.push(("Details".into(), cut(&description, 500)));
         }
     }
     if k == Kind::Domain {
@@ -621,6 +700,12 @@ pub fn render(ctx: &NotifyContext, subject_format: &str, prefix: &str) -> Mail {
             links.push((u.to_string(), format!("Status page: {t}"), false));
         }
     }
+    if let Some(l) = writeup_link(ctx, k, &name) {
+        links.push(l);
+    }
+    if let Some(u) = ctx.details.get("pauseUrl").and_then(Value::as_str) {
+        links.push((u.to_string(), "Pause or silence".into(), false));
+    }
 
     // Only web links become buttons (status page URLs and the base URL come from settings).
     links.retain(|(u, _, _)| u.starts_with("http://") || u.starts_with("https://"));
@@ -634,9 +719,10 @@ pub fn render(ctx: &NotifyContext, subject_format: &str, prefix: &str) -> Mail {
             ),
             None => "Back up.".into(),
         },
-        (Kind::Down | Kind::Reminder | Kind::Pending | Kind::Flapping, Some(h)) => {
-            cut(h.msg.lines().next().unwrap_or_default(), 120)
-        }
+        (
+            Kind::Down | Kind::Reminder | Kind::Pending | Kind::Flapping | Kind::Slow | Kind::Fast,
+            Some(h),
+        ) => cut(h.msg.lines().next().unwrap_or_default(), 120),
         (Kind::Cert | Kind::Domain, _) => format!(
             "{} days left. Renew before it runs out.",
             days.unwrap_or_default()
@@ -846,6 +932,8 @@ mod tests {
         };
         assert_eq!(notice("flapping"), Kind::Flapping);
         assert_eq!(notice("stable"), Kind::Stable);
+        assert_eq!(notice("slow"), Kind::Slow);
+        assert_eq!(notice("fast"), Kind::Fast);
         let mut c = ctx(Status::Up, true, "x");
         c.details = json!({"kind": "cert", "days": 5});
         assert_eq!(kind(&c), Kind::Cert);
@@ -903,6 +991,13 @@ mod tests {
 
     #[test]
     fn down_mail() {
+        let mut c = ctx(Status::Down, true, "x");
+        c.details["pauseUrl"] = json!("https://status.example.com/pause/abc");
+        assert!(
+            render(&c, "", "")
+                .text
+                .contains("Pause or silence: https://status.example.com/pause/abc")
+        );
         let m = render(
             &ctx(Status::Down, true, "connect ECONNREFUSED 10.0.0.5:443"),
             "",
@@ -930,6 +1025,12 @@ mod tests {
                 && m.text.contains("First error: connect ECONNREFUSED")
         );
         assert!(m.html.contains("Back up after 1 h 5 min of downtime."));
+        // 65 minutes down: a write-up draft link to the status page editor (name escaped in HTML).
+        assert!(
+            m.text.contains("Write up this outage: https://status.example.com/status/shop/edit?writeupTitle=web+%3Cb%3E+outage&writeupContent=web+%3Cb%3E+was+down+from"),
+            "{}",
+            m.text
+        );
         let d = ctx(Status::Down, true, "timeout\nmore");
         assert_eq!(
             subject(&d, kind(&d), "status", ""),

@@ -2856,3 +2856,71 @@ async fn notification_preview_renders_templates() {
         json!([{"key": "slackTemplate", "output": "Example monitor is 🔴 Down"}])
     );
 }
+
+#[tokio::test]
+async fn pause_links_confirm_then_work_once() {
+    use sha2::Digest;
+    let _g = LOCK.lock().await;
+    let mut ctx = setup().await;
+    let name = unique("pl");
+    let (_, m) = ctx
+        .call("POST", "/api/monitors", Some(json!({"name": name})))
+        .await;
+    let id = m["id"].as_i64().expect("id");
+    let hash = |t: &str| -> String {
+        sha2::Sha256::digest(t.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    for t in ["tok-a", "tok-b"] {
+        sqlx::query("INSERT INTO pause_links (token_hash, monitor_id, expires_at) VALUES ($1, $2, now() + interval '1 day')")
+            .bind(hash(t))
+            .bind(id)
+            .execute(&ctx.state.db)
+            .await
+            .expect("link");
+    }
+    let app = ctx.app.clone();
+    let send = |method: &str, uri: &str, form: Option<&str>| {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(form.unwrap_or_default().to_string()))
+            .expect("request");
+        let app = app.clone();
+        async move {
+            let res = app.oneshot(req).await.expect("response");
+            let st = res.status();
+            let b = axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .expect("body");
+            (st, String::from_utf8_lossy(&b).into_owned())
+        }
+    };
+    // GET only shows the choice (mail scanners prefetch links).
+    let (st, html) = send("GET", "/pause/tok-a", None).await;
+    assert!(st.is_success() && html.contains(&name) && html.contains("method=\"post\""));
+    let (st, _) = send("POST", "/pause/tok-a", Some("hours=7")).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (_, html) = send("POST", "/pause/tok-a", Some("hours=1")).await;
+    assert!(html.contains("silenced for 1 hour"), "{html}");
+    let windows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM maintenance x JOIN monitor_maintenance mm ON mm.maintenance_id = x.id
+         WHERE mm.monitor_id = $1 AND x.strategy = 'single' AND x.end_date > now() + interval '50 minutes'",
+    )
+    .bind(id)
+    .fetch_one(&ctx.state.db)
+    .await
+    .expect("windows");
+    assert_eq!(windows, 1);
+    let (_, html) = send("POST", "/pause/tok-a", Some("hours=0")).await;
+    assert!(html.contains("no longer valid"), "single use: {html}");
+    let (_, html) = send("GET", "/pause/nope", None).await;
+    assert!(html.contains("no longer valid"));
+    ctx.commands();
+    let (_, html) = send("POST", "/pause/tok-b", Some("hours=0")).await;
+    assert!(html.contains("paused"), "{html}");
+    assert!(ctx.commands().contains(&EngineCmd::Stop(id)));
+}

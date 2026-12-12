@@ -384,6 +384,13 @@ fn Editor() -> impl IntoView {
 
                     <h2 class="mt-5">{move || t("Affected Monitors")}</h2>
                     <MultiPicker options=monitor_options selected=monitors placeholder=t("Pick Affected Monitors...")/>
+                    <div class="form-check mt-2">
+                        <input id="maintenance-notify" type="checkbox" class="form-check-input"
+                            prop:checked=move || m.with(|m| m.notify)
+                            on:change=move |ev| m.update(|m| m.notify = event_target_checked(&ev))/>
+                        <label class="form-check-label" for="maintenance-notify">{move || t("maintenanceNotifyLabel")}</label>
+                        <div class="form-text">{move || t("maintenanceNotifyHelp")}</div>
+                    </div>
 
                     <h2 class="mt-5">{move || t("Status Pages")}</h2>
                     <p>{move || t("affectedStatusPages")}</p>

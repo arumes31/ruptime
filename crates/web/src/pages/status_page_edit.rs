@@ -13,7 +13,7 @@ use crate::i18n::{t, tf};
 use crate::state::app;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use leptos_router::hooks::use_params_map;
+use leptos_router::hooks::{use_params_map, use_query_map};
 use ruptime_core::{Incident, StatusPage, StatusPageGroup, StatusPageMonitor};
 
 fn go(path: &str) {
@@ -550,7 +550,14 @@ fn IncidentEditor(
     load: impl Fn() + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     let slug = StoredValue::new(slug);
-    let edit = RwSignal::new(None::<Incident>);
+    // A recovery mail's "Write up this outage" link opens a draft (saved only by Post).
+    let q = use_query_map().get_untracked();
+    let edit = RwSignal::new(q.get("writeupTitle").map(|title| Incident {
+        title,
+        content: q.get("writeupContent").unwrap_or_default(),
+        style: "warning".into(),
+        ..Default::default()
+    }));
     let post = move |_| {
         let Some(i) = edit.get_untracked() else {
             return;

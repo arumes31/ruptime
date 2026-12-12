@@ -6,7 +6,7 @@ use lettre::message::dkim::{
     DkimSigningKey,
 };
 use lettre::message::header::{self, ContentType, HeaderName, HeaderValue};
-use lettre::message::{Mailbox, Mailboxes, MultiPart};
+use lettre::message::{Attachment, Mailbox, Mailboxes, MultiPart, SinglePart};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::transport::smtp::client::{Tls, TlsParameters};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
@@ -226,16 +226,34 @@ impl Notifier for Smtp {
                     "1 (Highest)".into(),
                 ));
         }
-        let mut message = match layout {
-            Some(layout) => builder.multipart(MultiPart::alternative_plain_html(body, layout))?,
-            None => {
-                let content_type = if html {
-                    ContentType::TEXT_HTML
-                } else {
-                    ContentType::TEXT_PLAIN
-                };
-                builder.header(content_type).body(body)?
+        // Maintenance notices invite to the window, also with a custom body.
+        let invite = match ctx.details.get("ics").and_then(Value::as_str) {
+            Some(ics) => Some(Attachment::new("maintenance.ics".into()).body(
+                ics.to_string(),
+                ContentType::parse("text/calendar; charset=utf-8; method=PUBLISH")?,
+            )),
+            None => None,
+        };
+        let content_type = if html {
+            ContentType::TEXT_HTML
+        } else {
+            ContentType::TEXT_PLAIN
+        };
+        let mut message = match (layout, invite) {
+            (Some(layout), Some(i)) => builder.multipart(
+                MultiPart::mixed()
+                    .multipart(MultiPart::alternative_plain_html(body, layout))
+                    .singlepart(i),
+            )?,
+            (Some(layout), None) => {
+                builder.multipart(MultiPart::alternative_plain_html(body, layout))?
             }
+            (None, Some(i)) => builder.multipart(
+                MultiPart::mixed()
+                    .singlepart(SinglePart::builder().header(content_type).body(body))
+                    .singlepart(i),
+            )?,
+            (None, None) => builder.header(content_type).body(body)?,
         };
 
         if let Some(domain) = cfg_opt(config, "smtpDkimDomain") {
@@ -440,6 +458,27 @@ mod tests {
             r[1].contains("Subject: Certificate expires soon"),
             "{}",
             r[1]
+        );
+    }
+
+    #[tokio::test]
+    async fn maintenance_notice_carries_the_invite() {
+        let (port, received) = smtp_server().await;
+        let c = notification(port, json!({}));
+        let mut ctx = ctx_msg("Maintenance \"DB\" starts soon");
+        ctx.details = json!({"kind": "maintenance-start", "title": "DB", "start": "2026-01-02T03:00:00Z",
+            "end": "2026-01-02T04:00:00Z", "monitors": ["api"], "ics": "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n"});
+        Smtp.send(&c, &ctx).await.map_err(|e| e.to_string()).ok();
+        let r = received.lock().map(|r| r.clone()).unwrap_or_default();
+        assert!(
+            r[0].contains("multipart/mixed") && r[0].contains("text/calendar"),
+            "{}",
+            r[0]
+        );
+        assert!(
+            r[0].contains("maintenance.ics") && r[0].contains("Maintenance starts soon: DB"),
+            "{}",
+            r[0]
         );
     }
 

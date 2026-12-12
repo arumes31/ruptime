@@ -433,6 +433,8 @@ pub struct Maintenance {
     pub duration: Option<i32>,
     /// IANA name, "SAME_AS_SERVER" or "UTC".
     pub timezone: Option<String>,
+    /// Announce each window to the channels of its monitors before it starts and when it ends.
+    pub notify: bool,
     /// Computed: under-maintenance | scheduled | ended | inactive | unknown
     pub status: String,
     pub monitor_ids: Vec<i64>,

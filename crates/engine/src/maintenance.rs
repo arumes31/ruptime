@@ -239,47 +239,65 @@ fn json_vec<T: serde::de::DeserializeOwned>(v: Value) -> Vec<T> {
     serde_json::from_value(v).unwrap_or_default()
 }
 
+const COLS: &str = "m.id, m.title, m.description, m.strategy, m.active, m.start_date, m.end_date, m.start_time, \
+    m.end_time, m.weekdays, m.days_of_month, m.interval_day, m.cron, m.duration, m.timezone, m.created_at, m.notify";
+
+fn from_row(r: &sqlx::postgres::PgRow) -> sqlx::Result<Maintenance> {
+    Ok(Maintenance {
+        id: r.try_get("id")?,
+        title: r.try_get("title")?,
+        description: r.try_get("description")?,
+        strategy: r.try_get("strategy")?,
+        active: r.try_get("active")?,
+        start_date: r.try_get("start_date")?,
+        end_date: r.try_get("end_date")?,
+        start_time: r.try_get("start_time")?,
+        end_time: r.try_get("end_time")?,
+        weekdays: json_vec(r.try_get("weekdays")?),
+        days_of_month: json_vec(r.try_get("days_of_month")?),
+        interval_day: r.try_get("interval_day")?,
+        cron: r.try_get("cron")?,
+        duration: r.try_get("duration")?,
+        timezone: r.try_get("timezone")?,
+        created_at: r.try_get("created_at")?,
+        notify: r.try_get("notify")?,
+        ..Default::default()
+    })
+}
+
 /// Maintenances linked to the monitor or any group above it, in one query (checks run this every beat).
 async fn linked(db: &PgPool, monitor_id: i64) -> anyhow::Result<Vec<Maintenance>> {
-    let rows = sqlx::query(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "WITH RECURSIVE chain(id, n) AS (
              SELECT $1::bigint, 0
              UNION ALL
              SELECT m.parent_id, c.n + 1 FROM monitors m JOIN chain c ON m.id = c.id
              WHERE m.parent_id IS NOT NULL AND c.n < 64
          )
-         SELECT DISTINCT m.id, m.title, m.description, m.strategy, m.active, m.start_date, m.end_date, m.start_time,
-                m.end_time, m.weekdays, m.days_of_month, m.interval_day, m.cron, m.duration, m.timezone, m.created_at
+         SELECT DISTINCT {COLS}
          FROM maintenance m JOIN monitor_maintenance mm ON mm.maintenance_id = m.id
-         WHERE mm.monitor_id IN (SELECT id FROM chain)",
-    )
+         WHERE mm.monitor_id IN (SELECT id FROM chain)"
+    )))
     .bind(monitor_id)
     .fetch_all(db)
     .await?;
     rows.iter()
         .map(|r| {
-            Ok(Maintenance {
-                id: r.try_get("id")?,
-                title: r.try_get("title")?,
-                description: r.try_get("description")?,
-                strategy: r.try_get("strategy")?,
-                active: r.try_get("active")?,
-                start_date: r.try_get("start_date")?,
-                end_date: r.try_get("end_date")?,
-                start_time: r.try_get("start_time")?,
-                end_time: r.try_get("end_time")?,
-                weekdays: json_vec(r.try_get("weekdays")?),
-                days_of_month: json_vec(r.try_get("days_of_month")?),
-                interval_day: r.try_get("interval_day")?,
-                cron: r.try_get("cron")?,
-                duration: r.try_get("duration")?,
-                timezone: r.try_get("timezone")?,
-                created_at: r.try_get("created_at")?,
-                monitor_ids: vec![monitor_id],
-                ..Default::default()
-            })
+            let mut m = from_row(r)?;
+            m.monitor_ids = vec![monitor_id];
+            Ok(m)
         })
         .collect()
+}
+
+/// Active windows that announce themselves (see `maintenance_notices`).
+pub(crate) async fn notify_windows(db: &PgPool) -> anyhow::Result<Vec<Maintenance>> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLS} FROM maintenance m WHERE m.notify AND m.active"
+    )))
+    .fetch_all(db)
+    .await?;
+    Ok(rows.iter().map(from_row).collect::<sqlx::Result<_>>()?)
 }
 
 /// Upstream `Monitor.isUnderMaintenance`: own windows, then the parent group's (recursively).

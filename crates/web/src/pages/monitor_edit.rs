@@ -813,6 +813,29 @@ fn EditForm(mode: Mode) -> impl IntoView {
                                 number("resend", format!("{} ({label})", t("Resend Notification if Down X times consecutively")),
                                     |m| f64::from(m.resend_interval), |m, v| m.resend_interval = v as i32, 0.0, "1")
                             }}
+                            <div class="mb-3 form-check">
+                                <input id="notify-pending" type="checkbox" class="form-check-input"
+                                    prop:checked=move || config.with(|c| c.get("notifyPending").and_then(Value::as_bool) == Some(true))
+                                    on:change=move |e| {
+                                        let v = event_target_checked(&e);
+                                        config.update(|c| { c.insert("notifyPending".into(), Value::Bool(v)); });
+                                    }/>
+                                <label class="form-check-label" for="notify-pending">{move || t("notifyPendingLabel")}</label>
+                                <div class="form-text">{move || t("notifyPendingHelp")}</div>
+                            </div>
+                            <div class="my-3">
+                                <label for="slow-response" class="form-label">{move || t("slowResponseLabel")}</label>
+                                <input id="slow-response" type="number" class="form-control" min="0" step="1"
+                                    prop:value=move || config.with(|c| c.get("slowResponseMs").and_then(Value::as_f64).map(|v| v.to_string()).unwrap_or_default())
+                                    on:change=move |e| {
+                                        let v = event_target_value(&e).parse::<f64>().ok().filter(|v| *v > 0.0);
+                                        config.update(|c| match v {
+                                            Some(v) => { c.insert("slowResponseMs".into(), Value::from(v)); }
+                                            None => { c.remove("slowResponseMs"); }
+                                        });
+                                    }/>
+                                <div class="form-text">{move || t("slowResponseHelp")}</div>
+                            </div>
                             <Show when=move || !matches!(kind.get().as_str(), "push" | "group" | "manual")>
                                 {number("timeout", t("Request Timeout"), |m| m.timeout, |m, v| m.timeout = v, 0.0, "0.1")}
                             </Show>
