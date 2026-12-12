@@ -840,8 +840,41 @@ async fn notify_details(
             .map(|(title, slug)| serde_json::json!({"title": title, "url": format!("{base}/status/{slug}")}))
             .collect::<Vec<_>>()
             .into();
+        if beat.status == Status::Down
+            && let Some(token) = pause_link(db, monitor.id).await
+        {
+            out["pauseUrl"] = format!("{base}/pause/{token}").into();
+        }
     }
     out
+}
+
+/// A fresh single-use pause token for `monitor_id`, valid 7 days; only its SHA-256 is stored.
+async fn pause_link(db: &PgPool, monitor_id: i64) -> Option<String> {
+    use sha2::Digest;
+    let token: String = rand::random::<[u8; 32]>()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let hash: String = sha2::Sha256::digest(token.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let res = sqlx::query(
+        "WITH gone AS (DELETE FROM pause_links WHERE expires_at < now() - interval '1 day')
+         INSERT INTO pause_links (token_hash, monitor_id, expires_at) VALUES ($1, $2, now() + interval '7 days')",
+    )
+    .bind(hash)
+    .bind(monitor_id)
+    .execute(db)
+    .await;
+    match res {
+        Ok(_) => Some(token),
+        Err(e) => {
+            tracing::warn!("monitor {monitor_id}: cannot create a pause link: {e}");
+            None
+        }
+    }
 }
 
 /// A stored heartbeat by id, `None` when it is gone (pruned, monitor cleared).

@@ -6,6 +6,7 @@ mod maintenance;
 mod mcp_tools;
 mod monitors;
 mod notifications;
+mod pause_links;
 mod public_api;
 mod status_pages;
 mod system;
@@ -47,6 +48,7 @@ fn routes<A: Auth>() -> Router<AppState> {
         .merge(backup::routes::<A>())
         .merge(public_api::routes::<A>())
         .merge(cloudflared::routes::<A>())
+        .merge(pause_links::routes())
 }
 
 #[derive(Debug, thiserror::Error)]

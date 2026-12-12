@@ -664,6 +664,9 @@ pub fn render(ctx: &NotifyContext, subject_format: &str, prefix: &str) -> Mail {
     if let Some(l) = writeup_link(ctx, k, &name) {
         links.push(l);
     }
+    if let Some(u) = ctx.details.get("pauseUrl").and_then(Value::as_str) {
+        links.push((u.to_string(), "Pause or silence".into(), false));
+    }
 
     // Preheader: the line inbox lists show under the subject.
     let preheader = match (k, h) {
@@ -946,6 +949,13 @@ mod tests {
 
     #[test]
     fn down_mail() {
+        let mut c = ctx(Status::Down, true, "x");
+        c.details["pauseUrl"] = json!("https://status.example.com/pause/abc");
+        assert!(
+            render(&c, "", "")
+                .text
+                .contains("Pause or silence: https://status.example.com/pause/abc")
+        );
         let m = render(
             &ctx(Status::Down, true, "connect ECONNREFUSED 10.0.0.5:443"),
             "",
