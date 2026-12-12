@@ -914,10 +914,14 @@ async fn important_all_h<A: Auth>(
 /// in 24 h, and domains whose registration lapses within 60 days.
 async fn insights_h<A: Auth>(_: A, State(s): State<AppState>) -> Result<Json<serde_json::Value>> {
     let hour_ago: Vec<(i16, i64)> = sqlx::query_as(
-        "SELECT h.status, COUNT(*) FROM monitors m CROSS JOIN LATERAL (
+        // Monitors without a beat an hour ago (new ones) count with their current status: no false trend.
+        "SELECT COALESCE(h.status, n.status) AS st, COUNT(*) FROM monitors m
+         LEFT JOIN LATERAL (
              SELECT status FROM heartbeats WHERE monitor_id = m.id AND time <= now() - interval '1 hour'
-             ORDER BY time DESC LIMIT 1) h
-         WHERE m.active GROUP BY h.status",
+             ORDER BY time DESC LIMIT 1) h ON true
+         LEFT JOIN LATERAL (
+             SELECT status FROM heartbeats WHERE monitor_id = m.id ORDER BY time DESC LIMIT 1) n ON true
+         WHERE m.active AND COALESCE(h.status, n.status) IS NOT NULL GROUP BY st",
     )
     .fetch_all(&s.db)
     .await?;
@@ -942,13 +946,17 @@ async fn insights_h<A: Auth>(_: A, State(s): State<AppState>) -> Result<Json<ser
     let mut domains = Vec::new();
     if !soon.is_empty() {
         let mut conn = s.db.acquire().await?;
-        let all = list(&mut conn).await?;
+        let mut by_domain: std::collections::HashMap<String, Vec<i64>> =
+            soon.iter().map(|(d, _)| (d.clone(), Vec::new())).collect();
+        for m in list(&mut conn).await? {
+            if let Some(ids) =
+                ruptime_engine::domain_expiry::domain_of(&m).and_then(|d| by_domain.get_mut(&d))
+            {
+                ids.push(m.id);
+            }
+        }
         for (domain, expiry) in soon {
-            let ids: Vec<i64> = all
-                .iter()
-                .filter(|m| ruptime_engine::domain_expiry::domain_of(m).as_deref() == Some(&domain))
-                .map(|m| m.id)
-                .collect();
+            let ids = by_domain.remove(&domain).unwrap_or_default();
             domains.push(serde_json::json!({
                 "domain": domain,
                 "expiresOn": expiry,

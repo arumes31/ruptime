@@ -498,6 +498,13 @@ async fn heartbeat_queries_and_clearing() {
             && ins["flapping"].is_array()
             && ins["domains"].is_array()
     );
+    // Its beats are all recent, so it counts with its current status instead of being left out.
+    let h = &ins["statusHourAgo"];
+    let counted: i64 = ["down", "up", "pending", "maintenance"]
+        .iter()
+        .map(|k| h[k].as_i64().unwrap_or(0))
+        .sum();
+    assert!(counted >= 1, "{h}");
     let (_, health) = ctx.call("GET", "/api/engine/health", None).await;
     assert!(health["notificationQueue"].is_i64() && health["checksPerMinute"].is_u64());
 
