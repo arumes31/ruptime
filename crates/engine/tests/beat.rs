@@ -264,9 +264,10 @@ async fn retries_pending_down_resend_and_recovery() -> anyhow::Result<()> {
     assert!(
         matches!(rx.try_recv(), Ok(ruptime_core::LiveEvent::Heartbeat(h)) if h.id == b.id && h.id > 0)
     );
+    // Summaries are batched: the next one arrives within the batch interval.
     assert!(matches!(
-        rx.try_recv(),
-        Ok(ruptime_core::LiveEvent::Uptime(_))
+        tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv()).await,
+        Ok(Ok(ruptime_core::LiveEvent::Uptime(_)))
     ));
 
     beat_once(&state, &m, &mut ls).await?;

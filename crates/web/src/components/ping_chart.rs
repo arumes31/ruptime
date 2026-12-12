@@ -213,34 +213,42 @@ pub fn PingChart(monitor_id: i64) -> impl IntoView {
                 };
                 let g = geometry(&pts, from, to);
                 let ph = H - PAD_B - PAD_T;
-                let yticks = (0..=4).map(|i| {
+                // The SVG stretches to the width (preserveAspectRatio="none"), so text and dots sit in an
+                // HTML layer on top, placed in percent, and keep their shape at any size.
+                let at = |x: f64, y: f64| format!("left:{:.3}%;top:{:.3}%", x / W * 100.0, y / H * 100.0);
+                let grid = (0..=4).map(|i| {
+                    let y = PAD_T + ph - ph * f64::from(i) / 4.0;
+                    view! { <line x1=PAD_L x2=W y1=y y2=y class="grid"/> }
+                }).collect::<Vec<_>>();
+                let ylabels = (0..=4).map(|i| {
                     let v = g.max * f64::from(i) / 4.0;
                     let y = PAD_T + ph - ph * f64::from(i) / 4.0;
-                    view! {
-                        <line x1=PAD_L x2=W y1=y y2=y class="grid"/>
-                        <text x=PAD_L - 6.0 y=y + 4.0 text-anchor="end" class="axis">{format!("{v:.0}")}</text>
-                    }
+                    view! { <span class="axis y" style=at(PAD_L - 6.0, y)>{format!("{v:.0}")}</span> }
                 }).collect::<Vec<_>>();
-                let xticks = (0..=5).map(|i| {
+                let xlabels = (0..=5).map(|i| {
                     let ts = from + (to - from) * i / 5;
                     let x = PAD_L + (W - PAD_L) * i as f64 / 5.0;
-                    view! { <text x=x y=H - 4.0 text-anchor="middle" class="axis">{tick_label(ts, h)}</text> }
+                    view! { <span class="axis x" style=at(x, H)>{tick_label(ts, h)}</span> }
                 }).collect::<Vec<_>>();
+                let dots = g.dots.iter().map(|(x, y)| view! { <span class="dot" style=at(*x, *y)></span> }).collect::<Vec<_>>();
                 view! {
+                    <div class="ping-plot">
                     <svg class="ping-chart" viewBox=format!("0 0 {W} {H}") preserveAspectRatio="none" role="img"
                         aria-label=t("respTime")>
                         {g.down.iter().map(|(x, w)| view! { <rect x=*x y=PAD_T width=*w height=ph class="bar-down"/> }).collect::<Vec<_>>()}
                         {g.maint.iter().map(|(x, w)| view! { <rect x=*x y=PAD_T width=*w height=ph class="bar-maint"/> }).collect::<Vec<_>>()}
-                        {yticks}
-                        {xticks}
+                        {grid}
                         <path d=g.band.clone() class="band"/>
                         <path d=g.line.clone() class="line"/>
-                        {g.dots.iter().map(|(x, y)| view! { <circle cx=*x cy=*y r="3" class="dot"/> }).collect::<Vec<_>>()}
                         // Per-point hover areas; the native <title> tooltip shows the values.
                         {g.hits.iter().zip(&pts).map(|((x, w), p)| view! {
                             <rect x=*x y=PAD_T width=*w height=ph class="hit"><title>{point_title(p)}</title></rect>
                         }).collect::<Vec<_>>()}
                     </svg>
+                    {ylabels}
+                    {xlabels}
+                    {dots}
+                    </div>
                     {pts.is_empty().then(|| view! { <div class="chart-empty">{t("No data")}</div> })}
                 }
                 .into_any()
