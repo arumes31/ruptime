@@ -117,7 +117,7 @@ volumes: { db: {}, data: {} }
 | `RUPTIME_SSL_KEY` / `RUPTIME_SSL_CERT` | – | PEM files; serve HTTPS directly |
 | `RUPTIME_COOKIE_SECURE` | auto | Force `Secure` session cookies (detected automatically over HTTPS) |
 | `RUPTIME_INITIAL_ADMIN_USERNAME` / `_PASSWORD` | – | Create the first user at startup |
-| `RUPTIME_DB_POOL_MAX_CONNECTIONS` | `20` | Database pool size |
+| `RUPTIME_DB_POOL_MAX_CONNECTIONS` | `50` | Database pool size |
 | `RUPTIME_DISABLE_FRAME_SAMEORIGIN` | – | Allow embedding the UI in frames on other sites |
 | `RUPTIME_WS_ORIGIN_CHECK` | – | `bypass` disables the WebSocket Origin check |
 | `RUPTIME_DISABLE_LEAK_PWD_CHECK` | – | Skip the Have I Been Pwned password check |

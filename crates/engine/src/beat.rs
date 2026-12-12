@@ -1,5 +1,5 @@
 //! One monitor check cycle (upstream `Monitor.start()` / `beat()`), driven by `crate::run`.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration as StdDuration;
 
@@ -254,13 +254,30 @@ async fn children_statuses(
     Ok((statuses, names, paused))
 }
 
-/// All settings as one map (upstream keys).
+/// All settings as one map (upstream keys), read at most every [`SETTINGS_TTL`]: every check needs
+/// them, and one query per check adds up with thousands of monitors.
+/// shortcut: a changed setting reaches checks within 5 s; invalidate on save if that ever matters.
 async fn load_settings(db: &PgPool) -> anyhow::Result<JsonMap> {
+    static CACHE: Mutex<Option<(std::time::Instant, JsonMap)>> = Mutex::new(None);
+    if let Ok(c) = CACHE.lock()
+        && let Some((at, map)) = c.as_ref()
+        && at.elapsed() < SETTINGS_TTL
+    {
+        return Ok(map.clone());
+    }
     let rows: Vec<(String, Value)> = sqlx::query_as("SELECT key, value FROM settings")
         .fetch_all(db)
         .await?;
-    Ok(rows.into_iter().collect())
+    let map: JsonMap = rows.into_iter().collect();
+    if let Ok(mut c) = CACHE.lock() {
+        *c = Some((std::time::Instant::now(), map.clone()));
+    }
+    Ok(map)
 }
+
+const SETTINGS_TTL: StdDuration = StdDuration::from_secs(5);
+/// Live uptime summaries are sent in batches this often instead of after every beat.
+const UPTIME_BATCH: StdDuration = StdDuration::from_secs(2);
 
 /// The monitor's proxy; an inactive proxy is not used (upstream `proxy && proxy.active`).
 async fn load_proxy(db: &PgPool, id: i64) -> anyhow::Result<Option<Proxy>> {
@@ -322,6 +339,34 @@ pub(crate) fn http_client(
     monitor: &Monitor,
     proxy: Option<&Proxy>,
 ) -> anyhow::Result<reqwest::Client> {
+    // Built once per distinct setting and shared (a reqwest client is a cheap handle to a pool);
+    // building one per check loads the TLS roots every time.
+    static CLIENTS: OnceLock<Mutex<HashMap<String, reqwest::Client>>> = OnceLock::new();
+    let key = format!(
+        "{}|{}|{:?}",
+        monitor.timeout,
+        monitor.ignore_tls,
+        proxy.map(|p| (
+            &p.protocol,
+            &p.host,
+            p.port,
+            p.auth,
+            &p.username,
+            &p.password
+        ))
+    );
+    let clients = CLIENTS.get_or_init(Default::default);
+    if let Some(c) = clients.lock().ok().and_then(|m| m.get(&key).cloned()) {
+        return Ok(c);
+    }
+    let client = build_http_client(monitor, proxy)?;
+    if let Ok(mut m) = clients.lock() {
+        m.insert(key, client.clone());
+    }
+    Ok(client)
+}
+
+fn build_http_client(monitor: &Monitor, proxy: Option<&Proxy>) -> anyhow::Result<reqwest::Client> {
     let mut b = reqwest::Client::builder()
         .user_agent(ruptime_plugin::notify_util::USER_AGENT)
         .timeout(StdDuration::from_secs_f64(monitor.timeout.max(0.001)))
@@ -997,19 +1042,54 @@ async fn store(state: &AppState, bean: &mut Heartbeat) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Broadcast the stored beat and the monitor's fresh uptime summary.
+/// Broadcast the stored beat; the monitor's fresh uptime summary follows within [`UPTIME_BATCH`].
 async fn emit(state: &AppState, bean: &Heartbeat) {
     let _ = state.events.send(LiveEvent::Heartbeat(bean.clone()));
     // The summary is several queries: skip it while nobody listens.
     if state.events.receiver_count() == 0 {
         return;
     }
-    match crate::uptime::summary(&state.db, bean.monitor_id).await {
-        Ok(s) => {
-            let _ = state.events.send(LiveEvent::Uptime(s));
-        }
-        Err(e) => tracing::warn!("monitor {}: uptime summary: {e:#}", bean.monitor_id),
+    // Monitors with a new beat, per app state (its event channel), until the batch is sent.
+    type Dirty = Vec<(tokio::sync::broadcast::Sender<LiveEvent>, HashSet<i64>)>;
+    static DIRTY: Mutex<Dirty> = Mutex::new(Vec::new());
+    let Ok(mut dirty) = DIRTY.lock() else {
+        return;
+    };
+    if let Some((_, ids)) = dirty
+        .iter_mut()
+        .find(|(tx, _)| tx.same_channel(&state.events))
+    {
+        ids.insert(bean.monitor_id);
+        return; // a flush is already scheduled
     }
+    dirty.push((state.events.clone(), HashSet::from([bean.monitor_id])));
+    drop(dirty);
+    let state = state.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(UPTIME_BATCH).await;
+        let ids: Vec<i64> = DIRTY
+            .lock()
+            .ok()
+            .and_then(|mut d| {
+                let at = d
+                    .iter()
+                    .position(|(tx, _)| tx.same_channel(&state.events))?;
+                Some(d.swap_remove(at).1)
+            })
+            .into_iter()
+            .flatten()
+            .collect();
+        for chunk in ids.chunks(500) {
+            match crate::uptime::summary_many(&state.db, chunk).await {
+                Ok(list) => {
+                    for s in list {
+                        let _ = state.events.send(LiveEvent::Uptime(s.uptime));
+                    }
+                }
+                Err(e) => tracing::warn!("uptime summaries: {e:#}"),
+            }
+        }
+    });
 }
 
 /// Next scheduled check per running monitor (upstream `monitor.nextHeartbeatTime`), read by `process_push`.
@@ -1373,32 +1453,41 @@ pub async fn beat_once(
             monitor.name,
             bean.ping
         ),
-        Status::Pending => tracing::warn!(
-            "Monitor #{} '{}': Pending: {} | Max retries: {} | Retry: {} | Retry Interval: {} seconds | Type: {}",
-            monitor.id,
-            monitor.name,
-            bean.msg,
-            monitor.max_retries,
-            ls.retries,
-            interval,
-            monitor.kind
-        ),
-        Status::Maintenance => tracing::warn!(
-            "Monitor #{} '{}': Under Maintenance | Type: {}",
-            monitor.id,
-            monitor.name,
-            monitor.kind
-        ),
-        Status::Down => tracing::warn!(
-            "Monitor #{} '{}': Failing: {} | Interval: {} seconds | Type: {} | Down Count: {} | Resend Interval: {}",
-            monitor.id,
-            monitor.name,
-            bean.msg,
-            interval,
-            monitor.kind,
-            bean.down_count,
-            monitor.resend_interval
-        ),
+        status => {
+            let line = match status {
+                Status::Pending => format!(
+                    "Monitor #{} '{}': Pending: {} | Max retries: {} | Retry: {} | Retry Interval: {} seconds | Type: {}",
+                    monitor.id,
+                    monitor.name,
+                    bean.msg,
+                    monitor.max_retries,
+                    ls.retries,
+                    interval,
+                    monitor.kind
+                ),
+                Status::Maintenance => format!(
+                    "Monitor #{} '{}': Under Maintenance | Type: {}",
+                    monitor.id, monitor.name, monitor.kind
+                ),
+                _ => format!(
+                    "Monitor #{} '{}': Failing: {} | Interval: {} seconds | Type: {} | Down Count: {} | Resend Interval: {}",
+                    monitor.id,
+                    monitor.name,
+                    bean.msg,
+                    interval,
+                    monitor.kind,
+                    bean.down_count,
+                    monitor.resend_interval
+                ),
+            };
+            // A warning when the state changes; repeats of the same state only at debug level, so
+            // thousands of failing monitors do not flood the log every interval.
+            if bean.important {
+                tracing::warn!("{line}");
+            } else {
+                tracing::debug!("{line}");
+            }
+        }
     }
 
     let time = bean.time;

@@ -493,7 +493,7 @@ struct SeenChain {
 /// invalid chain through only when `ignore_tls` is on.
 #[derive(Debug)]
 pub struct ChainRecorder {
-    inner: rustls_platform_verifier::Verifier,
+    inner: std::sync::Arc<rustls_platform_verifier::Verifier>,
     host: String,
     ignore_tls: bool,
     seen: Mutex<Option<SeenChain>>,
@@ -569,12 +569,31 @@ pub fn recording_tls_config(
 ) -> anyhow::Result<(rustls::ClientConfig, std::sync::Arc<ChainRecorder>)> {
     use rustls::pki_types::CertificateDer;
     use rustls::pki_types::pem::PemObject;
-    let extra_roots = match cfg_str(cfg, "tlsCa") {
-        Some(ca) => CertificateDer::pem_slice_iter(ca.as_bytes()).collect::<Result<Vec<_>, _>>()?,
-        None => vec![],
+    // The platform verifier loads the system roots on first use: share one across checks without a
+    // custom CA instead of reading the CA bundle on every check.
+    static SHARED: std::sync::OnceLock<std::sync::Arc<rustls_platform_verifier::Verifier>> =
+        std::sync::OnceLock::new();
+    let inner = match cfg_str(cfg, "tlsCa") {
+        Some(ca) => {
+            let extra =
+                CertificateDer::pem_slice_iter(ca.as_bytes()).collect::<Result<Vec<_>, _>>()?;
+            std::sync::Arc::new(rustls_platform_verifier::Verifier::new_with_extra_roots(
+                extra,
+                provider(),
+            )?)
+        }
+        None => match SHARED.get() {
+            Some(v) => v.clone(),
+            None => {
+                let v = std::sync::Arc::new(
+                    rustls_platform_verifier::Verifier::new_with_extra_roots(vec![], provider())?,
+                );
+                SHARED.get_or_init(|| v).clone()
+            }
+        },
     };
     let recorder = std::sync::Arc::new(ChainRecorder {
-        inner: rustls_platform_verifier::Verifier::new_with_extra_roots(extra_roots, provider())?,
+        inner,
         // rustls names an IPv6 host without the URL's brackets
         host: host.trim_matches(['[', ']']).to_string(),
         ignore_tls,
