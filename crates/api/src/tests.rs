@@ -507,6 +507,15 @@ async fn heartbeat_queries_and_clearing() {
     assert!(counted >= 1, "{h}");
     let (_, health) = ctx.call("GET", "/api/engine/health", None).await;
     assert!(health["notificationQueue"].is_i64() && health["checksPerMinute"].is_u64());
+    // The web UI's compact form: same beats, no monitor id, default fields left out.
+    let (_, slim) = ctx
+        .call("GET", "/api/heartbeats/latest?limit=3&compact=true", None)
+        .await;
+    let slim = slim[id.to_string()].as_array().expect("compact beats");
+    assert_eq!(slim.len(), 3);
+    assert_eq!(slim[2]["id"], mine[2]["id"]);
+    assert_eq!(slim[2]["time"], mine[2]["time"]);
+    assert!(slim[2].get("monitor_id").is_none());
 
     ctx.call("DELETE", &format!("/api/monitors/{id}/events"), None)
         .await;
