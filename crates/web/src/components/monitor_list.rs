@@ -97,6 +97,97 @@ pub fn shown_ids(
     Some(shown)
 }
 
+/// One rendered row of the list: the group tree flattened in display order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub m: Monitor,
+    pub depth: usize,
+    pub has_kids: bool,
+    /// Offset from the top of the list and height, in px.
+    pub top: u32,
+    pub height: u32,
+}
+
+/// Row height in px for the heartbeat bar theme ("normal", "bottom", "none"), matching style.css:
+/// the item (43 px, 65 with the bar below, +27 for the one-line tag row) plus .25rem padding above and below.
+/// `scale`: the root font size / 16, so a larger browser font gets taller rows.
+pub fn row_height(theme: &str, m: &Monitor, scale: f64) -> u32 {
+    let item = if theme == "bottom" { 65 } else { 43 };
+    let px = item + if m.tags.is_empty() { 0 } else { 27 } + 8;
+    (f64::from(px) * scale).round() as u32
+}
+
+/// Root font size relative to the 16 px the row heights assume.
+fn font_scale() -> f64 {
+    web_sys::window()
+        .and_then(|w| {
+            let root = w.document()?.document_element()?;
+            let size = w
+                .get_computed_style(&root)
+                .ok()??
+                .get_property_value("font-size")
+                .ok()?;
+            size.trim_end_matches("px").parse::<f64>().ok()
+        })
+        .map_or(1.0, |px| (px / 16.0).max(0.5))
+}
+
+/// Changes when anything shown in a monitor's row changes, so only that row is rebuilt.
+fn fingerprint(m: &Monitor) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(m).unwrap_or_default().hash(&mut h);
+    h.finish()
+}
+
+/// Rows to show: depth-first from the roots, skipping collapsed groups' children and, with a filter,
+/// everything not in `shown` (a hidden group has no shown children, see `shown_ids`).
+pub fn flatten(
+    kids: &Children,
+    collapsed: &HashSet<i64>,
+    shown: Option<&HashSet<i64>>,
+    height: &dyn Fn(&Monitor) -> u32,
+) -> Vec<Row> {
+    type Ctx<'a> = (
+        &'a Children,
+        &'a HashSet<i64>,
+        Option<&'a HashSet<i64>>,
+        &'a dyn Fn(&Monitor) -> u32,
+    );
+    fn walk(parent: Option<i64>, depth: usize, a: Ctx, out: &mut Vec<Row>, top: &mut u32) {
+        let (kids, collapsed, shown, height) = a;
+        for m in kids.get(&parent).into_iter().flatten() {
+            if shown.is_some_and(|s| !s.contains(&m.id)) {
+                continue;
+            }
+            let has_kids =
+                m.kind == "group" && kids.get(&Some(m.id)).is_some_and(|c| !c.is_empty());
+            let h = height(m);
+            out.push(Row {
+                m: m.clone(),
+                depth,
+                has_kids,
+                top: *top,
+                height: h,
+            });
+            *top += h;
+            if has_kids && !collapsed.contains(&m.id) {
+                walk(Some(m.id), depth + 1, a, out, top);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(None, 0, (kids, collapsed, shown, height), &mut out, &mut 0);
+    out
+}
+
+/// Index range of `rows` that intersects the viewport `[top, top + height)`, widened by `overscan` rows.
+pub fn window(rows: &[Row], top: f64, height: f64, overscan: usize) -> (usize, usize) {
+    let a = rows.partition_point(|r| f64::from(r.top + r.height) <= top);
+    let b = rows.partition_point(|r| f64::from(r.top) < top + height);
+    (a.saturating_sub(overscan), (b + overscan).min(rows.len()))
+}
+
 fn load_collapsed() -> HashSet<i64> {
     // Upstream stores {"monitor_<id>": true} in localStorage "monitorCollapsed".
     state::local_get("monitorCollapsed")
@@ -259,15 +350,15 @@ pub(crate) fn init() {
     LIST.with(|_| ());
 }
 
-fn item(
-    m: Monitor,
-    depth: usize,
-    kids: StoredValue<Children>,
-    ctx: ListCtx,
-    current: Memo<Option<i64>>,
-    shown: Memo<Option<HashSet<i64>>>,
-) -> AnyView {
+fn item(r: Row, ctx: ListCtx, current: Memo<Option<i64>>, bar_theme: &str) -> AnyView {
     let s = state::app();
+    let Row {
+        m,
+        depth,
+        has_kids,
+        height,
+        ..
+    } = r;
     let id = m.id;
     let is_group = m.kind == "group";
     // Memos so only the monitor whose data changed re-renders. Beats are only appended, so the cheap
@@ -285,20 +376,7 @@ fn item(
     });
     let last_status = Memo::new(move |_| beats.with(|b| b.last().map(|b| b.status)));
     let uptime = Memo::new(move |_| s.uptime.with(|u| u.get(&id).map(|u| u.uptime_24h)));
-    // Rows are built once and hidden by the filter, so typing in the search box does not rebuild them.
-    let hidden = move || shown.with(|v| v.as_ref().is_some_and(|v| !v.contains(&id)));
-    let child_rows = move || {
-        if !is_group || ctx.collapsed.with(|c| c.contains(&id)) {
-            return Vec::new();
-        }
-        kids.with_value(|k| k.get(&Some(id)).cloned().unwrap_or_default())
-            .into_iter()
-            .map(|c| item(c, depth + 1, kids, ctx, current, shown))
-            .collect::<Vec<_>>()
-    };
     let href = format!("/dashboard/{id}");
-    // Appearance setting (upstream heartbeatBarTheme): "normal" = bar beside the name, "bottom" = below, "none" = hidden.
-    let bar_theme = state::local_get("heartbeatBarTheme").unwrap_or_else(|| "normal".into());
     let link_class = if bar_theme == "normal" {
         "monitor-link bar-normal"
     } else {
@@ -307,7 +385,7 @@ fn item(
     let show_bar = bar_theme != "none";
     let aria = m.name.clone();
     view! {
-        <div class="monitor-item-wrap" class:filtered-out=hidden>
+        <div class="monitor-item-wrap" style=format!("height:{height}px")>
             <div class="monitor-item" class:active=move || current.get() == Some(id) class:disabled=!m.active
                 class:drag-over=move || ctx.drag_over.get() == Some(id)
                 style=format!("padding-left:{}px", 8 + depth * 20)
@@ -346,7 +424,7 @@ fn item(
                         }/>
                 </Show>
                 // As upstream (`hasChildren`): an empty group has no collapse toggle.
-                {(is_group && kids.with_value(|k| k.get(&Some(id)).is_some_and(|c| !c.is_empty()))).then(|| view! {
+                {has_kids.then(|| view! {
                     <button type="button" class="btn-icon collapse-btn"
                         title=move || if ctx.collapsed.with(|c| c.contains(&id)) { t("Expand") } else { t("Collapse") }
                         on:click=move |_| ctx.collapsed.update(|c| { if !c.remove(&id) { c.insert(id); } save_collapsed(c); })>
@@ -366,7 +444,6 @@ fn item(
                     {show_bar.then(|| view! { <HeartbeatBar small=true beats=beats/> })}
                 </A>
             </div>
-            {child_rows}
         </div>
     }
     .into_any()
@@ -429,14 +506,85 @@ pub fn MonitorList() -> impl IntoView {
         ctx.filter
             .with(|f| s.monitors.with(|ms| shown_ids(ms, &last, f)))
     });
-    let rows = move || {
+    // Appearance setting (upstream heartbeatBarTheme): "normal" = bar beside the name, "bottom" = below, "none" = hidden.
+    let bar_theme =
+        StoredValue::new(state::local_get("heartbeatBarTheme").unwrap_or_else(|| "normal".into()));
+    let scale = RwSignal::new(font_scale());
+    let flat = Memo::new(move |_| {
         let kids = s.monitors.with(children_by_parent);
-        let roots = kids.get(&None).cloned().unwrap_or_default();
-        let kids = StoredValue::new(kids);
-        roots
-            .into_iter()
-            .map(|m| item(m, 0, kids, ctx, current, shown))
-            .collect::<Vec<_>>()
+        let k = scale.get();
+        let height = |m: &Monitor| bar_theme.with_value(|t| row_height(t, m, k));
+        ctx.collapsed
+            .with(|c| shown.with(|sh| flatten(&kids, c, sh.as_ref(), &height)))
+    });
+    // Only the rows in view (plus a margin) are in the DOM; thousands of monitors stay fast.
+    let list_ref = NodeRef::<leptos::html::Div>::new();
+    let scroll_top = RwSignal::new(0.0);
+    let view_height = RwSignal::new(1200.0);
+    // A queued frame can run after the list is gone: `try_` skips a disposed node ref.
+    let measure = move || {
+        if let Some(el) = list_ref.try_get_untracked().flatten() {
+            scroll_top.set(f64::from(el.scroll_top()));
+            view_height.set(f64::from(el.client_height()));
+        }
+    };
+    Effect::new(move |_| {
+        // Opening the filter or selection panel shrinks the list without a scroll or resize event.
+        ctx.show_filter.track();
+        ctx.select_mode.track();
+        if list_ref.get().is_some() {
+            request_animation_frame(measure);
+        }
+    });
+    let resize = window_event_listener(leptos::ev::resize, move |_| {
+        // Browser zoom and font changes also fire resize.
+        let k = font_scale();
+        if scale.get_untracked() != k {
+            scale.set(k);
+        }
+        measure();
+    });
+    // A dragged row that scrolls out is unmounted and never gets its dragend; the mouse moving again
+    // (no mouse events fire during a drag) or a drop anywhere ends the drag instead.
+    let end_drag = move || {
+        if ctx.dragging.get_untracked().is_some() {
+            ctx.dragging.set(None);
+            ctx.drag_over.set(None);
+        }
+    };
+    let moved = window_event_listener(leptos::ev::mousemove, move |_| end_drag());
+    let dropped = window_event_listener(leptos::ev::drop, move |_| end_drag());
+    on_cleanup(move || {
+        resize.remove();
+        moved.remove();
+        dropped.remove();
+    });
+    let span =
+        Memo::new(move |_| flat.with(|rows| window(rows, scroll_top.get(), view_height.get(), 10)));
+    let pad_top = move || {
+        let (a, _) = span.get();
+        flat.with(|r| r.get(a).map_or(0, |r| r.top))
+    };
+    let pad_bottom = move || {
+        let (_, b) = span.get();
+        flat.with(|r| {
+            let total = r.last().map_or(0, |l| l.top + l.height);
+            total - r.get(b).map_or(total, |r| r.top)
+        })
+    };
+    let rows = move || {
+        view! {
+            <div style=move || format!("height:{}px", pad_top())></div>
+            <For
+                each=move || {
+                    let (a, b) = span.get();
+                    flat.with(|r| r[a..b].iter().map(|r| (r.clone(), fingerprint(&r.m))).collect::<Vec<_>>())
+                }
+                key=|(r, f)| (r.m.id, r.depth, r.has_kids, r.height, *f)
+                children=move |(r, _)| bar_theme.with_value(|t| item(r, ctx, current, t))
+            />
+            <div style=move || format!("height:{}px", pad_bottom())></div>
+        }
     };
 
     let run_bulk = move |action: &'static str| {
@@ -601,7 +749,7 @@ pub fn MonitorList() -> impl IntoView {
                     </div>
                 </Show>
             </div>
-            <div class="monitor-list">
+            <div class="monitor-list" node_ref=list_ref on:scroll=move |_| measure()>
                 // Shown while a grouped monitor is dragged: drop here to take it out of its group.
                 <Show when=move || ctx.dragging.get().is_some_and(|d| s.monitors.with(|m| m.get(&d).is_some_and(|m| m.parent_id.is_some())))>
                     <div class="root-drop" class:drag-over=move || ctx.drag_over.get() == Some(0)
@@ -642,6 +790,45 @@ mod tests {
             active,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn flatten_and_window() {
+        let ms: BTreeMap<i64, Monitor> = [
+            mon(1, "g", None, "group", true),
+            mon(2, "a", Some(1), "http", true),
+            mon(3, "b", Some(1), "http", true),
+            mon(4, "c", None, "http", true),
+            mon(5, "empty", None, "group", true),
+        ]
+        .into_iter()
+        .map(|m| (m.id, m))
+        .collect();
+        let kids = children_by_parent(&ms);
+        let h = |_: &Monitor| 10;
+        let ids = |r: &[Row]| {
+            r.iter()
+                .map(|r| (r.m.id, r.depth, r.top))
+                .collect::<Vec<_>>()
+        };
+        let all = flatten(&kids, &HashSet::new(), None, &h);
+        assert_eq!(
+            ids(&all),
+            [(4, 0, 0), (5, 0, 10), (1, 0, 20), (2, 1, 30), (3, 1, 40)]
+        );
+        assert!(
+            all[2].has_kids && !all[1].has_kids,
+            "an empty group has no toggle"
+        );
+        let folded = flatten(&kids, &HashSet::from([1]), None, &h);
+        assert_eq!(ids(&folded), [(4, 0, 0), (5, 0, 10), (1, 0, 20)]);
+        let only = flatten(&kids, &HashSet::new(), Some(&HashSet::from([1, 3])), &h);
+        assert_eq!(ids(&only), [(1, 0, 0), (3, 1, 10)]);
+        // Viewport 15..35 touches rows 1..=3; overscan widens and clamps.
+        assert_eq!(window(&all, 15.0, 20.0, 0), (1, 4));
+        assert_eq!(window(&all, 15.0, 20.0, 2), (0, 5));
+        assert_eq!(window(&all, 500.0, 20.0, 1), (4, 5));
+        assert_eq!(window(&[], 0.0, 20.0, 3), (0, 0));
     }
 
     #[test]
