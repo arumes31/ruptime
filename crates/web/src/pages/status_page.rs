@@ -2,6 +2,8 @@
 //! OWNER: web-admin agent.
 use std::time::Duration;
 
+use wasm_bindgen::JsCast;
+
 use crate::api;
 use crate::components::admin::common::{Overall, PlainText, overall_status};
 use crate::components::format::fmt_datetime;
@@ -69,11 +71,28 @@ fn set_document_theme(theme: &str, accent: Option<&str>) {
             "light" | "dark" | "contrast" => el.set_attribute("data-theme", theme),
             _ => el.remove_attribute("data-theme"),
         };
-        // The server only stores "#rrggbb" accents.
-        let _ = match accent {
-            Some(c) => el.set_attribute("style", &format!("--primary:{c}")),
-            None => el.remove_attribute("style"),
-        };
+        // The server only stores "#rrggbb" accents; text on them is black or white by luminance.
+        let style = el.unchecked_ref::<web_sys::HtmlElement>().style();
+        match accent {
+            Some(c) => {
+                let _ = style.set_property("--primary", c);
+                let _ = style.set_property("--primary-text", on_accent(c));
+            }
+            None => {
+                let _ = style.remove_property("--primary");
+                let _ = style.remove_property("--primary-text");
+            }
+        }
+    }
+}
+
+/// Readable text colour on a "#rrggbb" background.
+fn on_accent(c: &str) -> &'static str {
+    let ch = |i: usize| u8::from_str_radix(c.get(i..i + 2).unwrap_or("00"), 16).unwrap_or(0) as f64;
+    if 0.299 * ch(1) + 0.587 * ch(3) + 0.114 * ch(5) > 150.0 {
+        "#0b2e17"
+    } else {
+        "#ffffff"
     }
 }
 
@@ -735,6 +754,12 @@ fn monitor_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accent_text_is_readable() {
+        assert_eq!(on_accent("#5cdd8b"), "#0b2e17");
+        assert_eq!(on_accent("#1a2b3c"), "#ffffff");
+    }
 
     fn cfg(ty: &str, id: &str, url: Option<&str>) -> Config {
         Config {

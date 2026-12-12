@@ -190,10 +190,15 @@ pub(crate) async fn insert(conn: &mut PgConnection, title: &str, slug: &str) -> 
 
 /// Validate a logo: data URLs must be PNG (upstream "Only allowed PNG logo."). Stored inline as the data URL.
 /// Theme is one of the known presets; the accent a "#rrggbb" colour (it lands in a style attribute).
-fn check_look(sp: &StatusPage) -> Result<()> {
-    if !matches!(sp.theme.as_str(), "auto" | "light" | "dark" | "contrast") {
-        return Err(bad("Invalid theme"));
+/// Unknown themes (from imports or old backups) are stored as "auto" instead of failing the save.
+fn theme(sp: &StatusPage) -> &str {
+    match sp.theme.as_str() {
+        t @ ("light" | "dark" | "contrast") => t,
+        _ => "auto",
     }
+}
+
+fn check_look(sp: &StatusPage) -> Result<()> {
     if let Some(c) = &sp.accent_color
         && !(c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|ch| ch.is_ascii_hexdigit()))
     {
@@ -264,7 +269,7 @@ pub(crate) async fn save_content(conn: &mut PgConnection, id: i64, sp: &StatusPa
     .bind(&sp.title)
     .bind(&sp.description)
     .bind(&sp.icon)
-    .bind(&sp.theme)
+    .bind(theme(sp))
     .bind(sp.published)
     .bind(sp.show_tags)
     .bind(sp.show_powered_by)
