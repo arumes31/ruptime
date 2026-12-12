@@ -445,6 +445,7 @@ h5.settings-subheading { margin-top: 0; padding-top: 1.5rem; border-top: 1px sol
 .engine-pill .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--primary); }
 .engine-pill.warn .dot { background: var(--warning); }
 .engine-pill.bad .dot { background: var(--danger); }
+.engine-pill.unknown .dot { background: var(--muted); }
 /* monitor list: meta row, search suggestions, filter counts, hover actions, pins, tints, empty result */
 .list-meta { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-top: .5rem; font-size: .85rem; }
 .list-meta .btn-sm { padding: .1rem .5rem; font-size: .75rem; }

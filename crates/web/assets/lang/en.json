@@ -1844,5 +1844,7 @@
     "sinceHourAgo": "Change since an hour ago",
     "allGroups": "All groups",
     "allTime": "All time",
-    "Period": "Period"
+    "Period": "Period",
+    "engineUnavailable": "Engine status unavailable (last reading below)",
+    "insightsUnavailable": "Could not load this right now."
 }

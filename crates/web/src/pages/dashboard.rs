@@ -178,6 +178,8 @@ fn DashboardHome() -> impl IntoView {
         insights_tick.track();
         async move { api::get::<Insights>("/api/dashboard/insights").await.ok() }
     });
+    // A failed request says so instead of showing "nothing found".
+    let insights_failed = Signal::derive(move || matches!(insights.get(), Some(None)));
     let insights = Signal::derive(move || insights.get().flatten());
     let name = move |id: i64| {
         s.monitors.with(|m| {
@@ -308,7 +310,7 @@ fn DashboardHome() -> impl IntoView {
                         insights.get().map(|i| i.flapping).unwrap_or_default().into_iter()
                             .map(|f| (f.monitor_id, name(f.monitor_id), tn("changesCount", f.changes), "bg-warning"))
                             .collect(),
-                        "noFlapping",
+                        if insights_failed.get() { "insightsUnavailable" } else { "noFlapping" },
                     )}
                 </div>
                 <div class="shadow-box widget">
@@ -330,7 +332,7 @@ fn DashboardHome() -> impl IntoView {
                                 Some((id, d.domain, tn("days", d.days_remaining), class))
                             })
                             .collect(),
-                        "noDomainsExpiring",
+                        if insights_failed.get() { "insightsUnavailable" } else { "noDomainsExpiring" },
                     )}
                 </div>
             </div>

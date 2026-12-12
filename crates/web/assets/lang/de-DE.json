@@ -1963,5 +1963,7 @@
     "sinceHourAgo": "Änderung seit einer Stunde",
     "allGroups": "Alle Gruppen",
     "allTime": "Gesamter Zeitraum",
-    "Period": "Zeitraum"
+    "Period": "Zeitraum",
+    "engineUnavailable": "Engine-Status nicht verfügbar (letzter Stand unten)",
+    "insightsUnavailable": "Konnte gerade nicht geladen werden."
 }
