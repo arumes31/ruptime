@@ -67,7 +67,17 @@ pub fn parse_query(q: &str) -> Vec<Term> {
         .filter_map(|tok| {
             let lower = tok.to_lowercase();
             // A picked key suggestion without its value yet filters nothing (instead of everything).
-            if matches!(lower.as_str(), "status:" | "is:" | "tag:" | "type:" | "latency>" | "latency<" | "uptime>" | "uptime<") {
+            if matches!(
+                lower.as_str(),
+                "status:"
+                    | "is:"
+                    | "tag:"
+                    | "type:"
+                    | "latency>"
+                    | "latency<"
+                    | "uptime>"
+                    | "uptime<"
+            ) {
                 return None;
             }
             if let Some((k, v)) = lower.split_once(':') {
@@ -77,8 +87,8 @@ pub fn parse_query(q: &str) -> Vec<Term> {
                             return Some(Term::Status(st));
                         }
                     }
-                    "tag" if !v.is_empty() => return Some(Term::Tag(v.into()),
-                    "type" if !v.is_empty() => return Some(Term::Type(v.into()),
+                    "tag" if !v.is_empty() => return Some(Term::Tag(v.into())),
+                    "type" if !v.is_empty() => return Some(Term::Type(v.into())),
                     _ => {}
                 }
             }
@@ -1306,7 +1316,10 @@ mod tests {
             parse_query("status:nope"),
             [Term::Word("status:nope".into())]
         );
-        assert_eq!(parse_query("api status: latency>"), [Term::Word("api".into())]);
+        assert_eq!(
+            parse_query("api status: latency>"),
+            [Term::Word("api".into())]
+        );
         let types = ["http".to_string(), "dns".to_string()];
         let tags = ["Prod".to_string()];
         assert_eq!(suggestions("st", &types, &tags), ["status:"]);
