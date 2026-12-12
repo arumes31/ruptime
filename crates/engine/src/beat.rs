@@ -523,10 +523,12 @@ async fn send_notification(state: &AppState, first: bool, monitor: &Monitor, bea
     if first && beat.status != Status::Down {
         return;
     }
-    let text = if beat.status == Status::Up {
-        "✅ Up"
-    } else {
-        "🔴 Down"
+    let text = match (beat.notice, beat.status) {
+        (Some("slow"), _) => "🐢 Slow",
+        (Some("fast"), _) => "✅ Normal",
+        (_, Status::Pending) => "🟡 Pending",
+        (_, Status::Up) => "✅ Up",
+        _ => "🔴 Down",
     };
     let msg = format!("[{}] [{text}] {}", monitor.name, beat.msg);
     let mut hb = beat.clone();

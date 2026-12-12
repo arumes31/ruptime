@@ -221,6 +221,11 @@ pub(crate) async fn save(conn: &mut PgConnection, m: &Maintenance, id: Option<i6
     .fetch_optional(&mut *conn)
     .await?
     .ok_or_else(|| not_found("Maintenance not found"))?;
+    // A moved window is announced again (its earlier announcement no longer holds).
+    sqlx::query("DELETE FROM maintenance_notices WHERE maintenance_id = $1 AND ended_at IS NULL AND slot_start > now()")
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
     sqlx::query("DELETE FROM monitor_maintenance WHERE maintenance_id = $1")
         .bind(id)
         .execute(&mut *conn)

@@ -8,3 +8,6 @@ CREATE TABLE maintenance_notices (
     ended_at TIMESTAMPTZ,
     PRIMARY KEY (maintenance_id, slot_start)
 );
+
+-- Retries keep the kind of an engine-written notice (flapping, stable, slow, fast).
+ALTER TABLE notification_queue ADD COLUMN notice TEXT;

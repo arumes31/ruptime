@@ -25,8 +25,8 @@ pub(crate) async fn enqueue(
     err: &anyhow::Error,
 ) {
     let res = sqlx::query(
-        "INSERT INTO notification_queue (notification_id, monitor_id, heartbeat_id, msg, last_error, next_try, heartbeat_msg)
-         VALUES ($1, $2, NULLIF($3, 0), $4, $5, $6, $7)",
+        "INSERT INTO notification_queue (notification_id, monitor_id, heartbeat_id, msg, last_error, next_try, heartbeat_msg, notice)
+         VALUES ($1, $2, NULLIF($3, 0), $4, $5, $6, $7, $8)",
     )
     .bind(notification_id)
     .bind(monitor_id)
@@ -35,6 +35,7 @@ pub(crate) async fn enqueue(
     .bind(format!("{err:#}"))
     .bind(Utc::now() + backoff(1))
     .bind(&beat.msg)
+    .bind(beat.notice)
     .execute(db)
     .await;
     if let Err(e) = res {
@@ -77,7 +78,7 @@ pub(crate) async fn run(state: AppState) {
 
 async fn retry_due(state: &AppState) -> anyhow::Result<()> {
     let rows = sqlx::query(
-        "SELECT id, notification_id, monitor_id, heartbeat_id, msg, attempts, created_at, heartbeat_msg
+        "SELECT id, notification_id, monitor_id, heartbeat_id, msg, attempts, created_at, heartbeat_msg, notice
          FROM notification_queue WHERE next_try <= now() ORDER BY id LIMIT 50",
     )
     .fetch_all(&state.db)
@@ -162,6 +163,13 @@ async fn retry_due(state: &AppState) -> anyhow::Result<()> {
             if let Some(sent) = r.try_get::<Option<String>, _>("heartbeat_msg")? {
                 hb.msg = sent;
             }
+            hb.notice = match r.try_get::<Option<String>, _>("notice")?.as_deref() {
+                Some("flapping") => Some("flapping"),
+                Some("stable") => Some("stable"),
+                Some("slow") => Some("slow"),
+                Some("fast") => Some("fast"),
+                _ => None,
+            };
             if hb.msg.is_empty() {
                 hb.msg = "N/A".into();
             }

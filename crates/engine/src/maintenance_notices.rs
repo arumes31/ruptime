@@ -31,6 +31,18 @@ pub async fn tick(state: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
             let (Some(start), Some(end)) = (slot.start_date, slot.end_date) else {
                 continue;
             };
+            if start <= now && now < end {
+                // A running window that was extended or shortened ends when it now ends.
+                sqlx::query(
+                    "UPDATE maintenance_notices SET slot_end = $3
+                     WHERE maintenance_id = $1 AND slot_start = $2 AND ended_at IS NULL",
+                )
+                .bind(m.id)
+                .bind(start)
+                .bind(end)
+                .execute(db)
+                .await?;
+            }
             if start <= now || start > now + Duration::minutes(LEAD) {
                 continue;
             }
@@ -61,14 +73,23 @@ pub async fn tick(state: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
                     "start": start, "end": end, "monitors": names,
                     "ics": ics(&m, start, end, now),
                 });
-                crate::tls::send_all(state, &channels, &msg, details).await;
+                // Nothing got through: release the claim so the next tick tries again.
+                if !channels.is_empty()
+                    && !crate::tls::send_all(state, &channels, &msg, details).await
+                {
+                    sqlx::query("DELETE FROM maintenance_notices WHERE maintenance_id = $1 AND slot_start = $2")
+                        .bind(m.id)
+                        .bind(start)
+                        .execute(db)
+                        .await?;
+                }
             }
         }
     }
     // Over: claimed by setting ended_at; windows that ended long ago (engine was down) stay quiet.
     let ended: Vec<(i64, DateTime<Utc>, DateTime<Utc>, String)> = sqlx::query_as(
         "UPDATE maintenance_notices n SET ended_at = now() FROM maintenance m
-         WHERE m.id = n.maintenance_id AND n.ended_at IS NULL AND n.slot_end <= $1
+         WHERE m.id = n.maintenance_id AND m.notify AND n.ended_at IS NULL AND n.slot_end <= $1
          RETURNING n.maintenance_id, n.slot_start, n.slot_end, m.title",
     )
     .bind(now)
@@ -86,8 +107,17 @@ pub async fn tick(state: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
         let details = json!({
             "kind": "maintenance-end", "title": title, "start": start, "end": end, "monitors": names,
         });
-        crate::tls::send_all(state, &channels, &msg, details).await;
+        if !channels.is_empty() && !crate::tls::send_all(state, &channels, &msg, details).await {
+            sqlx::query("UPDATE maintenance_notices SET ended_at = NULL WHERE maintenance_id = $1 AND slot_start = $2")
+                .bind(id)
+                .bind(start)
+                .execute(db)
+                .await?;
+        }
     }
+    sqlx::query("DELETE FROM maintenance_notices WHERE ended_at < now() - interval '30 days'")
+        .execute(db)
+        .await?;
     Ok(())
 }
 

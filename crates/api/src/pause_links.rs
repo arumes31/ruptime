@@ -90,8 +90,28 @@ async fn use_h(
     let Some((id, name)) = row else {
         return Ok(page(GONE));
     };
-    let done = if c.hours == 0 {
-        crate::monitors::set_active(&s, id, false).await?;
+    let done = apply(&s, id, &name, c.hours).await;
+    let done = match done {
+        Ok(d) => d,
+        Err(e) => {
+            // Not used after all: the link works again.
+            sqlx::query("UPDATE pause_links SET used_at = NULL WHERE token_hash = $1")
+                .bind(hash(&token))
+                .execute(&s.db)
+                .await?;
+            return Err(e);
+        }
+    };
+    tracing::info!("monitor {id}: {done} via an alert link");
+    Ok(page(&format!(
+        "<h1>Done</h1><p>{} is {done}.</p>",
+        esc(&name)
+    )))
+}
+
+async fn apply(s: &AppState, id: i64, name: &str, hours: i32) -> Result<String> {
+    Ok(if hours == 0 {
+        crate::monitors::set_active(s, id, false).await?;
         "paused until someone resumes it in ruptime".to_string()
     } else {
         let now = Utc::now();
@@ -100,21 +120,16 @@ async fn use_h(
             strategy: "single".into(),
             active: true,
             start_date: Some(now),
-            end_date: Some(now + chrono::Duration::hours(i64::from(c.hours))),
+            end_date: Some(now + chrono::Duration::hours(i64::from(hours))),
             timezone: Some("UTC".into()),
             monitor_ids: vec![id],
             ..Default::default()
         };
-        crate::maintenance::upsert(&s, m, None).await?;
+        crate::maintenance::upsert(s, m, None).await?;
         format!(
             "silenced for {} hour{}",
-            c.hours,
-            if c.hours == 1 { "" } else { "s" }
+            hours,
+            if hours == 1 { "" } else { "s" }
         )
-    };
-    tracing::info!("monitor {id}: {done} via an alert link");
-    Ok(page(&format!(
-        "<h1>Done</h1><p>{} is {done}.</p>",
-        esc(&name)
-    )))
+    })
 }
