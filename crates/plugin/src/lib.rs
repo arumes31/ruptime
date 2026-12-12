@@ -142,7 +142,7 @@ pub trait MonitorType: Send + Sync {
 }
 
 /// Input for one notification send.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct NotifyContext {
     /// General message, e.g. "[My Site] [🔴 Down] connection refused".
     pub msg: String,
@@ -156,6 +156,10 @@ pub struct NotifyContext {
     pub timezone: String,
     /// Start of the current/last DOWN period, for "downtime duration" texts.
     pub last_down_time: Option<DateTime<Utc>>,
+    /// Extra facts for rich messages (the SMTP layout): `recent` beats `[[unix, ping, status]]`,
+    /// `firstError`, `statusPages` `[{title, url}]`, and for expiry notices `kind` ("cert" /
+    /// "domain"), `days`, `chain`, `domain`, `expiresOn`, `monitorId`, `monitorName`, `monitorTarget`.
+    pub details: serde_json::Value,
 }
 
 #[async_trait]

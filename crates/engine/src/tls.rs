@@ -122,8 +122,14 @@ pub(crate) async fn mark_sent(
     Ok(())
 }
 
-/// Send `msg` to every notification; true when at least one succeeded.
-pub(crate) async fn send_all(state: &AppState, notifications: &[Notification], msg: &str) -> bool {
+/// Send `msg` to every notification; true when at least one succeeded. `details`: facts for rich
+/// messages (see `NotifyContext::details`).
+pub(crate) async fn send_all(
+    state: &AppState,
+    notifications: &[Notification],
+    msg: &str,
+    details: serde_json::Value,
+) -> bool {
     let base_url = crate::beat::setting_string(&state.db, "primaryBaseURL").await;
     let timezone = crate::server_timezone(&state.db).await;
     let mut any_sent = false;
@@ -136,6 +142,7 @@ pub(crate) async fn send_all(state: &AppState, notifications: &[Notification], m
             base_url: base_url.clone(),
             timezone: timezone.clone(),
             last_down_time: None,
+            details: details.clone(),
         };
         match crate::notify::send(state, n, ctx).await {
             Ok(_) => any_sent = true,
@@ -200,7 +207,15 @@ pub(crate) async fn handle(
                 monitor.name,
                 monitor.url.as_deref().unwrap_or("undefined")
             );
-            if send_all(state, &notifications, &msg).await {
+            let details = serde_json::json!({
+                "kind": "cert",
+                "days": days_remaining,
+                "monitorId": monitor.id,
+                "monitorName": monitor.name,
+                "monitorTarget": monitor.url,
+                "chain": certs.iter().map(|(t, cn, d)| serde_json::json!({"type": t, "cn": cn, "days": d})).collect::<Vec<_>>(),
+            });
+            if send_all(state, &notifications, &msg, details).await {
                 mark_sent(&state.db, "certificate", monitor.id, target).await?;
             }
         }

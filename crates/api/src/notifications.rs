@@ -320,6 +320,7 @@ pub(crate) async fn test(s: &AppState, n: &Notification) -> Result<Msg> {
         base_url: crate::system::setting_str(&s.db, "primaryBaseURL").await?,
         timezone: ruptime_engine::server_timezone(&s.db).await,
         last_down_time: None,
+        details: Default::default(),
     };
     match ruptime_engine::notify::send(s, n, ctx).await {
         Ok(msg) => Ok(Msg { msg }),
@@ -392,6 +393,7 @@ async fn preview_h<A: Auth>(
         base_url: crate::system::setting_str(&s.db, "primaryBaseURL").await?,
         timezone: ruptime_engine::server_timezone(&s.db).await,
         last_down_time: Some(now),
+        details: Default::default(),
     };
     template_keys(&n.config)
         .into_iter()

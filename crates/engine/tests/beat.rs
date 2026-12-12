@@ -106,6 +106,7 @@ fn tls_info(fingerprint: &str, days: i64) -> ruptime_plugin::TlsInfo {
 struct Recorder(
     Mutex<Vec<String>>,
     Mutex<Vec<(Option<String>, Option<String>)>>,
+    Mutex<Vec<serde_json::Value>>,
 );
 
 #[async_trait]
@@ -125,6 +126,10 @@ impl Notifier for Recorder {
             ctx.heartbeat.as_ref().and_then(|h| h.response.clone()),
             ctx.base_url.clone(),
         ));
+        self.2
+            .lock()
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .push(ctx.details.clone());
         Ok("sent".into())
     }
 }
@@ -296,6 +301,11 @@ async fn retries_pending_down_resend_and_recovery() -> anyhow::Result<()> {
         sent(&rec).last().map(String::as_str),
         Some("[Site] [✅ Up] ok")
     );
+    // The recovery carries the beats before it and the error that opened the outage.
+    let details = rec.2.lock().map(|d| d.last().cloned()).ok().flatten().unwrap_or_default();
+    assert_eq!(details["recent"].as_array().map(Vec::len), Some(5), "{details}");
+    assert_eq!(details["recent"][4][2], 1, "oldest first, the recovery last");
+    assert_eq!(details["firstError"], "boom");
 
     // Stats: 1 pending + 3 down + 1 up in this minute (unless the minute rolled over mid-test).
     let (up, down): (i32, i32) = sqlx::query_as("SELECT COALESCE(SUM(up),0)::int, COALESCE(SUM(down),0)::int FROM stat_daily WHERE monitor_id = $1")
