@@ -1847,14 +1847,6 @@
     "Period": "Period",
     "engineUnavailable": "Engine status unavailable (last reading below)",
     "insightsUnavailable": "Could not load this right now.",
-<<<<<<< HEAD
-    "notifyPendingLabel": "Warn at the first failed check",
-    "notifyPendingHelp": "Sends a notice while retries remain, before the monitor counts as down.",
-    "slowResponseLabel": "Slow response alert (ms)",
-    "slowResponseHelp": "Notifies when an UP check takes longer than this, and again when it is back under it. Empty: off.",
-    "maintenanceNotifyLabel": "Announce to the monitors' notification channels",
-    "maintenanceNotifyHelp": "Sends a notice up to an hour before each window starts (mails include a calendar invite) and one when it is over."
-=======
     "medianP5P95": "Median (5th – 95th percentile)",
     "resetZoom": "Reset zoom",
     "compareLastWeek": "Compare with last week",
@@ -1862,6 +1854,11 @@
     "Accent colour": "Accent colour",
     "Reset": "Reset",
     "Hide preview": "Hide preview",
-    "Show preview": "Show preview"
->>>>>>> origin/main
+    "Show preview": "Show preview",
+    "notifyPendingLabel": "Warn at the first failed check",
+    "notifyPendingHelp": "Sends a notice while retries remain, before the monitor counts as down.",
+    "slowResponseLabel": "Slow response alert (ms)",
+    "slowResponseHelp": "Notifies when an UP check takes longer than this, and again when it is back under it. Empty: off.",
+    "maintenanceNotifyLabel": "Announce to the monitors' notification channels",
+    "maintenanceNotifyHelp": "Sends a notice up to an hour before each window starts (mails include a calendar invite) and one when it is over."
 }

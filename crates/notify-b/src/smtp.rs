@@ -6,11 +6,7 @@ use lettre::message::dkim::{
     DkimSigningKey,
 };
 use lettre::message::header::{self, ContentType, HeaderName, HeaderValue};
-<<<<<<< HEAD
 use lettre::message::{Attachment, Mailbox, Mailboxes, MultiPart, SinglePart};
-=======
-use lettre::message::{Mailbox, Mailboxes, MultiPart};
->>>>>>> origin/main
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::transport::smtp::client::{Tls, TlsParameters};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
@@ -230,7 +226,6 @@ impl Notifier for Smtp {
                     "1 (Highest)".into(),
                 ));
         }
-<<<<<<< HEAD
         // Maintenance notices invite to the window, also with a custom body.
         let invite = match ctx.details.get("ics").and_then(Value::as_str) {
             Some(ics) => Some(Attachment::new("maintenance.ics".into()).body(
@@ -260,19 +255,6 @@ impl Notifier for Smtp {
             )?,
             (None, None) => builder.header(content_type).body(body)?,
         };
-=======
-        let mut message = match layout {
-            Some(layout) => builder.multipart(MultiPart::alternative_plain_html(body, layout))?,
-            None => {
-                let content_type = if html {
-                    ContentType::TEXT_HTML
-                } else {
-                    ContentType::TEXT_PLAIN
-                };
-                builder.header(content_type).body(body)?
-            }
-        };
->>>>>>> origin/main
 
         if let Some(domain) = cfg_opt(config, "smtpDkimDomain") {
             message.sign(&dkim_config(config, domain)?);
