@@ -253,17 +253,23 @@ pub async fn run_staggered(
 }
 
 /// A boot start: after `after`, the loop of `id` if it and its ancestors are active.
+/// A failed load (the database busy with the boot) is retried after 30 s, up to 5 times.
 async fn boot_monitor(state: AppState, id: i64, after: Duration) {
     tokio::time::sleep(after).await;
-    let monitor = match beat::is_active(&state.db, id).await {
-        Ok(true) => beat::load_monitor(&state.db, id).await,
-        Ok(false) => return,
-        Err(e) => Err(e),
-    };
-    match monitor {
-        Ok(Some(m)) => monitor_loop(state, m).await,
-        Ok(None) => {}
-        Err(e) => tracing::error!("engine: cannot start monitor {id}: {e:#}"),
+    for attempt in 1..=5 {
+        let monitor = match beat::is_active(&state.db, id).await {
+            Ok(true) => beat::load_monitor(&state.db, id).await,
+            Ok(false) => return,
+            Err(e) => Err(e),
+        };
+        match monitor {
+            Ok(Some(m)) => return monitor_loop(state, m).await,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::error!("engine: cannot start monitor {id} (attempt {attempt}): {e:#}")
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(30)).await;
     }
 }
 
