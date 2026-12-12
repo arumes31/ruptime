@@ -1093,7 +1093,7 @@ async fn chart_h<A: Auth>(
     }
     let mut points = ruptime_engine::uptime::chart_at(&s.db, id, hours, shift).await?;
     if hours + shift <= 168 {
-        ruptime_engine::uptime::add_percentiles(&s.db, id, &mut points).await?;
+        ruptime_engine::uptime::add_percentiles(&s.db, id, hours + shift, &mut points).await?;
     }
     Ok(Json(points))
 }

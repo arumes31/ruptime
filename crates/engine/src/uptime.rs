@@ -471,6 +471,7 @@ pub async fn chart_at(
 pub async fn add_percentiles(
     db: &PgPool,
     monitor_id: i64,
+    window_hours: i64,
     points: &mut [ChartPoint],
 ) -> anyhow::Result<()> {
     let (Some(from), Some(to)) = (
@@ -479,15 +480,10 @@ pub async fn add_percentiles(
     ) else {
         return Ok(());
     };
-    let step = points
-        .iter()
-        .map(|p| p.timestamp)
-        .filter(|t| *t > from)
-        .min()
-        .map_or(60, |t| t - from)
-        .max(1);
+    // The chart's own bucket size (points are sparse, so gaps cannot tell it).
+    let step = tier(window_hours).0.secs();
     let rows: Vec<(i64, f64, f64, f64)> = sqlx::query_as(
-        "SELECT $2 + floor((extract(epoch FROM time)::bigint - $2) / $4)::bigint * $4,
+        "SELECT floor(extract(epoch FROM time) / $4)::bigint * $4,
                 percentile_cont(0.05) WITHIN GROUP (ORDER BY ping),
                 percentile_cont(0.5) WITHIN GROUP (ORDER BY ping),
                 percentile_cont(0.95) WITHIN GROUP (ORDER BY ping)
