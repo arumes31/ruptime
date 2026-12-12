@@ -1326,10 +1326,13 @@ async fn entra_sign_in() {
         header::COOKIE,
         session.clone().unwrap_or_default().parse().expect("cookie"),
     );
+    // Entra users have no password, so the form sends none.
+    let typed = String::new();
     let reauth = |h: axum::http::HeaderMap| {
         let db = state.db.clone();
+        let typed = typed.clone();
         async move {
-            ruptime_auth::reauthenticate(&db, id, "", &h)
+            ruptime_auth::reauthenticate(&db, id, &typed, &h)
                 .await
                 .expect("db")
         }
