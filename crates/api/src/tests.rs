@@ -7,7 +7,7 @@ use axum::body::Body;
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::http::{Request, StatusCode};
-use ruptime_core::{JsonMap, LiveEvent};
+use ruptime_core::{JsonMap, LiveEvent, Status};
 use ruptime_plugin::async_trait::async_trait;
 use ruptime_plugin::{
     CheckContext, CheckResult, MonitorRegistry, MonitorType, Notifier, NotifierRegistry,
@@ -470,6 +470,52 @@ async fn heartbeat_queries_and_clearing() {
         mine[0]["time"].as_str() < mine[2]["time"].as_str(),
         "oldest first"
     );
+    // Dashboard event filters: status, group (a plain monitor is its own group), period.
+    let (_, down) = ctx
+        .call(
+            "GET",
+            &format!("/api/important-heartbeats?status=0&group={id}"),
+            None,
+        )
+        .await;
+    assert_eq!(down["total"], 2);
+    let (_, both) = ctx
+        .call(
+            "GET",
+            &format!("/api/important-heartbeats?status=0,1&group={id}&hours=1"),
+            None,
+        )
+        .await;
+    assert_eq!(both["total"], 3);
+    let (st, _) = ctx
+        .call("GET", "/api/important-heartbeats?status=x", None)
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, ins) = ctx.call("GET", "/api/dashboard/insights", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        ins["statusHourAgo"]["down"].is_i64()
+            && ins["flapping"].is_array()
+            && ins["domains"].is_array()
+    );
+    // Its beats are all recent, so it counts with its current status instead of being left out.
+    let h = &ins["statusHourAgo"];
+    let counted: i64 = ["down", "up", "pending", "maintenance"]
+        .iter()
+        .map(|k| h[k].as_i64().unwrap_or(0))
+        .sum();
+    assert!(counted >= 1, "{h}");
+    let (_, health) = ctx.call("GET", "/api/engine/health", None).await;
+    assert!(health["notificationQueue"].is_i64() && health["checksPerMinute"].is_u64());
+    // The web UI's compact form: same beats, no monitor id, default fields left out.
+    let (_, slim) = ctx
+        .call("GET", "/api/heartbeats/latest?limit=3&compact=true", None)
+        .await;
+    let slim = slim[id.to_string()].as_array().expect("compact beats");
+    assert_eq!(slim.len(), 3);
+    assert_eq!(slim[2]["id"], mine[2]["id"]);
+    assert_eq!(slim[2]["time"], mine[2]["time"]);
+    assert!(slim[2].get("monitor_id").is_none());
 
     ctx.call("DELETE", &format!("/api/monitors/{id}/events"), None)
         .await;
@@ -493,6 +539,53 @@ async fn heartbeat_queries_and_clearing() {
 
     let (st, _) = ctx
         .call("GET", &format!("/api/monitors/{id}/chart?hours=0"), None)
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    // Percentiles come from the raw beats of each bucket.
+    let at = chrono::Utc::now() - chrono::Duration::minutes(5);
+    let at = at - chrono::Duration::seconds(at.timestamp() % 60);
+    for ping in [10.0, 20.0, 30.0] {
+        ruptime_engine::uptime::record(&ctx.state.db, id, Status::Up, Some(ping), at)
+            .await
+            .expect("record");
+        sqlx::query("INSERT INTO heartbeats (monitor_id, status, msg, time, ping) VALUES ($1, 1, '', $2, $3)")
+            .bind(id)
+            .bind(at)
+            .bind(ping)
+            .execute(&ctx.state.db)
+            .await
+            .expect("beat");
+    }
+    let (_, pts) = ctx
+        .call("GET", &format!("/api/monitors/{id}/chart?hours=1"), None)
+        .await;
+    let pt = pts
+        .as_array()
+        .and_then(|a| a.iter().find(|p| p["timestamp"] == at.timestamp()))
+        .expect("bucket");
+    assert_eq!(
+        (pt["ping_p50"].as_f64(), pt["ping_p5"].as_f64()),
+        (Some(20.0), Some(11.0))
+    );
+    let (st, last_week) = ctx
+        .call(
+            "GET",
+            &format!("/api/monitors/{id}/chart?hours=1&shift=168"),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        last_week
+            .as_array()
+            .is_some_and(|a| a.iter().all(|p| p["ping"].is_null()))
+    );
+    let (st, _) = ctx
+        .call(
+            "GET",
+            &format!("/api/monitors/{id}/chart?hours=1&shift=-1"),
+            None,
+        )
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     let (st, _) = ctx
@@ -824,6 +917,37 @@ async fn status_pages_groups_domains_and_incidents() {
         .await;
     assert_eq!((st, &r["slug"]), (StatusCode::OK, &json!(renamed)), "{r}");
     let other = renamed;
+
+    // Theme presets and accent colour.
+    let (_, mut o) = ctx
+        .call("GET", &format!("/api/status-pages/{other}"), None)
+        .await;
+    o["theme"] = json!("contrast");
+    o["accent_color"] = json!("#1A2b3c");
+    let (st, r) = ctx
+        .call(
+            "PUT",
+            &format!("/api/status-pages/{other}"),
+            Some(o.clone()),
+        )
+        .await;
+    assert_eq!(
+        (st, &r["accent_color"], &r["theme"]),
+        (StatusCode::OK, &json!("#1A2b3c"), &json!("contrast")),
+        "{r}"
+    );
+    let mut b = o.clone();
+    b["accent_color"] = json!("red;x:y");
+    let (st, _) = ctx
+        .call("PUT", &format!("/api/status-pages/{other}"), Some(b))
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let mut b = o.clone();
+    b["theme"] = json!("neon");
+    let (st, r) = ctx
+        .call("PUT", &format!("/api/status-pages/{other}"), Some(b))
+        .await;
+    assert_eq!((st, &r["theme"]), (StatusCode::OK, &json!("auto")), "{r}");
 
     page["icon"] = json!("data:image/jpeg;base64,AAAA");
     let (st, err) = ctx
@@ -2731,4 +2855,72 @@ async fn notification_preview_renders_templates() {
         out,
         json!([{"key": "slackTemplate", "output": "Example monitor is 🔴 Down"}])
     );
+}
+
+#[tokio::test]
+async fn pause_links_confirm_then_work_once() {
+    use sha2::Digest;
+    let _g = LOCK.lock().await;
+    let mut ctx = setup().await;
+    let name = unique("pl");
+    let (_, m) = ctx
+        .call("POST", "/api/monitors", Some(json!({"name": name})))
+        .await;
+    let id = m["id"].as_i64().expect("id");
+    let hash = |t: &str| -> String {
+        sha2::Sha256::digest(t.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    for t in ["tok-a", "tok-b"] {
+        sqlx::query("INSERT INTO pause_links (token_hash, monitor_id, expires_at) VALUES ($1, $2, now() + interval '1 day')")
+            .bind(hash(t))
+            .bind(id)
+            .execute(&ctx.state.db)
+            .await
+            .expect("link");
+    }
+    let app = ctx.app.clone();
+    let send = |method: &str, uri: &str, form: Option<&str>| {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(form.unwrap_or_default().to_string()))
+            .expect("request");
+        let app = app.clone();
+        async move {
+            let res = app.oneshot(req).await.expect("response");
+            let st = res.status();
+            let b = axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .expect("body");
+            (st, String::from_utf8_lossy(&b).into_owned())
+        }
+    };
+    // GET only shows the choice (mail scanners prefetch links).
+    let (st, html) = send("GET", "/pause/tok-a", None).await;
+    assert!(st.is_success() && html.contains(&name) && html.contains("method=\"post\""));
+    let (st, _) = send("POST", "/pause/tok-a", Some("hours=7")).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (_, html) = send("POST", "/pause/tok-a", Some("hours=1")).await;
+    assert!(html.contains("silenced for 1 hour"), "{html}");
+    let windows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM maintenance x JOIN monitor_maintenance mm ON mm.maintenance_id = x.id
+         WHERE mm.monitor_id = $1 AND x.strategy = 'single' AND x.end_date > now() + interval '50 minutes'",
+    )
+    .bind(id)
+    .fetch_one(&ctx.state.db)
+    .await
+    .expect("windows");
+    assert_eq!(windows, 1);
+    let (_, html) = send("POST", "/pause/tok-a", Some("hours=0")).await;
+    assert!(html.contains("no longer valid"), "single use: {html}");
+    let (_, html) = send("GET", "/pause/nope", None).await;
+    assert!(html.contains("no longer valid"));
+    ctx.commands();
+    let (_, html) = send("POST", "/pause/tok-b", Some("hours=0")).await;
+    assert!(html.contains("paused"), "{html}");
+    assert!(ctx.commands().contains(&EngineCmd::Stop(id)));
 }

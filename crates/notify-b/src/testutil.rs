@@ -156,6 +156,7 @@ pub fn ctx_test() -> NotifyContext {
         base_url: None,
         timezone: "UTC".into(),
         last_down_time: None,
+        details: Default::default(),
     }
 }
 
@@ -173,6 +174,7 @@ pub fn ctx_status(status: Status) -> NotifyContext {
         base_url: Some("https://ruptime.example".into()),
         timezone: "UTC".into(),
         last_down_time: None,
+        details: Default::default(),
     }
 }
 

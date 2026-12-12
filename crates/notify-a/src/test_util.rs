@@ -145,6 +145,7 @@ fn ctx(msg: &str, status: Option<Status>) -> NotifyContext {
         base_url: None,
         timezone: "UTC".into(),
         last_down_time: None,
+        details: Default::default(),
     }
 }
 

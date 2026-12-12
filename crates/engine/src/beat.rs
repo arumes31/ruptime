@@ -1,5 +1,5 @@
 //! One monitor check cycle (upstream `Monitor.start()` / `beat()`), driven by `crate::run`.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration as StdDuration;
 
@@ -19,6 +19,8 @@ pub struct LoopState {
     pub prev: Option<Heartbeat>,
     pub retries: i32,
     last_prune_hour: Option<i64>,
+    /// Above the monitor's `slowResponseMs` at the last UP beat.
+    slow: bool,
 }
 
 /// Upstream `Monitor.isImportantBeat`.
@@ -45,6 +47,49 @@ pub fn is_important_for_notification(first: bool, prev: Option<Status>, cur: Sta
             (prev, cur),
             (Some(Maintenance), Down) | (Some(Up), Down) | (Some(Down), Up) | (Some(Pending), Down)
         )
+}
+
+/// Opt-in notices besides DOWN/UP: the first failed check while retries remain (`notifyPending`), and
+/// UP responses crossing `slowResponseMs` in either direction.
+fn early_notice(
+    m: &Monitor,
+    prev: Option<Status>,
+    bean: &Heartbeat,
+    slow: &mut bool,
+) -> Option<Heartbeat> {
+    if prev == Some(Status::Up)
+        && bean.status == Status::Pending
+        && m.config.get("notifyPending").and_then(Value::as_bool) == Some(true)
+    {
+        return Some(bean.clone());
+    }
+    let Some(limit) = m
+        .config
+        .get("slowResponseMs")
+        .and_then(Value::as_f64)
+        .filter(|l| *l > 0.0)
+    else {
+        *slow = false;
+        return None;
+    };
+    let ping = bean.ping.filter(|_| bean.status == Status::Up)?;
+    if (ping > limit) == *slow {
+        return None;
+    }
+    *slow = ping > limit;
+    let mut n = bean.clone();
+    (n.msg, n.notice) = if *slow {
+        (
+            format!("Slow response: {ping:.0} ms, above the limit of {limit:.0} ms"),
+            Some("slow"),
+        )
+    } else {
+        (
+            format!("Response time back to normal: {ping:.0} ms"),
+            Some("fast"),
+        )
+    };
+    Some(n)
 }
 
 /// Upstream `flipStatus`.
@@ -173,6 +218,7 @@ fn row_heartbeat(r: &sqlx::postgres::PgRow) -> anyhow::Result<Heartbeat> {
         retries: r.try_get("retries")?,
         down_count: r.try_get("down_count")?,
         response: r.try_get("response")?,
+        notice: None,
     })
 }
 
@@ -254,13 +300,30 @@ async fn children_statuses(
     Ok((statuses, names, paused))
 }
 
-/// All settings as one map (upstream keys).
+/// All settings as one map (upstream keys), read at most every [`SETTINGS_TTL`]: every check needs
+/// them, and one query per check adds up with thousands of monitors.
+/// shortcut: a changed setting reaches checks within 5 s; invalidate on save if that ever matters.
 async fn load_settings(db: &PgPool) -> anyhow::Result<JsonMap> {
+    static CACHE: Mutex<Option<(std::time::Instant, JsonMap)>> = Mutex::new(None);
+    if let Ok(c) = CACHE.lock()
+        && let Some((at, map)) = c.as_ref()
+        && at.elapsed() < SETTINGS_TTL
+    {
+        return Ok(map.clone());
+    }
     let rows: Vec<(String, Value)> = sqlx::query_as("SELECT key, value FROM settings")
         .fetch_all(db)
         .await?;
-    Ok(rows.into_iter().collect())
+    let map: JsonMap = rows.into_iter().collect();
+    if let Ok(mut c) = CACHE.lock() {
+        *c = Some((std::time::Instant::now(), map.clone()));
+    }
+    Ok(map)
 }
+
+const SETTINGS_TTL: StdDuration = StdDuration::from_secs(5);
+/// Live uptime summaries are sent in batches this often instead of after every beat.
+const UPTIME_BATCH: StdDuration = StdDuration::from_secs(2);
 
 /// The monitor's proxy; an inactive proxy is not used (upstream `proxy && proxy.active`).
 async fn load_proxy(db: &PgPool, id: i64) -> anyhow::Result<Option<Proxy>> {
@@ -322,6 +385,34 @@ pub(crate) fn http_client(
     monitor: &Monitor,
     proxy: Option<&Proxy>,
 ) -> anyhow::Result<reqwest::Client> {
+    // Built once per distinct setting and shared (a reqwest client is a cheap handle to a pool);
+    // building one per check loads the TLS roots every time.
+    static CLIENTS: OnceLock<Mutex<HashMap<String, reqwest::Client>>> = OnceLock::new();
+    let key = format!(
+        "{}|{}|{:?}",
+        monitor.timeout,
+        monitor.ignore_tls,
+        proxy.map(|p| (
+            &p.protocol,
+            &p.host,
+            p.port,
+            p.auth,
+            &p.username,
+            &p.password
+        ))
+    );
+    let clients = CLIENTS.get_or_init(Default::default);
+    if let Some(c) = clients.lock().ok().and_then(|m| m.get(&key).cloned()) {
+        return Ok(c);
+    }
+    let client = build_http_client(monitor, proxy)?;
+    if let Ok(mut m) = clients.lock() {
+        m.insert(key, client.clone());
+    }
+    Ok(client)
+}
+
+fn build_http_client(monitor: &Monitor, proxy: Option<&Proxy>) -> anyhow::Result<reqwest::Client> {
     let mut b = reqwest::Client::builder()
         .user_agent(ruptime_plugin::notify_util::USER_AGENT)
         .timeout(StdDuration::from_secs_f64(monitor.timeout.max(0.001)))
@@ -411,6 +502,7 @@ async fn apply_flap(
                     "Flapping: {changes} status changes in {FLAP_WINDOW_MIN} minutes, notifications paused until it is stable. {}",
                     n.msg
                 );
+                n.notice = Some("flapping");
             }
             Some(true)
         }
@@ -419,6 +511,7 @@ async fn apply_flap(
         (true, _) if changes <= i64::from(bean.important) => {
             let mut n = bean.clone();
             n.msg = format!("Stable again after flapping. {}", bean.msg);
+            n.notice = Some("stable");
             *notify = Some(n);
             Some(false)
         }
@@ -434,10 +527,12 @@ async fn send_notification(state: &AppState, first: bool, monitor: &Monitor, bea
     if first && beat.status != Status::Down {
         return;
     }
-    let text = if beat.status == Status::Up {
-        "✅ Up"
-    } else {
-        "🔴 Down"
+    let text = match (beat.notice, beat.status) {
+        (Some("slow"), _) => "🐢 Slow",
+        (Some("fast"), _) => "✅ Normal",
+        (_, Status::Pending) => "🟡 Pending",
+        (_, Status::Up) => "✅ Up",
+        _ => "🔴 Down",
     };
     let msg = format!("[{}] [{text}] {}", monitor.name, beat.msg);
     let mut hb = beat.clone();
@@ -729,14 +824,107 @@ pub(crate) async fn notify_context(
                 None
             })
     };
+    let base_url = setting_string(&state.db, "primaryBaseURL").await;
+    let details = notify_details(state, monitor, beat, last_down_time, base_url.as_deref()).await;
     NotifyContext {
         msg,
         monitor: Some(monitor.clone()),
         heartbeat: Some(beat.clone()),
         http: state.http.clone(),
-        base_url: setting_string(&state.db, "primaryBaseURL").await,
+        base_url,
         timezone: crate::server_timezone(&state.db).await,
         last_down_time,
+        details,
+    }
+}
+
+/// Facts for rich messages: the last 48 beats up to `beat`, the first error of the outage a recovery
+/// ends, and the published status pages that show the monitor. A failed lookup leaves its part out.
+async fn notify_details(
+    state: &AppState,
+    monitor: &Monitor,
+    beat: &Heartbeat,
+    last_down_time: Option<chrono::DateTime<Utc>>,
+    base_url: Option<&str>,
+) -> serde_json::Value {
+    let db = &state.db;
+    let recent: Vec<(chrono::DateTime<Utc>, Option<f64>, i16)> = sqlx::query_as(
+        "SELECT time, ping, status FROM (SELECT time, ping, status FROM heartbeats
+             WHERE monitor_id = $1 AND time <= $2 ORDER BY time DESC LIMIT 48) r ORDER BY time",
+    )
+    .bind(monitor.id)
+    .bind(beat.time)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+    let mut out = serde_json::json!({
+        "recent": recent.iter().map(|(t, p, s)| serde_json::json!([t.timestamp(), p, s])).collect::<Vec<_>>(),
+    });
+    if let (Status::Up, Some(start)) = (beat.status, last_down_time) {
+        let first: Option<String> = sqlx::query_scalar(
+            "SELECT msg FROM heartbeats WHERE monitor_id = $1 AND time = $2 AND status = 0 LIMIT 1",
+        )
+        .bind(monitor.id)
+        .bind(start)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten();
+        if let Some(f) = first.filter(|f| !f.is_empty()) {
+            out["firstError"] = f.into();
+        }
+    }
+    if let Some(base) = base_url.filter(|b| !b.is_empty()) {
+        let pages: Vec<(String, String)> = sqlx::query_as(
+            "SELECT DISTINCT p.title, p.slug FROM status_pages p
+             JOIN status_page_groups g ON g.status_page_id = p.id
+             JOIN status_page_group_monitors gm ON gm.group_id = g.id
+             WHERE gm.monitor_id = $1 AND p.published ORDER BY p.title LIMIT 3",
+        )
+        .bind(monitor.id)
+        .fetch_all(db)
+        .await
+        .unwrap_or_default();
+        let base = base.trim_end_matches('/');
+        out["statusPages"] = pages
+            .into_iter()
+            .map(|(title, slug)| serde_json::json!({"title": title, "url": format!("{base}/status/{slug}")}))
+            .collect::<Vec<_>>()
+            .into();
+        if beat.status == Status::Down
+            && let Some(token) = pause_link(db, monitor.id).await
+        {
+            out["pauseUrl"] = format!("{base}/pause/{token}").into();
+        }
+    }
+    out
+}
+
+/// A fresh single-use pause token for `monitor_id`, valid 7 days; only its SHA-256 is stored.
+async fn pause_link(db: &PgPool, monitor_id: i64) -> Option<String> {
+    use sha2::Digest;
+    let token: String = rand::random::<[u8; 32]>()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let hash: String = sha2::Sha256::digest(token.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let res = sqlx::query(
+        "WITH gone AS (DELETE FROM pause_links WHERE expires_at < now() - interval '1 day')
+         INSERT INTO pause_links (token_hash, monitor_id, expires_at) VALUES ($1, $2, now() + interval '7 days')",
+    )
+    .bind(hash)
+    .bind(monitor_id)
+    .execute(db)
+    .await;
+    match res {
+        Ok(_) => Some(token),
+        Err(e) => {
+            tracing::warn!("monitor {monitor_id}: cannot create a pause link: {e}");
+            None
+        }
     }
 }
 
@@ -975,6 +1163,7 @@ fn conditions_failed_msg(kind: &str, r: &CheckResult) -> String {
 /// Store the heartbeat and its stats in one transaction; sets `bean.id`.
 /// Dropping the future (task cancelled) rolls the transaction back.
 async fn store(state: &AppState, bean: &mut Heartbeat) -> anyhow::Result<()> {
+    let started = std::time::Instant::now();
     let mut tx = state.db.begin().await?;
     bean.id = sqlx::query_scalar(
         "INSERT INTO heartbeats (monitor_id, status, msg, time, ping, duration, important, retries, down_count, response)
@@ -994,22 +1183,58 @@ async fn store(state: &AppState, bean: &mut Heartbeat) -> anyhow::Result<()> {
     .await?;
     crate::uptime::record_in(&mut tx, bean.monitor_id, bean.status, bean.ping, bean.time).await?;
     tx.commit().await?;
+    crate::stats::record_store(started.elapsed());
     Ok(())
 }
 
-/// Broadcast the stored beat and the monitor's fresh uptime summary.
+/// Broadcast the stored beat; the monitor's fresh uptime summary follows within [`UPTIME_BATCH`].
 async fn emit(state: &AppState, bean: &Heartbeat) {
     let _ = state.events.send(LiveEvent::Heartbeat(bean.clone()));
     // The summary is several queries: skip it while nobody listens.
     if state.events.receiver_count() == 0 {
         return;
     }
-    match crate::uptime::summary(&state.db, bean.monitor_id).await {
-        Ok(s) => {
-            let _ = state.events.send(LiveEvent::Uptime(s));
-        }
-        Err(e) => tracing::warn!("monitor {}: uptime summary: {e:#}", bean.monitor_id),
+    // Monitors with a new beat, per app state (its event channel), until the batch is sent.
+    type Dirty = Vec<(tokio::sync::broadcast::Sender<LiveEvent>, HashSet<i64>)>;
+    static DIRTY: Mutex<Dirty> = Mutex::new(Vec::new());
+    let Ok(mut dirty) = DIRTY.lock() else {
+        return;
+    };
+    if let Some((_, ids)) = dirty
+        .iter_mut()
+        .find(|(tx, _)| tx.same_channel(&state.events))
+    {
+        ids.insert(bean.monitor_id);
+        return; // a flush is already scheduled
     }
+    dirty.push((state.events.clone(), HashSet::from([bean.monitor_id])));
+    drop(dirty);
+    let state = state.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(UPTIME_BATCH).await;
+        let ids: Vec<i64> = DIRTY
+            .lock()
+            .ok()
+            .and_then(|mut d| {
+                let at = d
+                    .iter()
+                    .position(|(tx, _)| tx.same_channel(&state.events))?;
+                Some(d.swap_remove(at).1)
+            })
+            .into_iter()
+            .flatten()
+            .collect();
+        for chunk in ids.chunks(500) {
+            match crate::uptime::summary_many(&state.db, chunk).await {
+                Ok(list) => {
+                    for s in list {
+                        let _ = state.events.send(LiveEvent::Uptime(s.uptime));
+                    }
+                }
+                Err(e) => tracing::warn!("uptime summaries: {e:#}"),
+            }
+        }
+    });
 }
 
 /// Next scheduled check per running monitor (upstream `monitor.nextHeartbeatTime`), read by `process_push`.
@@ -1334,6 +1559,12 @@ pub async fn beat_once(
             bean.down_count = 0;
         }
     }
+    if notify.is_none() {
+        notify = early_notice(&monitor, prev_status, &bean, &mut ls.slow);
+    } else {
+        // A status change starts over: the next slow UP is news again.
+        ls.slow = false;
+    }
 
     if bean.status == Status::Pending && monitor.retry_interval > 0 {
         interval = i64::from(monitor.retry_interval);
@@ -1373,32 +1604,41 @@ pub async fn beat_once(
             monitor.name,
             bean.ping
         ),
-        Status::Pending => tracing::warn!(
-            "Monitor #{} '{}': Pending: {} | Max retries: {} | Retry: {} | Retry Interval: {} seconds | Type: {}",
-            monitor.id,
-            monitor.name,
-            bean.msg,
-            monitor.max_retries,
-            ls.retries,
-            interval,
-            monitor.kind
-        ),
-        Status::Maintenance => tracing::warn!(
-            "Monitor #{} '{}': Under Maintenance | Type: {}",
-            monitor.id,
-            monitor.name,
-            monitor.kind
-        ),
-        Status::Down => tracing::warn!(
-            "Monitor #{} '{}': Failing: {} | Interval: {} seconds | Type: {} | Down Count: {} | Resend Interval: {}",
-            monitor.id,
-            monitor.name,
-            bean.msg,
-            interval,
-            monitor.kind,
-            bean.down_count,
-            monitor.resend_interval
-        ),
+        status => {
+            let line = match status {
+                Status::Pending => format!(
+                    "Monitor #{} '{}': Pending: {} | Max retries: {} | Retry: {} | Retry Interval: {} seconds | Type: {}",
+                    monitor.id,
+                    monitor.name,
+                    bean.msg,
+                    monitor.max_retries,
+                    ls.retries,
+                    interval,
+                    monitor.kind
+                ),
+                Status::Maintenance => format!(
+                    "Monitor #{} '{}': Under Maintenance | Type: {}",
+                    monitor.id, monitor.name, monitor.kind
+                ),
+                _ => format!(
+                    "Monitor #{} '{}': Failing: {} | Interval: {} seconds | Type: {} | Down Count: {} | Resend Interval: {}",
+                    monitor.id,
+                    monitor.name,
+                    bean.msg,
+                    interval,
+                    monitor.kind,
+                    bean.down_count,
+                    monitor.resend_interval
+                ),
+            };
+            // A warning when the state changes; repeats of the same state only at debug level, so
+            // thousands of failing monitors do not flood the log every interval.
+            if bean.important {
+                tracing::warn!("{line}");
+            } else {
+                tracing::debug!("{line}");
+            }
+        }
     }
 
     let time = bean.time;
@@ -1451,6 +1691,33 @@ mod tests {
             assert!(is_important_beat(true, None, s));
             assert!(is_important_for_notification(true, None, s));
         }
+    }
+
+    #[test]
+    fn early_notices_are_opt_in() {
+        let beat = |status, ping| Heartbeat {
+            status,
+            ping: Some(ping),
+            ..Default::default()
+        };
+        let mut m = Monitor::default();
+        let mut slow = false;
+        assert!(early_notice(&m, Some(Up), &beat(Pending, 1.0), &mut slow).is_none());
+        assert!(early_notice(&m, Some(Up), &beat(Up, 5000.0), &mut slow).is_none());
+        m.config
+            .insert("notifyPending".into(), serde_json::json!(true));
+        m.config
+            .insert("slowResponseMs".into(), serde_json::json!(800));
+        assert!(early_notice(&m, Some(Up), &beat(Pending, 1.0), &mut slow).is_some());
+        assert!(early_notice(&m, Some(Pending), &beat(Pending, 1.0), &mut slow).is_none());
+        let n = early_notice(&m, Some(Up), &beat(Up, 950.0), &mut slow).expect("slow");
+        assert!(n.notice == Some("slow") && slow, "{}", n.msg);
+        assert!(
+            early_notice(&m, Some(Up), &beat(Up, 990.0), &mut slow).is_none(),
+            "once per episode"
+        );
+        let n = early_notice(&m, Some(Up), &beat(Up, 120.0), &mut slow).expect("fast");
+        assert!(n.notice == Some("fast") && !slow);
     }
 
     #[test]

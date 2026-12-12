@@ -223,6 +223,38 @@ struct DomainInfo {
     days_remaining: i64,
 }
 
+/// Common name of a certificate subject ("CN=a, O=b" -> "a"), else the whole subject.
+pub fn common_name(subject: &str) -> &str {
+    subject
+        .split(',')
+        .find_map(|p| p.trim().strip_prefix("CN="))
+        .unwrap_or(subject)
+}
+
+/// The chain from the leaf to the root, each with its days left.
+fn cert_path(chain: Vec<CertInfo>) -> impl IntoView {
+    view! {
+        <ol class="cert-path">
+            {chain.into_iter().map(|c| {
+                let days = c.days_remaining;
+                let class = match days {
+                    Some(d) if d <= 7 => "bg-danger",
+                    Some(d) if d <= 30 => "bg-warning",
+                    _ => "bg-primary",
+                };
+                let name = c.subject.as_deref().map(common_name).unwrap_or("?").to_string();
+                view! {
+                    <li>
+                        <span class="cert-name">{name}</span>
+                        <small class="text-muted">{t(&c.cert_type)}</small>
+                        {days.map(|d| view! { <span class=format!("badge rounded-pill {class}")>{tn("days", d)}</span> })}
+                    </li>
+                }
+            }).collect::<Vec<_>>()}
+        </ol>
+    }
+}
+
 /// One certificate of the chain (upstream CertificateInfoRow.vue).
 fn cert_row(c: CertInfo) -> impl IntoView {
     let date =
@@ -262,6 +294,34 @@ fn Details(id: i64) -> impl IntoView {
     });
     let last = Memo::new(move |_| s.last_beat(id));
     let uptime = Memo::new(move |_| s.uptime.with(|u| u.get(&id).cloned()));
+    // The start snapshot has only the list's beats; load this monitor's full bar, keeping live beats
+    // that arrived meanwhile.
+    // A bar that disappears meanwhile was cleared: the answer is stale then.
+    let had = s.heartbeats.with_untracked(|h| h.contains_key(&id));
+    leptos::task::spawn_local(async move {
+        let url = format!("/api/monitors/{id}/heartbeats?limit={}", state::MAX_BEATS);
+        if let Ok(mut full) = api::get::<Vec<Heartbeat>>(&url).await {
+            full.reverse(); // newest first from the API
+            s.heartbeats.update(|h| {
+                if had && !h.contains_key(&id) {
+                    return;
+                }
+                let list = h.entry(id).or_default();
+                // Saved response bodies stay out of the shared map (the events table loads its own),
+                // except those live events already brought.
+                let kept: std::collections::HashMap<i64, Option<String>> =
+                    list.iter().map(|b| (b.id, b.response.clone())).collect();
+                full.iter_mut()
+                    .for_each(|b| b.response = kept.get(&b.id).cloned().flatten());
+                let newest = full.last().map_or(0, |b| b.id);
+                let live: Vec<Heartbeat> = list.drain(..).filter(|b| b.id > newest).collect();
+                *list = full;
+                for b in live {
+                    state::push_beat(list, b);
+                }
+            });
+        }
+    });
     // Refresh this monitor's summary when opened (live Uptime events keep it current after that).
     leptos::task::spawn_local(async move {
         if let Ok(u) = api::get::<UptimeSummary>(&format!("/api/monitors/{id}/uptime")).await {
@@ -360,6 +420,7 @@ fn Details(id: i64) -> impl IntoView {
                         s.heartbeats.update(|h| {
                             h.remove(&id);
                         });
+                        s.status_rev.update(|r| *r += 1);
                     }
                     s.important_live
                         .update(|v| v.retain(|b| b.monitor_id != id));
@@ -597,6 +658,7 @@ fn Details(id: i64) -> impl IntoView {
                             None => ().into_any(),
                         }}
                     </p>
+                    {move || uptime.get().map(|u| cert_path(u.cert_chain))}
                     {move || uptime.get().map(|u| u.cert_chain).unwrap_or_default().into_iter().map(cert_row).collect::<Vec<_>>()}
                 </Modal>
                 <Modal show=show_screenshot title=Signal::derive(|| t("Browser Screenshot")) class="modal-lg">
@@ -612,6 +674,13 @@ fn Details(id: i64) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cert_common_names() {
+        assert_eq!(common_name("CN=example.com, O=Example"), "example.com");
+        assert_eq!(common_name("O=Example, CN=Root CA"), "Root CA");
+        assert_eq!(common_name("Example"), "Example");
+    }
 
     #[test]
     fn password_is_hidden() {

@@ -16,9 +16,11 @@ pub mod beat;
 pub mod conditions;
 pub mod domain_expiry;
 pub mod maintenance;
+pub mod maintenance_notices;
 pub mod notify;
 mod queue;
 pub mod retention;
+pub mod stats;
 mod tls;
 pub mod uptime;
 
@@ -197,6 +199,7 @@ pub async fn run_staggered(
     let _retention = tokio::spawn(retention::run(state.clone()));
     let _queue = tokio::spawn(queue::run(state.clone()));
     let _dead_man = tokio::spawn(dead_man(state.db.clone()));
+    let _notices = tokio::spawn(maintenance_notices::run(state.clone()));
 
     let mut boot: VecDeque<i64> =
         match sqlx::query_scalar::<_, i64>("SELECT id FROM monitors WHERE active ORDER BY id")
@@ -209,9 +212,14 @@ pub async fn run_staggered(
                 VecDeque::new()
             }
         };
+    // Every monitor's task starts now and waits for its staggered offset, then loads itself: the
+    // loads run in parallel instead of one after another in this loop (minutes with thousands).
     let boot_count = boot.len();
-    let next_boot = tokio::time::sleep(Duration::ZERO);
-    tokio::pin!(next_boot);
+    let mut offset = Duration::ZERO;
+    for id in boot.drain(..) {
+        tasks.insert(id, tokio::spawn(boot_monitor(state.clone(), id, offset)));
+        offset += boot_delay(&stagger_ms, boot_count);
+    }
 
     loop {
         tokio::select! {
@@ -240,21 +248,31 @@ pub async fn run_staggered(
                 // Maintenance is evaluated on every beat; nothing is cached.
                 Some(EngineCmd::MaintenanceChanged) => {}
             },
-            () = &mut next_boot, if !boot.is_empty() => {
-                // Commands are served during the boot; skip what a Restart already started.
-                if let Some(id) = boot.pop_front()
-                    && !tasks.contains_key(&id)
-                {
-                    start(&state, &mut tasks, id).await;
-                }
-                next_boot
-                    .as_mut()
-                    .reset(tokio::time::Instant::now() + boot_delay(&stagger_ms, boot_count));
-            }
         }
     }
     for t in tasks.into_values() {
         t.abort();
+    }
+}
+
+/// A boot start: after `after`, the loop of `id` if it and its ancestors are active.
+/// A failed load (the database busy with the boot) is retried after 30 s, up to 5 times.
+async fn boot_monitor(state: AppState, id: i64, after: Duration) {
+    tokio::time::sleep(after).await;
+    for attempt in 1..=5 {
+        let monitor = match beat::is_active(&state.db, id).await {
+            Ok(true) => beat::load_monitor(&state.db, id).await,
+            Ok(false) => return,
+            Err(e) => Err(e),
+        };
+        match monitor {
+            Ok(Some(m)) => return monitor_loop(state, m).await,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::error!("engine: cannot start monitor {id} (attempt {attempt}): {e:#}")
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(30)).await;
     }
 }
 

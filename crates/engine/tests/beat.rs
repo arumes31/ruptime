@@ -106,6 +106,7 @@ fn tls_info(fingerprint: &str, days: i64) -> ruptime_plugin::TlsInfo {
 struct Recorder(
     Mutex<Vec<String>>,
     Mutex<Vec<(Option<String>, Option<String>)>>,
+    Mutex<Vec<serde_json::Value>>,
 );
 
 #[async_trait]
@@ -125,6 +126,10 @@ impl Notifier for Recorder {
             ctx.heartbeat.as_ref().and_then(|h| h.response.clone()),
             ctx.base_url.clone(),
         ));
+        self.2
+            .lock()
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .push(ctx.details.clone());
         Ok("sent".into())
     }
 }
@@ -259,9 +264,10 @@ async fn retries_pending_down_resend_and_recovery() -> anyhow::Result<()> {
     assert!(
         matches!(rx.try_recv(), Ok(ruptime_core::LiveEvent::Heartbeat(h)) if h.id == b.id && h.id > 0)
     );
+    // Summaries are batched: the next one arrives within the batch interval.
     assert!(matches!(
-        rx.try_recv(),
-        Ok(ruptime_core::LiveEvent::Uptime(_))
+        tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv()).await,
+        Ok(Ok(ruptime_core::LiveEvent::Uptime(_)))
     ));
 
     beat_once(&state, &m, &mut ls).await?;
@@ -296,6 +302,24 @@ async fn retries_pending_down_resend_and_recovery() -> anyhow::Result<()> {
         sent(&rec).last().map(String::as_str),
         Some("[Site] [✅ Up] ok")
     );
+    // The recovery carries the beats before it and the error that opened the outage.
+    let details = rec
+        .2
+        .lock()
+        .map(|d| d.last().cloned())
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    assert_eq!(
+        details["recent"].as_array().map(Vec::len),
+        Some(5),
+        "{details}"
+    );
+    assert_eq!(
+        details["recent"][4][2], 1,
+        "oldest first, the recovery last"
+    );
+    assert_eq!(details["firstError"], "boom");
 
     // Stats: 1 pending + 3 down + 1 up in this minute (unless the minute rolled over mid-test).
     let (up, down): (i32, i32) = sqlx::query_as("SELECT COALESCE(SUM(up),0)::int, COALESCE(SUM(down),0)::int FROM stat_daily WHERE monitor_id = $1")
@@ -1208,5 +1232,46 @@ async fn channel_tag_filter_skips_untagged_monitors() -> anyhow::Result<()> {
     set(&mut m, "down");
     beat_once(&state, &m, &mut LoopState::default()).await?;
     assert!(sent(&rec).is_empty(), "monitor has no 'prod' tag");
+    Ok(())
+}
+
+#[tokio::test]
+async fn maintenance_notices_go_out_once_before_and_after() -> anyhow::Result<()> {
+    let (state, rec) = setup().await?;
+    let m = monitor(&state.db, "fake", 0, 0, false).await?;
+    let now = chrono::Utc::now();
+    let mid: i64 = sqlx::query_scalar(
+        "INSERT INTO maintenance (title, description, strategy, active, start_date, end_date, notify)
+         VALUES ('DB upgrade', 'Short downtime', 'single', true, $1, $2, true) RETURNING id",
+    )
+    .bind(now + chrono::Duration::minutes(30))
+    .bind(now + chrono::Duration::minutes(90))
+    .fetch_one(&state.db)
+    .await?;
+    sqlx::query("INSERT INTO monitor_maintenance (maintenance_id, monitor_id) VALUES ($1, $2)")
+        .bind(mid)
+        .bind(m.id)
+        .execute(&state.db)
+        .await?;
+    ruptime_engine::maintenance_notices::tick(&state, now).await?;
+    ruptime_engine::maintenance_notices::tick(&state, now + chrono::Duration::minutes(1)).await?;
+    let msgs = sent(&rec);
+    assert_eq!(msgs.len(), 1, "{msgs:?}");
+    assert!(
+        msgs[0].contains("\"DB upgrade\" starts") && msgs[0].contains("Site"),
+        "{msgs:?}"
+    );
+    let details = rec.2.lock().map(|v| v.clone()).unwrap_or_default();
+    assert_eq!(details[0]["kind"], "maintenance-start");
+    assert!(
+        details[0]["ics"]
+            .as_str()
+            .is_some_and(|s| s.contains("BEGIN:VEVENT"))
+    );
+    ruptime_engine::maintenance_notices::tick(&state, now + chrono::Duration::minutes(95)).await?;
+    ruptime_engine::maintenance_notices::tick(&state, now + chrono::Duration::minutes(96)).await?;
+    let msgs = sent(&rec);
+    assert_eq!(msgs.len(), 2, "{msgs:?}");
+    assert!(msgs[1].contains("is over"), "{msgs:?}");
     Ok(())
 }

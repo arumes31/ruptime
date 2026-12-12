@@ -113,6 +113,7 @@ pub fn Layout(children: ChildrenFn) -> impl IntoView {
                     </a>
                 })}
                 <Show when=logged_in>
+                    <super::engine_health::EngineHealth/>
                     <nav class="nav-pills">
                         <A href="/dashboard" attr:class="nav-link"><Icon name="dashboard"/>" "{move || t("Dashboard")}</A>
                         <A href="/manage-status-page" attr:class="nav-link"><Icon name="stream"/>" "{move || t("Status Pages")}</A>

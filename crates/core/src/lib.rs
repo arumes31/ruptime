@@ -313,6 +313,10 @@ pub struct Heartbeat {
     /// Saved response body (monitor config `saveResponse` / `saveErrorResponse`), already truncated.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response: Option<String>,
+    /// Set by the engine on notices it writes itself ("flapping", "stable"), never from input: rich
+    /// messages pick their layout by it, not by message text a push sender controls.
+    #[serde(skip)]
+    pub notice: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -429,6 +433,8 @@ pub struct Maintenance {
     pub duration: Option<i32>,
     /// IANA name, "SAME_AS_SERVER" or "UTC".
     pub timezone: Option<String>,
+    /// Announce each window to the channels of its monitors before it starts and when it ends.
+    pub notify: bool,
     /// Computed: under-maintenance | scheduled | ended | inactive | unknown
     pub status: String,
     pub monitor_ids: Vec<i64>,
@@ -458,8 +464,10 @@ pub struct StatusPage {
     pub title: String,
     pub description: Option<String>,
     pub icon: Option<String>,
-    /// auto | light | dark
+    /// auto | light | dark | contrast
     pub theme: String,
+    /// "#rrggbb" accent of the page; None = the default green.
+    pub accent_color: Option<String>,
     pub published: bool,
     pub show_tags: bool,
     pub show_powered_by: bool,
@@ -628,6 +636,13 @@ pub struct ChartPoint {
     pub ping: Option<f64>,
     pub ping_min: Option<f64>,
     pub ping_max: Option<f64>,
+    /// 5th, 50th and 95th percentile of the UP pings, from the raw beats (charts up to a week).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ping_p5: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ping_p50: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ping_p95: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
