@@ -448,7 +448,7 @@ h5.settings-subheading { margin-top: 0; padding-top: 1.5rem; border-top: 1px sol
 .sp-preview-head { display: flex; align-items: center; gap: .6rem; font-size: 1.15rem; }
 .sp-preview-desc, .sp-preview-foot { color: var(--muted); font-size: .9rem; }
 .sp-preview-desc p, .sp-preview-foot p { margin: 0; }
-.sp-preview-banner { background: var(--primary); color: #000; font-weight: 600; border-radius: .5rem; padding: .6rem .9rem; }
+.sp-preview-banner { background: var(--primary); color: var(--primary-text, #000); font-weight: 600; border-radius: .5rem; padding: .6rem .9rem; }
 .sp-preview-group { background: var(--box); border: 1px solid var(--border); border-radius: .5rem; padding: .6rem .9rem; }
 .sp-preview-group h5 { font-size: .95rem; margin: 0 0 .4rem; }
 .sp-preview-row { display: flex; justify-content: space-between; align-items: center; gap: 1rem; font-size: .9rem; padding: .15rem 0; }

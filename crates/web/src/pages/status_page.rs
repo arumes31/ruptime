@@ -86,13 +86,23 @@ fn set_document_theme(theme: &str, accent: Option<&str>) {
     }
 }
 
-/// Readable text colour on a "#rrggbb" background.
-fn on_accent(c: &str) -> &'static str {
-    let ch = |i: usize| u8::from_str_radix(c.get(i..i + 2).unwrap_or("00"), 16).unwrap_or(0) as f64;
-    if 0.299 * ch(1) + 0.587 * ch(3) + 0.114 * ch(5) > 150.0 {
-        "#0b2e17"
-    } else {
+/// Readable text colour on a "#rrggbb" background: the one with the higher WCAG contrast.
+pub(crate) fn on_accent(c: &str) -> &'static str {
+    let lin = |i: usize| {
+        let v =
+            f64::from(u8::from_str_radix(c.get(i..i + 2).unwrap_or("00"), 16).unwrap_or(0)) / 255.0;
+        if v <= 0.040_45 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let l = 0.2126 * lin(1) + 0.7152 * lin(3) + 0.0722 * lin(5);
+    // Contrast with white (L 1.0) against contrast with near-black text (L ~0.02).
+    if (1.05) / (l + 0.05) >= (l + 0.05) / 0.07 {
         "#ffffff"
+    } else {
+        "#0b2e17"
     }
 }
 
@@ -759,6 +769,8 @@ mod tests {
     fn accent_text_is_readable() {
         assert_eq!(on_accent("#5cdd8b"), "#0b2e17");
         assert_eq!(on_accent("#1a2b3c"), "#ffffff");
+        assert_eq!(on_accent("#00ff00"), "#0b2e17");
+        assert_eq!(on_accent("#000000"), "#ffffff");
     }
 
     fn cfg(ty: &str, id: &str, url: Option<&str>) -> Config {

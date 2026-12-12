@@ -156,13 +156,13 @@ fn Preview(page: RwSignal<StatusPage>) -> impl IntoView {
             <Show when=move || open.get()>
                 <div class="sp-preview"
                     attr:data-theme=move || page.with(|p| (p.theme != "auto").then(|| p.theme.clone()))
-                    style=move || page.with(|p| p.accent_color.clone().map(|c| format!("--primary:{c}")).unwrap_or_default())>
+                    style=move || page.with(|p| p.accent_color.clone().map(|c| format!("--primary:{c};--primary-text:{}", crate::pages::status_page::on_accent(&c))).unwrap_or_default())>
                     <div class="sp-preview-head">
                         <img src=move || page.with(|p| p.icon.clone().filter(|i| !i.is_empty()).unwrap_or_else(|| "/icon.svg".into())) alt="" width="32" height="32"/>
                         <strong>{move || page.with(|p| p.title.clone())}</strong>
                     </div>
                     {move || page.with(|p| p.description.clone()).filter(|d| !d.is_empty()).map(|d| view! {
-                        <div class="sp-preview-desc" inner_html=crate::components::admin::common::markdown_html(&d)></div>
+                        <div class="sp-preview-desc markdown" inner_html=crate::components::admin::common::markdown_html(&d)></div>
                     })}
                     <div class="sp-preview-banner">{move || t("All Systems Operational")}</div>
                     {move || page.with(|p| p.groups.iter().take(3).map(|g| {
@@ -177,7 +177,7 @@ fn Preview(page: RwSignal<StatusPage>) -> impl IntoView {
                         }
                     }).collect::<Vec<_>>())}
                     {move || page.with(|p| p.footer_text.clone()).filter(|f| !f.is_empty()).map(|f| view! {
-                        <div class="sp-preview-foot" inner_html=crate::components::admin::common::markdown_html(&f)></div>
+                        <div class="sp-preview-foot markdown" inner_html=crate::components::admin::common::markdown_html(&f)></div>
                     })}
                 </div>
             </Show>
