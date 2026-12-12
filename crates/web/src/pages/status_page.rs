@@ -2,6 +2,8 @@
 //! OWNER: web-admin agent.
 use std::time::Duration;
 
+use wasm_bindgen::JsCast;
+
 use crate::api;
 use crate::components::admin::common::{Overall, PlainText, overall_status};
 use crate::components::format::fmt_datetime;
@@ -60,15 +62,47 @@ fn day_key(i: &Incident) -> String {
         .into()
 }
 
-fn set_document_theme(theme: &str) {
+fn set_document_theme(theme: &str, accent: Option<&str>) {
     if let Some(el) = web_sys::window()
         .and_then(|w| w.document())
         .and_then(|d| d.document_element())
     {
         let _ = match theme {
-            "light" | "dark" => el.set_attribute("data-theme", theme),
+            "light" | "dark" | "contrast" => el.set_attribute("data-theme", theme),
             _ => el.remove_attribute("data-theme"),
         };
+        // The server only stores "#rrggbb" accents; text on them is black or white by luminance.
+        let style = el.unchecked_ref::<web_sys::HtmlElement>().style();
+        match accent {
+            Some(c) => {
+                let _ = style.set_property("--primary", c);
+                let _ = style.set_property("--primary-text", on_accent(c));
+            }
+            None => {
+                let _ = style.remove_property("--primary");
+                let _ = style.remove_property("--primary-text");
+            }
+        }
+    }
+}
+
+/// Readable text colour on a "#rrggbb" background: the one with the higher WCAG contrast.
+pub(crate) fn on_accent(c: &str) -> &'static str {
+    let lin = |i: usize| {
+        let v =
+            f64::from(u8::from_str_radix(c.get(i..i + 2).unwrap_or("00"), 16).unwrap_or(0)) / 255.0;
+        if v <= 0.040_45 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let l = 0.2126 * lin(1) + 0.7152 * lin(3) + 0.0722 * lin(5);
+    // Contrast with white (L 1.0) against contrast with near-black text (L ~0.02).
+    if (1.05) / (l + 0.05) >= (l + 0.05) / 0.07 {
+        "#ffffff"
+    } else {
+        "#0b2e17"
     }
 }
 
@@ -321,7 +355,7 @@ pub fn StatusPage() -> impl IntoView {
             match p {
                 Ok(p) => {
                     set_title(&p.config.title);
-                    set_document_theme(&p.config.theme);
+                    set_document_theme(&p.config.theme, p.config.accent_color.as_deref());
                     apply_head(&slug, p.config.icon.as_deref());
                     inject_analytics(&p.config);
                     page.set(Some(p));
@@ -398,7 +432,10 @@ pub fn StatusPage() -> impl IntoView {
     ) {
         on_cleanup(move || h.clear());
     }
-    on_cleanup(crate::state::apply_theme);
+    on_cleanup(|| {
+        set_document_theme("auto", None);
+        crate::state::apply_theme();
+    });
     on_cleanup(restore_head);
 
     let last_status = move |id: i64| {
@@ -727,6 +764,14 @@ fn monitor_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accent_text_is_readable() {
+        assert_eq!(on_accent("#5cdd8b"), "#0b2e17");
+        assert_eq!(on_accent("#1a2b3c"), "#ffffff");
+        assert_eq!(on_accent("#00ff00"), "#0b2e17");
+        assert_eq!(on_accent("#000000"), "#ffffff");
+    }
 
     fn cfg(ty: &str, id: &str, url: Option<&str>) -> Config {
         Config {

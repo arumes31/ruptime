@@ -462,8 +462,10 @@ pub struct StatusPage {
     pub title: String,
     pub description: Option<String>,
     pub icon: Option<String>,
-    /// auto | light | dark
+    /// auto | light | dark | contrast
     pub theme: String,
+    /// "#rrggbb" accent of the page; None = the default green.
+    pub accent_color: Option<String>,
     pub published: bool,
     pub show_tags: bool,
     pub show_powered_by: bool,
@@ -632,6 +634,13 @@ pub struct ChartPoint {
     pub ping: Option<f64>,
     pub ping_min: Option<f64>,
     pub ping_max: Option<f64>,
+    /// 5th, 50th and 95th percentile of the UP pings, from the raw beats (charts up to a week).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ping_p5: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ping_p50: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ping_p95: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

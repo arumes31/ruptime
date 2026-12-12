@@ -1846,5 +1846,13 @@
     "allTime": "All time",
     "Period": "Period",
     "engineUnavailable": "Engine status unavailable (last reading below)",
-    "insightsUnavailable": "Could not load this right now."
+    "insightsUnavailable": "Could not load this right now.",
+    "medianP5P95": "Median (5th – 95th percentile)",
+    "resetZoom": "Reset zoom",
+    "compareLastWeek": "Compare with last week",
+    "High contrast": "High contrast",
+    "Accent colour": "Accent colour",
+    "Reset": "Reset",
+    "Hide preview": "Hide preview",
+    "Show preview": "Show preview"
 }
