@@ -376,7 +376,16 @@ async fn send_notifications(
             continue;
         }
         let msg = format!("Domain name {domain} will expire in {days_remaining} days");
-        if crate::tls::send_all(state, &notifications, &msg).await {
+        let details = serde_json::json!({
+            "kind": "domain",
+            "domain": domain,
+            "days": days_remaining,
+            "expiresOn": expiry,
+            "monitorId": monitor.id,
+            "monitorName": monitor.name,
+            "monitorTarget": monitor.url.clone().or_else(|| monitor.hostname.clone()),
+        });
+        if crate::tls::send_all(state, &notifications, &msg, details).await {
             crate::tls::mark_sent(&state.db, KIND, monitor.id, target).await?;
             return Ok(());
         }

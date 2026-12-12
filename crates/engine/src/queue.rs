@@ -155,6 +155,7 @@ async fn retry_due(state: &AppState) -> anyhow::Result<()> {
                 base_url: crate::beat::setting_string(&state.db, "primaryBaseURL").await,
                 timezone: crate::server_timezone(&state.db).await,
                 last_down_time: None,
+                details: Default::default(),
             },
         };
         if let Some(hb) = ctx.heartbeat.as_mut() {

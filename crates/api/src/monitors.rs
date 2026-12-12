@@ -565,6 +565,7 @@ fn hb_from_row(r: &PgRow) -> sqlx::Result<Heartbeat> {
         retries: r.try_get("retries")?,
         down_count: r.try_get("down_count")?,
         response,
+        notice: None,
     })
 }
 

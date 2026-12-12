@@ -173,6 +173,7 @@ fn row_heartbeat(r: &sqlx::postgres::PgRow) -> anyhow::Result<Heartbeat> {
         retries: r.try_get("retries")?,
         down_count: r.try_get("down_count")?,
         response: r.try_get("response")?,
+        notice: None,
     })
 }
 
@@ -456,6 +457,7 @@ async fn apply_flap(
                     "Flapping: {changes} status changes in {FLAP_WINDOW_MIN} minutes, notifications paused until it is stable. {}",
                     n.msg
                 );
+                n.notice = Some("flapping");
             }
             Some(true)
         }
@@ -464,6 +466,7 @@ async fn apply_flap(
         (true, _) if changes <= i64::from(bean.important) => {
             let mut n = bean.clone();
             n.msg = format!("Stable again after flapping. {}", bean.msg);
+            n.notice = Some("stable");
             *notify = Some(n);
             Some(false)
         }
@@ -774,15 +777,75 @@ pub(crate) async fn notify_context(
                 None
             })
     };
+    let base_url = setting_string(&state.db, "primaryBaseURL").await;
+    let details = notify_details(state, monitor, beat, last_down_time, base_url.as_deref()).await;
     NotifyContext {
         msg,
         monitor: Some(monitor.clone()),
         heartbeat: Some(beat.clone()),
         http: state.http.clone(),
-        base_url: setting_string(&state.db, "primaryBaseURL").await,
+        base_url,
         timezone: crate::server_timezone(&state.db).await,
         last_down_time,
+        details,
     }
+}
+
+/// Facts for rich messages: the last 48 beats up to `beat`, the first error of the outage a recovery
+/// ends, and the published status pages that show the monitor. A failed lookup leaves its part out.
+async fn notify_details(
+    state: &AppState,
+    monitor: &Monitor,
+    beat: &Heartbeat,
+    last_down_time: Option<chrono::DateTime<Utc>>,
+    base_url: Option<&str>,
+) -> serde_json::Value {
+    let db = &state.db;
+    let recent: Vec<(chrono::DateTime<Utc>, Option<f64>, i16)> = sqlx::query_as(
+        "SELECT time, ping, status FROM (SELECT time, ping, status FROM heartbeats
+             WHERE monitor_id = $1 AND time <= $2 ORDER BY time DESC LIMIT 48) r ORDER BY time",
+    )
+    .bind(monitor.id)
+    .bind(beat.time)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+    let mut out = serde_json::json!({
+        "recent": recent.iter().map(|(t, p, s)| serde_json::json!([t.timestamp(), p, s])).collect::<Vec<_>>(),
+    });
+    if let (Status::Up, Some(start)) = (beat.status, last_down_time) {
+        let first: Option<String> = sqlx::query_scalar(
+            "SELECT msg FROM heartbeats WHERE monitor_id = $1 AND time = $2 AND status = 0 LIMIT 1",
+        )
+        .bind(monitor.id)
+        .bind(start)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten();
+        if let Some(f) = first.filter(|f| !f.is_empty()) {
+            out["firstError"] = f.into();
+        }
+    }
+    if let Some(base) = base_url.filter(|b| !b.is_empty()) {
+        let pages: Vec<(String, String)> = sqlx::query_as(
+            "SELECT DISTINCT p.title, p.slug FROM status_pages p
+             JOIN status_page_groups g ON g.status_page_id = p.id
+             JOIN status_page_group_monitors gm ON gm.group_id = g.id
+             WHERE gm.monitor_id = $1 AND p.published ORDER BY p.title LIMIT 3",
+        )
+        .bind(monitor.id)
+        .fetch_all(db)
+        .await
+        .unwrap_or_default();
+        let base = base.trim_end_matches('/');
+        out["statusPages"] = pages
+            .into_iter()
+            .map(|(title, slug)| serde_json::json!({"title": title, "url": format!("{base}/status/{slug}")}))
+            .collect::<Vec<_>>()
+            .into();
+    }
+    out
 }
 
 /// A stored heartbeat by id, `None` when it is gone (pruned, monitor cleared).

@@ -518,6 +518,7 @@ mod tests {
             base_url: None,
             timezone: "UTC".into(),
             last_down_time: None,
+            details: Default::default(),
         }
     }
 

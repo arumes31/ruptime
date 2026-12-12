@@ -6,7 +6,7 @@ use lettre::message::dkim::{
     DkimSigningKey,
 };
 use lettre::message::header::{self, ContentType, HeaderName, HeaderValue};
-use lettre::message::{Mailbox, Mailboxes};
+use lettre::message::{Mailbox, Mailboxes, MultiPart};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::transport::smtp::client::{Tls, TlsParameters};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
@@ -15,8 +15,6 @@ use ruptime_plugin::notify_util::{SENT, cfg_bool, cfg_opt, cfg_str, render_templ
 use ruptime_plugin::ruptime_core::{Field, JsonMap};
 use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::Value;
-
-use crate::util::local_time;
 
 pub struct Smtp;
 
@@ -121,6 +119,19 @@ impl Notifier for Smtp {
                 .help("At least one of To Email, CC and BCC is required."),
             Field::text("smtpCC", "CC"),
             Field::text("smtpBCC", "BCC"),
+            Field::select(
+                "subjectFormat",
+                "Subject format",
+                &[
+                    ("", "Message: [web] [🔴 Down] connect ECONNREFUSED"),
+                    ("status", "Status first: [DOWN] web · connect ECONNREFUSED"),
+                    ("name", "Monitor first: web: DOWN"),
+                ],
+            )
+            .help("Used when Custom Subject is blank."),
+            Field::text("subjectPrefix", "Subject prefix")
+                .placeholder("[ops]")
+                .help("Put in front of every subject, for mail filters."),
             Field::text("customSubject", "Custom Subject").help("leave blank for default subject"),
             Field::textarea("customBody", "Custom Body").help("leave blank for default body"),
             Field::bool("htmlBody", "Use HTML for custom E-mail body"),
@@ -149,10 +160,14 @@ impl Notifier for Smtp {
             None => JsonMap::new(),
         };
 
-        let (mut subject, mut body, mut html) = (ctx.msg.clone(), ctx.msg.clone(), false);
-        if let Some((tz, local)) = local_time(ctx) {
-            body = format!("{}\nTime ({tz}): {local}", ctx.msg);
-        }
+        // The default mail is an HTML layout with a plain-text twin; a custom body replaces both.
+        let mail = crate::mail::render(
+            ctx,
+            &cfg_str(config, "subjectFormat"),
+            &cfg_str(config, "subjectPrefix"),
+        );
+        let (mut subject, mut body, mut html) = (mail.subject.clone(), mail.text.clone(), false);
+        let mut layout = Some(mail.html);
         if (ctx.monitor.is_some() && ctx.heartbeat.is_some()) || ctx.msg.ends_with("Testing") {
             // cannot end with whitespace as this often raises spam scores
             let custom_subject = cfg_str(config, "customSubject").trim().to_string();
@@ -163,6 +178,7 @@ impl Notifier for Smtp {
             if !custom_body.is_empty() {
                 html = cfg_bool(config, "htmlBody");
                 body = render_template(&custom_body, ctx)?;
+                layout = None;
             }
         }
 
@@ -199,12 +215,28 @@ impl Notifier for Smtp {
                 .map_err(|e| anyhow::anyhow!("Invalid header {k}: {e}"))?;
             builder = builder.raw_header(HeaderValue::new(name, v));
         }
-        let content_type = if html {
-            ContentType::TEXT_HTML
-        } else {
-            ContentType::TEXT_PLAIN
+        if mail.important {
+            builder = builder
+                .raw_header(HeaderValue::new(
+                    HeaderName::new_from_ascii_str("Importance"),
+                    "high".into(),
+                ))
+                .raw_header(HeaderValue::new(
+                    HeaderName::new_from_ascii_str("X-Priority"),
+                    "1 (Highest)".into(),
+                ));
+        }
+        let mut message = match layout {
+            Some(layout) => builder.multipart(MultiPart::alternative_plain_html(body, layout))?,
+            None => {
+                let content_type = if html {
+                    ContentType::TEXT_HTML
+                } else {
+                    ContentType::TEXT_PLAIN
+                };
+                builder.header(content_type).body(body)?
+            }
         };
-        let mut message = builder.header(content_type).body(body)?;
 
         if let Some(domain) = cfg_opt(config, "smtpDkimDomain") {
             message.sign(&dkim_config(config, domain)?);
@@ -387,7 +419,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn default_body_has_time_and_no_template_without_testing_suffix() {
+    async fn default_body_is_the_layout_and_no_template_without_testing_suffix() {
         let (port, received) = smtp_server().await;
         let c = notification(port, json!({"customSubject": "custom"}));
         Smtp.send(&c, &ctx_up())
@@ -400,7 +432,10 @@ mod tests {
             .ok();
         let r = received.lock().map(|r| r.clone()).unwrap_or_default();
         assert!(r[0].contains("Subject: custom"), "{}", r[0]);
-        assert!(r[0].contains("Time (UTC): 2026-01-02 03:04:05"), "{}", r[0]);
+        // The default body: an HTML layout with a plain-text twin, times in the server timezone.
+        assert!(r[0].contains("multipart/alternative"), "{}", r[0]);
+        assert!(r[0].contains("2026-01-02 03:04:05 (UTC)"), "{}", r[0]);
+        assert!(!r[0].contains("Importance: high"), "{}", r[0]);
         assert!(
             r[1].contains("Subject: Certificate expires soon"),
             "{}",
