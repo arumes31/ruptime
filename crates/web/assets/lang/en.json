@@ -1822,5 +1822,11 @@
     "Setup has expired. Please restart the server": "Setup has expired. Please restart the server",
     "ruptime has been initialized. If you want to run setup again, please delete the database.": "ruptime has been initialized. If you want to run setup again, please delete the database.",
     "Show language switcher": "Show language switcher",
-    "Add tag": "Add tag"
+    "Add tag": "Add tag",
+    "Pin": "Pin",
+    "Open in new tab": "Open in new tab",
+    "noMonitorsMatch": "No monitors match these filters.",
+    "Clear all": "Clear all",
+    "monitorCount": "{n} monitor | {n} monitors",
+    "searchSyntaxHelp": "Search names, URLs and tags. Filters: status:down, tag:prod, type:http, latency>800, uptime<99"
 }
