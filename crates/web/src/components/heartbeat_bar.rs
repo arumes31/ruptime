@@ -101,6 +101,15 @@ pub fn HeartbeatBar(
     let slots = if small { SMALL_SLOTS } else { SLOTS };
     // The beat whose card is open (full-size bars; list bars sit inside a row link).
     let picked = RwSignal::new(None::<Heartbeat>);
+    // Cleared or scrolled out of the bar: close its card.
+    Effect::new(move |_| {
+        let id = picked.with(|p| p.as_ref().map(|p| p.id));
+        if let Some(id) = id
+            && !beats.with(|b| b.iter().any(|h| h.id == id))
+        {
+            picked.set(None);
+        }
+    });
     let card = move || {
         picked.get().map(|hb| {
             let text = beat_text(&hb);
@@ -136,8 +145,8 @@ pub fn HeartbeatBar(
                         let hb = hb.clone();
                         let id = hb.id;
                         view! {
-                            <div class=beat_class(hb.status) class:picked=move || picked.with(|p| p.as_ref().is_some_and(|p| p.id == id))
-                                title=title on:click=move |_| picked.set(Some(hb.clone()))></div>
+                            <button type="button" class=beat_class(hb.status) class:picked=move || picked.with(|p| p.as_ref().is_some_and(|p| p.id == id))
+                                title=title.clone() aria-label=title on:click=move |_| picked.set(Some(hb.clone()))></button>
                         }
                         .into_any()
                     });

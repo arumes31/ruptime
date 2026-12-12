@@ -278,6 +278,12 @@ pub fn PingChart(monitor_id: i64) -> impl IntoView {
                     pts.retain(|p| p.timestamp >= zf && p.timestamp <= zt);
                     old.retain(|p| p.timestamp >= zf && p.timestamp <= zt);
                 }
+                // Last week has no percentiles (too old for raw beats): compare averages with averages.
+                if !old.is_empty() {
+                    for p in &mut pts {
+                        (p.ping_p5, p.ping_p50, p.ping_p95) = (None, None, None);
+                    }
+                }
                 let top = data_max(&pts).max(data_max(&old));
                 let g = geometry_scaled(&pts, from, to, top);
                 let prev = (!old.is_empty()).then(|| geometry_scaled(&old, from, to, top).line);

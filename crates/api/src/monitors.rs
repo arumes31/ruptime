@@ -860,14 +860,75 @@ async fn important_all_h<A: Auth>(
 #[derive(Deserialize)]
 struct LimitQuery {
     limit: Option<i64>,
+    /// The web UI's snapshot form, see `SlimBeat`.
+    #[serde(default)]
+    compact: bool,
+}
+
+/// A snapshot beat for the monitor list: no monitor id (the map key has it), default values left out
+/// and the message cut, which keeps the snapshot small with thousands of monitors. The detail page
+/// loads full beats.
+#[derive(serde::Serialize)]
+struct SlimBeat<'a> {
+    id: i64,
+    status: Status,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    msg: &'a str,
+    time: DateTime<Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ping: Option<f64>,
+    #[serde(skip_serializing_if = "is_zero")]
+    duration: i32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    important: bool,
+    #[serde(skip_serializing_if = "is_zero")]
+    retries: i32,
+    #[serde(skip_serializing_if = "is_zero")]
+    down_count: i32,
+}
+
+/// Characters of a message kept in the compact snapshot.
+const SLIM_MSG: usize = 200;
+
+fn is_zero(v: &i32) -> bool {
+    *v == 0
+}
+
+impl<'a> From<&'a Heartbeat> for SlimBeat<'a> {
+    fn from(b: &'a Heartbeat) -> Self {
+        let cut = b
+            .msg
+            .char_indices()
+            .nth(SLIM_MSG)
+            .map_or(b.msg.len(), |(i, _)| i);
+        SlimBeat {
+            id: b.id,
+            status: b.status,
+            msg: &b.msg[..cut],
+            time: b.time,
+            ping: b.ping,
+            duration: b.duration,
+            important: b.important,
+            retries: b.retries,
+            down_count: b.down_count,
+        }
+    }
 }
 
 async fn latest_h<A: Auth>(
     _: A,
     State(s): State<AppState>,
     Query(q): Query<LimitQuery>,
-) -> Result<Json<BTreeMap<String, Vec<Heartbeat>>>> {
-    Ok(Json(latest(&s.db, q.limit.unwrap_or(100)).await?))
+) -> Result<Response> {
+    let map = latest(&s.db, q.limit.unwrap_or(100)).await?;
+    if !q.compact {
+        return Ok(Json(map).into_response());
+    }
+    let slim: BTreeMap<&str, Vec<SlimBeat>> = map
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.iter().map(SlimBeat::from).collect()))
+        .collect();
+    Ok(Json(slim).into_response())
 }
 
 async fn clear_heartbeats_h<A: Auth>(

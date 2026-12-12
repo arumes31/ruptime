@@ -452,3 +452,33 @@ h5.settings-subheading { margin-top: 0; padding-top: 1.5rem; border-top: 1px sol
 .cert-path li + li::before { content: "↑"; position: absolute; top: -.85rem; left: 1rem; color: var(--muted); font-size: .8rem; }
 .cert-path .cert-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cert-path .badge { margin-left: auto; }
+/* monitor list: meta row, search suggestions, filter counts, hover actions, pins, tints, empty result */
+.list-meta { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-top: .5rem; font-size: .85rem; }
+.list-meta .btn-sm { padding: .1rem .5rem; font-size: .75rem; }
+.search-suggest { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 30; display: flex; flex-wrap: wrap; gap: 4px; padding: 6px; background: var(--box); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
+.chip { border: 1px solid var(--border); background: var(--hover); color: var(--text); border-radius: 50rem; padding: .1rem .6rem; font-size: .8rem; cursor: pointer; }
+.chip:hover { border-color: var(--primary); }
+.facet-count { margin-left: .35rem; color: var(--muted); font-size: .8em; font-variant-numeric: tabular-nums; }
+.monitor-item { position: relative; }
+.monitor-item.row-down:not(.active):not(:hover) { background: color-mix(in srgb, var(--danger) 9%, transparent); }
+.monitor-item.row-pending:not(.active):not(:hover) { background: color-mix(in srgb, var(--warning) 9%, transparent); }
+.monitor-item.pinned .monitor-name { font-weight: 600; }
+.pin-mark { color: var(--warning); display: inline-flex; }
+.pin-mark svg { width: 12px; height: 12px; fill: currentColor; }
+.row-actions { position: absolute; top: .35rem; right: .35rem; display: none; gap: 2px; padding: 2px; background: var(--box); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow); }
+.monitor-item:hover .row-actions, .monitor-item:focus-within .row-actions { display: flex; }
+.row-actions .btn-icon { width: 26px; height: 26px; }
+.row-actions .btn-icon svg { width: 14px; height: 14px; }
+.row-actions .btn-icon.on { color: var(--warning); }
+.row-actions .btn-icon.on svg { fill: currentColor; }
+.empty-filter { padding: 1rem .5rem; text-align: center; color: var(--muted); }
+.empty-filter .chips { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin: .5rem 0 .8rem; }
+.selection-bar { margin: 0; padding: .5rem .6rem; border-top: 1px solid var(--border); background: var(--box); box-shadow: 0 -6px 18px rgba(0, 0, 0, .15); border-radius: 0 0 var(--radius) var(--radius); }
+
+/* status shapes, not only colours: down beats are striped, pending beats notched, badges carry a glyph */
+.beat.down { background-image: repeating-linear-gradient(135deg, rgba(0, 0, 0, .28) 0 2px, transparent 2px 4px); }
+.beat.pending { clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 82%, 0 100%); }
+.uptime.bg-danger::before { content: "\2715\00a0"; }
+.uptime.bg-warning::before { content: "!\00a0"; }
+.hp-bar button.beat { border: 0; padding: 0; cursor: pointer; }
+.hp-bar button.beat:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
