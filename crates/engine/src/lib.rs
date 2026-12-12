@@ -16,6 +16,7 @@ pub mod beat;
 pub mod conditions;
 pub mod domain_expiry;
 pub mod maintenance;
+pub mod maintenance_notices;
 pub mod notify;
 mod queue;
 pub mod retention;
@@ -197,6 +198,7 @@ pub async fn run_staggered(
     let _retention = tokio::spawn(retention::run(state.clone()));
     let _queue = tokio::spawn(queue::run(state.clone()));
     let _dead_man = tokio::spawn(dead_man(state.db.clone()));
+    let _notices = tokio::spawn(maintenance_notices::run(state.clone()));
 
     let mut boot: VecDeque<i64> =
         match sqlx::query_scalar::<_, i64>("SELECT id FROM monitors WHERE active ORDER BY id")

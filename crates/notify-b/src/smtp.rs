@@ -6,7 +6,7 @@ use lettre::message::dkim::{
     DkimSigningKey,
 };
 use lettre::message::header::{self, ContentType, HeaderName, HeaderValue};
-use lettre::message::{Mailbox, Mailboxes, MultiPart};
+use lettre::message::{Attachment, Mailbox, Mailboxes, MultiPart};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::transport::smtp::client::{Tls, TlsParameters};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
@@ -227,7 +227,21 @@ impl Notifier for Smtp {
                 ));
         }
         let mut message = match layout {
-            Some(layout) => builder.multipart(MultiPart::alternative_plain_html(body, layout))?,
+            Some(layout) => {
+                let alt = MultiPart::alternative_plain_html(body, layout);
+                // Maintenance notices invite to the window.
+                match ctx.details.get("ics").and_then(Value::as_str) {
+                    Some(ics) => {
+                        builder.multipart(MultiPart::mixed().multipart(alt).singlepart(
+                            Attachment::new("maintenance.ics".into()).body(
+                                ics.to_string(),
+                                ContentType::parse("text/calendar; charset=utf-8; method=PUBLISH")?,
+                            ),
+                        ))?
+                    }
+                    None => builder.multipart(alt)?,
+                }
+            }
             None => {
                 let content_type = if html {
                     ContentType::TEXT_HTML
@@ -440,6 +454,27 @@ mod tests {
             r[1].contains("Subject: Certificate expires soon"),
             "{}",
             r[1]
+        );
+    }
+
+    #[tokio::test]
+    async fn maintenance_notice_carries_the_invite() {
+        let (port, received) = smtp_server().await;
+        let c = notification(port, json!({}));
+        let mut ctx = ctx_msg("Maintenance \"DB\" starts soon");
+        ctx.details = json!({"kind": "maintenance-start", "title": "DB", "start": "2026-01-02T03:00:00Z",
+            "end": "2026-01-02T04:00:00Z", "monitors": ["api"], "ics": "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n"});
+        Smtp.send(&c, &ctx).await.map_err(|e| e.to_string()).ok();
+        let r = received.lock().map(|r| r.clone()).unwrap_or_default();
+        assert!(
+            r[0].contains("multipart/mixed") && r[0].contains("text/calendar"),
+            "{}",
+            r[0]
+        );
+        assert!(
+            r[0].contains("maintenance.ics") && r[0].contains("Maintenance starts soon: DB"),
+            "{}",
+            r[0]
         );
     }
 

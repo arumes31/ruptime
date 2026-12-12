@@ -37,7 +37,7 @@ const STRATEGIES: [&str; 6] = [
 ];
 
 const COLS: &str = "id, title, description, strategy, active, start_date, end_date, start_time, end_time, weekdays, \
-    days_of_month, interval_day, cron, duration, timezone, created_at";
+    days_of_month, interval_day, cron, duration, timezone, created_at, notify";
 
 fn from_row(r: &PgRow) -> sqlx::Result<Maintenance> {
     Ok(Maintenance {
@@ -60,6 +60,7 @@ fn from_row(r: &PgRow) -> sqlx::Result<Maintenance> {
         monitor_ids: vec![],
         status_page_ids: vec![],
         created_at: r.try_get("created_at")?,
+        notify: r.try_get("notify")?,
         ..Default::default()
     })
 }
@@ -188,13 +189,13 @@ pub(crate) async fn save(conn: &mut PgConnection, m: &Maintenance, id: Option<i6
     let q = match id {
         None => sqlx::query_scalar(
             "INSERT INTO maintenance (title, description, strategy, active, start_date, end_date, start_time, end_time, \
-             weekdays, days_of_month, interval_day, cron, duration, timezone) \
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id",
+             weekdays, days_of_month, interval_day, cron, duration, timezone, notify) \
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id",
         ),
         Some(_) => sqlx::query_scalar(
             "UPDATE maintenance SET title=$1, description=$2, strategy=$3, active=$4, start_date=$5, end_date=$6, \
              start_time=$7, end_time=$8, weekdays=$9, days_of_month=$10, interval_day=$11, cron=$12, duration=$13, \
-             timezone=$14 WHERE id=$15 RETURNING id",
+             timezone=$14, notify=$15 WHERE id=$16 RETURNING id",
         ),
     };
     let q = q
@@ -211,7 +212,8 @@ pub(crate) async fn save(conn: &mut PgConnection, m: &Maintenance, id: Option<i6
         .bind(m.interval_day)
         .bind(m.cron.as_deref().map(str::trim))
         .bind(m.duration)
-        .bind(&m.timezone);
+        .bind(&m.timezone)
+        .bind(m.notify);
     let id: i64 = match id {
         Some(id) => q.bind(id),
         None => q,

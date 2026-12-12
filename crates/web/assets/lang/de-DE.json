@@ -1945,5 +1945,7 @@
     "notifyPendingLabel": "Beim ersten fehlgeschlagenen Check warnen",
     "notifyPendingHelp": "Sendet eine Meldung, solange noch Wiederholungen übrig sind, bevor der Monitor als ausgefallen gilt.",
     "slowResponseLabel": "Warnung bei langsamer Antwort (ms)",
-    "slowResponseHelp": "Meldet, wenn ein erfolgreicher Check länger dauert, und erneut, sobald er wieder darunter liegt. Leer: aus."
+    "slowResponseHelp": "Meldet, wenn ein erfolgreicher Check länger dauert, und erneut, sobald er wieder darunter liegt. Leer: aus.",
+    "maintenanceNotifyLabel": "An die Benachrichtigungskanäle der Monitore ankündigen",
+    "maintenanceNotifyHelp": "Sendet bis zu einer Stunde vor jedem Fenster eine Meldung (Mails mit Kalendereinladung) und eine, wenn es vorbei ist."
 }

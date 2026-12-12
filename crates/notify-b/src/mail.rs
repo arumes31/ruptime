@@ -28,6 +28,9 @@ pub enum Kind {
     /// Response time above the monitor's limit, and back under it.
     Slow,
     Fast,
+    /// A maintenance window with notices on: about to start, over.
+    MaintStart,
+    MaintEnd,
     Cert,
     Domain,
     Test,
@@ -38,6 +41,8 @@ pub fn kind(ctx: &NotifyContext) -> Kind {
     match ctx.details.get("kind").and_then(Value::as_str) {
         Some("cert") => return Kind::Cert,
         Some("domain") => return Kind::Domain,
+        Some("maintenance-start") => return Kind::MaintStart,
+        Some("maintenance-end") => return Kind::MaintEnd,
         _ => {}
     }
     let Some(h) = &ctx.heartbeat else {
@@ -77,6 +82,8 @@ fn look(k: Kind, days: Option<i64>) -> (&'static str, &'static str, &'static str
         Kind::Flapping => (AMBER, "#2b1d00", "FLAPPING", "&#8645;"),
         Kind::Slow => (AMBER, "#2b1d00", "SLOW", "&#9203;"),
         Kind::Fast => (GREEN, "#0b2e17", "NORMAL", "&#10004;"),
+        Kind::MaintStart => ("#1747f5", "#ffffff", "MAINTENANCE", "&#9881;"),
+        Kind::MaintEnd => (GREEN, "#0b2e17", "MAINTENANCE OVER", "&#10004;"),
         Kind::Maintenance => ("#1747f5", "#ffffff", "MAINTENANCE", "&#9881;"),
         Kind::Cert | Kind::Domain if days.is_some_and(|d| d <= 7) => {
             (RED, "#ffffff", "EXPIRES", "!")
@@ -541,6 +548,8 @@ pub fn render(ctx: &NotifyContext, subject_format: &str, prefix: &str) -> Mail {
         Kind::Stable => format!("{name} is stable again"),
         Kind::Slow => format!("{name} answers slowly"),
         Kind::Fast => format!("{name} answers at normal speed again"),
+        Kind::MaintStart => format!("Maintenance starts soon: {}", detail_str("title")),
+        Kind::MaintEnd => format!("Maintenance is over: {}", detail_str("title")),
         Kind::Cert => format!(
             "A certificate of {name} expires in {} days",
             days.unwrap_or_default()
@@ -593,6 +602,28 @@ pub fn render(ctx: &NotifyContext, subject_format: &str, prefix: &str) -> Mail {
         }
         if let Some(m) = m {
             facts.extend(type_rows(m, h));
+        }
+    }
+    if matches!(k, Kind::MaintStart | Kind::MaintEnd) {
+        for (label, key) in [("Starts", "start"), ("Ends", "end")] {
+            if let Ok(t) = detail_str(key).parse::<DateTime<Utc>>() {
+                facts.push((label.into(), local(ctx, t)));
+            }
+        }
+        let monitors: Vec<&str> = ctx
+            .details
+            .get("monitors")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        if !monitors.is_empty() {
+            facts.push(("Monitors".into(), cut(&monitors.join(", "), 500)));
+        }
+        let description = detail_str("description");
+        if k == Kind::MaintStart && !description.trim().is_empty() {
+            facts.push(("Details".into(), cut(&description, 500)));
         }
     }
     if k == Kind::Domain {
