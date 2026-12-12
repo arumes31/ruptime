@@ -1966,10 +1966,21 @@
     "Period": "Zeitraum",
     "engineUnavailable": "Engine-Status nicht verfügbar (letzter Stand unten)",
     "insightsUnavailable": "Konnte gerade nicht geladen werden.",
+<<<<<<< HEAD
     "notifyPendingLabel": "Beim ersten fehlgeschlagenen Check warnen",
     "notifyPendingHelp": "Sendet eine Meldung, solange noch Wiederholungen übrig sind, bevor der Monitor als ausgefallen gilt.",
     "slowResponseLabel": "Warnung bei langsamer Antwort (ms)",
     "slowResponseHelp": "Meldet, wenn ein erfolgreicher Check länger dauert, und erneut, sobald er wieder darunter liegt. Leer: aus.",
     "maintenanceNotifyLabel": "An die Benachrichtigungskanäle der Monitore ankündigen",
     "maintenanceNotifyHelp": "Sendet bis zu einer Stunde vor jedem Fenster eine Meldung (Mails mit Kalendereinladung) und eine, wenn es vorbei ist."
+=======
+    "medianP5P95": "Median (5. – 95. Perzentil)",
+    "resetZoom": "Zoom zurücksetzen",
+    "compareLastWeek": "Mit letzter Woche vergleichen",
+    "High contrast": "Hoher Kontrast",
+    "Accent colour": "Akzentfarbe",
+    "Reset": "Zurücksetzen",
+    "Hide preview": "Vorschau ausblenden",
+    "Show preview": "Vorschau anzeigen"
+>>>>>>> origin/main
 }

@@ -426,8 +426,24 @@ pub async fn avg_ping_days(db: &PgPool, monitor_id: i64, days: i64) -> anyhow::R
 
 /// Buckets of the last `hours`, newest first (upstream order). `ping` is `None` for buckets without UP beats.
 pub async fn chart(db: &PgPool, monitor_id: i64, hours: i64) -> anyhow::Result<Vec<ChartPoint>> {
-    let (p, num) = tier(hours);
-    let now = Utc::now();
+    chart_at(db, monitor_id, hours, 0).await
+}
+
+/// The chart of the `hours` ending `shift` hours ago. A shifted window takes the coarser tier of
+/// `hours + shift`, since finer buckets are deleted sooner.
+pub async fn chart_at(
+    db: &PgPool,
+    monitor_id: i64,
+    hours: i64,
+    shift: i64,
+) -> anyhow::Result<Vec<ChartPoint>> {
+    let (p, _) = tier(hours + shift);
+    let num = match p {
+        Period::Minute => hours * 60,
+        Period::Hour => hours,
+        Period::Day => (hours / 24).clamp(1, 365),
+    };
+    let now = Utc::now() - chrono::Duration::hours(shift);
     let calc = load(db, monitor_id, p, num, now).await?;
     let to_i32 = |v: i64| i32::try_from(v).unwrap_or(i32::MAX);
     Ok(calc
@@ -443,9 +459,55 @@ pub async fn chart(db: &PgPool, monitor_id: i64, hours: i64) -> anyhow::Result<V
                 ping: has_ping.then_some(b.avg_ping),
                 ping_min: has_ping.then_some(b.min_ping),
                 ping_max: has_ping.then_some(b.max_ping),
+                ..Default::default()
             }
         })
         .collect())
+}
+
+/// Fill the 5th/50th/95th ping percentiles of each point from the raw UP beats of its bucket.
+/// Points must be one bucket apart (as `chart` returns them, any order).
+/// shortcut: one percentile query over the raw beats, so only for windows up to a week.
+pub async fn add_percentiles(
+    db: &PgPool,
+    monitor_id: i64,
+    window_hours: i64,
+    points: &mut [ChartPoint],
+) -> anyhow::Result<()> {
+    let (Some(from), Some(to)) = (
+        points.iter().map(|p| p.timestamp).min(),
+        points.iter().map(|p| p.timestamp).max(),
+    ) else {
+        return Ok(());
+    };
+    // The chart's own bucket size (points are sparse, so gaps cannot tell it).
+    let step = tier(window_hours).0.secs();
+    let rows: Vec<(i64, f64, f64, f64)> = sqlx::query_as(
+        "SELECT floor(extract(epoch FROM time) / $4)::bigint * $4,
+                percentile_cont(0.05) WITHIN GROUP (ORDER BY ping),
+                percentile_cont(0.5) WITHIN GROUP (ORDER BY ping),
+                percentile_cont(0.95) WITHIN GROUP (ORDER BY ping)
+         FROM heartbeats
+         WHERE monitor_id = $1 AND status = 1 AND ping IS NOT NULL
+           AND time >= to_timestamp($2) AND time < to_timestamp($3 + $4)
+         GROUP BY 1",
+    )
+    .bind(monitor_id)
+    .bind(from)
+    .bind(to)
+    .bind(step)
+    .fetch_all(db)
+    .await?;
+    let by_ts: HashMap<i64, (f64, f64, f64)> = rows
+        .into_iter()
+        .map(|(t, a, b, c)| (t, (a, b, c)))
+        .collect();
+    for p in points {
+        if let Some((p5, p50, p95)) = by_ts.get(&p.timestamp) {
+            (p.ping_p5, p.ping_p50, p.ping_p95) = (Some(*p5), Some(*p50), Some(*p95));
+        }
+    }
+    Ok(())
 }
 
 /// Add one beat to the minutely, hourly and daily buckets. Each bucket is updated by a single

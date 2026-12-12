@@ -1252,6 +1252,8 @@ async fn push_examples_h<A: Auth>(_: A) -> Json<serde_json::Value> {
 #[derive(Deserialize)]
 struct ChartQuery {
     hours: Option<i64>,
+    /// End the window this many hours ago (compare with an earlier period).
+    shift: Option<i64>,
 }
 
 async fn chart_h<A: Auth>(
@@ -1262,8 +1264,13 @@ async fn chart_h<A: Auth>(
 ) -> Result<Json<Vec<ChartPoint>>> {
     ensure_exists(&s.db, id).await?;
     let hours = q.hours.unwrap_or(24);
-    if !(1..=8760).contains(&hours) {
+    let shift = q.shift.unwrap_or(0);
+    if !(1..=8760).contains(&hours) || !(0..=8760).contains(&shift) {
         return Err(bad("Invalid period."));
     }
-    Ok(Json(ruptime_engine::uptime::chart(&s.db, id, hours).await?))
+    let mut points = ruptime_engine::uptime::chart_at(&s.db, id, hours, shift).await?;
+    if hours + shift <= 168 {
+        ruptime_engine::uptime::add_percentiles(&s.db, id, hours + shift, &mut points).await?;
+    }
+    Ok(Json(points))
 }
