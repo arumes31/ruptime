@@ -44,11 +44,10 @@ pub fn kind(ctx: &NotifyContext) -> Kind {
             Kind::Info
         };
     };
-    if h.msg.starts_with("Flapping:") {
-        return Kind::Flapping;
-    }
-    if h.msg.starts_with("Stable again after flapping") {
-        return Kind::Stable;
+    match h.notice {
+        Some("flapping") => return Kind::Flapping,
+        Some("stable") => return Kind::Stable,
+        _ => {}
     }
     match h.status {
         Status::Down if !h.important => Kind::Reminder,
@@ -229,11 +228,22 @@ fn db_server(conn: &str) -> String {
                 format!("{host}{port} / {db}")
             }
         }
-        _ => redact_url(conn)
+        // Multi-host URLs do not parse: drop everything up to the last '@' after the scheme.
+        _ if conn.contains("://") => {
+            let (scheme, rest) = conn.split_once("://").unwrap_or_default();
+            let rest = rest.rsplit_once('@').map_or(rest, |(_, r)| r);
+            format!(
+                "{scheme}://{}",
+                rest.split(['?', ';']).next().unwrap_or_default()
+            )
+        }
+        _ => conn
             .split(';')
             .filter(|p| {
-                let k = p.trim().to_lowercase();
-                !(k.starts_with("password") || k.starts_with("pwd") || k.starts_with("user"))
+                let k = p.trim().to_lowercase().replace([' ', '_'], "");
+                !["password", "pwd", "user", "uid"]
+                    .iter()
+                    .any(|s| k.starts_with(s))
             })
             .collect::<Vec<_>>()
             .join(";"),
@@ -261,8 +271,13 @@ fn type_rows(m: &Monitor, h: &Heartbeat) -> Vec<(String, String)> {
                 };
                 rows.push(("Expected".into(), expected));
             }
-            if let (Some(a), Some(b)) = (h.msg.find(" in ["), h.msg.rfind(']')) {
-                rows.push(("Found".into(), cut(&h.msg[a + 5..b], 300)));
+            if let Some(found) = h
+                .msg
+                .find(" in [")
+                .map(|a| &h.msg[a + 5..])
+                .and_then(|r| r.rfind(']').map(|b| &r[..b]))
+            {
+                rows.push(("Found".into(), cut(found, 300)));
             }
         }
         "json-query" => {
@@ -542,7 +557,7 @@ pub fn render(ctx: &NotifyContext, subject_format: &str, prefix: &str) -> Mail {
             facts.push(("Expires on".into(), local(ctx, e)));
         }
         if let Some(t) = ctx.details.get("monitorTarget").and_then(Value::as_str) {
-            facts.push(("Monitor".into(), format!("{name} ({t})")));
+            facts.push(("Monitor".into(), format!("{name} ({})", redact_url(t))));
         }
     }
     if k == Kind::Cert
@@ -806,14 +821,20 @@ mod tests {
         assert_eq!(kind(&ctx(Status::Down, true, "x")), Kind::Down);
         assert_eq!(kind(&ctx(Status::Down, false, "x")), Kind::Reminder);
         assert_eq!(kind(&ctx(Status::Up, true, "x")), Kind::Up);
+        // Message text (a push sender writes it) does not pick the layout; the engine's notice does.
         assert_eq!(
-            kind(&ctx(Status::Down, true, "Flapping: 4 status changes")),
-            Kind::Flapping
+            kind(&ctx(Status::Down, true, "Stable again after flapping. ok")),
+            Kind::Down
         );
-        assert_eq!(
-            kind(&ctx(Status::Up, true, "Stable again after flapping. ok")),
-            Kind::Stable
-        );
+        let notice = |n| {
+            let mut c = ctx(Status::Down, true, "x");
+            if let Some(h) = c.heartbeat.as_mut() {
+                h.notice = Some(n);
+            }
+            kind(&c)
+        };
+        assert_eq!(notice("flapping"), Kind::Flapping);
+        assert_eq!(notice("stable"), Kind::Stable);
         let mut c = ctx(Status::Up, true, "x");
         c.details = json!({"kind": "cert", "days": 5});
         assert_eq!(kind(&c), Kind::Cert);
@@ -862,6 +883,11 @@ mod tests {
             db_server("Server=db;Database=app;User Id=sa;Password=x"),
             "Server=db;Database=app"
         );
+        assert_eq!(
+            db_server("mongodb://u:p@h1:27017,h2:27017/db?authSource=admin"),
+            "mongodb://h1:27017,h2:27017/db"
+        );
+        assert_eq!(db_server("Server=db;UID=sa;User_ID=x"), "Server=db");
     }
 
     #[test]

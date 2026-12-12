@@ -173,6 +173,7 @@ fn row_heartbeat(r: &sqlx::postgres::PgRow) -> anyhow::Result<Heartbeat> {
         retries: r.try_get("retries")?,
         down_count: r.try_get("down_count")?,
         response: r.try_get("response")?,
+        notice: None,
     })
 }
 
@@ -411,6 +412,7 @@ async fn apply_flap(
                     "Flapping: {changes} status changes in {FLAP_WINDOW_MIN} minutes, notifications paused until it is stable. {}",
                     n.msg
                 );
+                n.notice = Some("flapping");
             }
             Some(true)
         }
@@ -419,6 +421,7 @@ async fn apply_flap(
         (true, _) if changes <= i64::from(bean.important) => {
             let mut n = bean.clone();
             n.msg = format!("Stable again after flapping. {}", bean.msg);
+            n.notice = Some("stable");
             *notify = Some(n);
             Some(false)
         }
