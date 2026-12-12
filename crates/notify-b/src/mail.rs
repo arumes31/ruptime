@@ -456,6 +456,45 @@ pub fn subject(ctx: &NotifyContext, k: Kind, format: &str, prefix: &str) -> Stri
     }
 }
 
+/// After an outage of 30 minutes or more: a link to the first status page's editor with an incident
+/// draft (the admin reviews it before anything is published).
+fn writeup_link(ctx: &NotifyContext, k: Kind, name: &str) -> Option<(String, String, bool)> {
+    let h = ctx.heartbeat.as_ref().filter(|_| k == Kind::Up)?;
+    let start = ctx
+        .last_down_time
+        .filter(|s| (h.time - *s).num_minutes() >= 30)?;
+    let page = ctx
+        .details
+        .get("statusPages")?
+        .as_array()?
+        .first()?
+        .get("url")?
+        .as_str()?;
+    let mut content = format!(
+        "{name} was down from {} to {} ({}).",
+        local(ctx, start),
+        local(ctx, h.time),
+        fmt_duration((h.time - start).num_seconds())
+    );
+    if let Some(e) = ctx
+        .details
+        .get("firstError")
+        .and_then(Value::as_str)
+        .filter(|e| !e.is_empty())
+    {
+        content.push_str(&format!("\n\nFirst error: {}", cut(e, 300)));
+    }
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("writeupTitle", &format!("{name} outage"))
+        .append_pair("writeupContent", &content)
+        .finish();
+    Some((
+        format!("{page}/edit?{query}"),
+        "Write up this outage".into(),
+        false,
+    ))
+}
+
 /// The default mail for `ctx` (a test send renders a sample alert).
 pub fn render(ctx: &NotifyContext, subject_format: &str, prefix: &str) -> Mail {
     let k = kind(ctx);
@@ -621,6 +660,9 @@ pub fn render(ctx: &NotifyContext, subject_format: &str, prefix: &str) -> Mail {
         ) {
             links.push((u.to_string(), format!("Status page: {t}"), false));
         }
+    }
+    if let Some(l) = writeup_link(ctx, k, &name) {
+        links.push(l);
     }
 
     // Preheader: the line inbox lists show under the subject.
@@ -931,6 +973,12 @@ mod tests {
                 && m.text.contains("First error: connect ECONNREFUSED")
         );
         assert!(m.html.contains("Back up after 1 h 5 min of downtime."));
+        // 65 minutes down: a write-up draft link to the status page editor (name escaped in HTML).
+        assert!(
+            m.text.contains("Write up this outage: https://status.example.com/status/shop/edit?writeupTitle=web+%3Cb%3E+outage&writeupContent=web+%3Cb%3E+was+down+from"),
+            "{}",
+            m.text
+        );
         let d = ctx(Status::Down, true, "timeout\nmore");
         assert_eq!(
             subject(&d, kind(&d), "status", ""),
