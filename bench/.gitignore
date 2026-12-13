@@ -2,3 +2,4 @@ node_modules/
 results.jsonl
 stats.tmp
 *.log
+frames/

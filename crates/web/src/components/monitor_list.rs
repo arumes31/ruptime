@@ -625,6 +625,8 @@ fn item(r: Row, ctx: ListCtx, current: Memo<Option<i64>>, bar_theme: &str) -> An
     } = r;
     let id = m.id;
     let is_group = m.kind == "group";
+    // Dropping on a group moves into it; on any other row, next to that row (out of a group, too).
+    let drop_parent = if is_group { Some(m.id) } else { m.parent_id };
     // Memos so only the monitor whose data changed re-renders. Beats are only appended, so the cheap
     // `newest` key decides whether this row's list changed; only then is it copied.
     let newest = Memo::new(move |_| {
@@ -678,20 +680,17 @@ fn item(r: Row, ctx: ListCtx, current: Memo<Option<i64>>, bar_theme: &str) -> An
                 }
                 on:dragend=move |_| { ctx.dragging.set(None); ctx.drag_over.set(None); }
                 on:dragover=move |e| {
-                    // Only groups take drops; anything else lets the event pass (no drop allowed there).
-                    if is_group {
-                        e.prevent_default();
-                        ctx.drag_over.set(Some(id));
-                    }
+                    e.prevent_default();
+                    e.stop_propagation();
+                    if is_group { ctx.drag_over.set(Some(id)); }
                 }
                 on:dragleave=move |_| if ctx.drag_over.get_untracked() == Some(id) { ctx.drag_over.set(None) }
                 on:drop=move |e| {
-                    if is_group {
-                        e.prevent_default();
-                        ctx.drag_over.set(None);
-                        if let Some(dragged) = dragged_id(&e) {
-                            move_monitor(dragged, Some(id));
-                        }
+                    e.prevent_default();
+                    e.stop_propagation();
+                    ctx.drag_over.set(None);
+                    if let Some(dragged) = dragged_id(&e).filter(|d| *d != id) {
+                        move_monitor(dragged, drop_parent);
                     }
                 }>
                 <Show when=move || ctx.select_mode.get()>
@@ -1149,7 +1148,13 @@ pub fn MonitorList() -> impl IntoView {
                     </div>
                 </div>
             </div>
-            <div class="monitor-list" node_ref=list_ref on:scroll=move |_| measure()>
+            // Dropped on the list outside any row: out of its group, to the top level.
+            <div class="monitor-list" node_ref=list_ref on:scroll=move |_| measure()
+                on:dragover=move |e| e.prevent_default()
+                on:drop=move |e| {
+                    e.prevent_default();
+                    if let Some(dragged) = dragged_id(&e) { move_monitor(dragged, None); }
+                }>
                 <Show when=move || s.loaded.get() fallback=|| view! { <div class="list-loading">"…"</div> }>
                     <Show when=move || !s.monitors.with(BTreeMap::is_empty)
                         fallback=|| view! { <div class="text-center mt-3">{t("No Monitors, please")}" "<A href="/add">{t("add one")}</A></div> }>

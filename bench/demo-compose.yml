@@ -1,0 +1,16 @@
+services:
+  api:
+    image: nginx:alpine
+  shop:
+    image: nginx:alpine
+    container_name: shop
+  db:
+    image: postgres:18
+    environment: { POSTGRES_USER: ruptime, POSTGRES_PASSWORD: demo, POSTGRES_DB: ruptime }
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "ruptime"], interval: 2s, retries: 30 }
+  ruptime:
+    image: ${RUPTIME_IMAGE:-ghcr.io/arumes31/ruptime:latest}
+    depends_on: { db: { condition: service_healthy } }
+    ports: ["127.0.0.1:3001:3001"]
+    environment:
+      DATABASE_URL: postgres://ruptime:demo@db:5432/ruptime

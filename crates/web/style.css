@@ -15,7 +15,7 @@
    --text, --muted, --border    body text, secondary text, separators
    --input-bg, --empty-beat     form fields, heartbeat bar slots without data
    --shadow, --radius           card elevation and corner radius
-   --down-fg, --pending-fg, --maintenance-fg   status text and icons (readable on --box)
+   --down-fg, --maintenance-fg    status text and icons (pending uses the maintenance blue)
    --selected-bg, --facet-on    selected list row, pressed filter chip
    Every class in this file is used by crates/web or crates/public (some by built names, e.g. spl-tint-N). */
 :root {
@@ -32,7 +32,6 @@
   --muted: #566159;
   --border: #d5dbd7;
   --down-fg: #7a1410;
-  --pending-fg: #7a4f00;
   --maintenance-fg: #1747f5;
   --selected-bg: #e2efe5;
   --facet-on: #ddece1;
@@ -51,7 +50,6 @@
   --muted: #9aa4af;
   --border: #263041;
   --down-fg: #ffb0a6;
-  --pending-fg: #ffd166;
   --maintenance-fg: #b9c9ff;
   --selected-bg: #102720;
   --facet-on: #1c3b2b;
@@ -70,7 +68,6 @@
     --muted: #9aa4af;
     --border: #263041;
     --down-fg: #ffb0a6;
-    --pending-fg: #ffd166;
     --maintenance-fg: #b9c9ff;
     --selected-bg: #102720;
     --facet-on: #1c3b2b;
@@ -547,8 +544,7 @@ h5.settings-subheading { margin-top: 0; padding-top: 1.5rem; border-top: 1px sol
 .monitor-item.row-pending:not(.active):not(:hover) { background: color-mix(in srgb, var(--warning) 9%, transparent); }
 .status-pill { display: inline-flex; align-items: center; gap: 5px; min-width: 62px; flex-shrink: 0; padding: 3px 7px 3px 5px; border-radius: 6px; background: var(--box); color: var(--primary-fg); font: 600 12px/1 ui-monospace, "JetBrains Mono", Consolas, monospace; white-space: nowrap; }
 .status-pill.st-down { color: var(--down-fg); }
-.status-pill.st-pending { color: var(--pending-fg); }
-.status-pill.st-maintenance { color: var(--maintenance-fg); }
+.status-pill.st-pending, .status-pill.st-maintenance { color: var(--maintenance-fg); }
 .status-pill.st-paused, .status-pill.st-unknown { color: var(--muted); }
 .monitor-item.pinned .monitor-name { font-weight: 600; }
 .pin-mark { color: var(--warning); display: inline-flex; }
