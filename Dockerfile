@@ -19,7 +19,7 @@ ENV TRUNK_TOOLS_WASM_OPT=${BINARYEN_VERSION}
 # Tool binaries match the build machine (x86_64 or aarch64): each platform builds natively.
 RUN A=$(uname -m) \
  && rustup target add wasm32-unknown-unknown \
- && curl -fsSL --retry 5 -o /tmp/trunk.tgz "https://github.com/trunk-rs/trunk/releases/download/v${TRUNK_VERSION}/trunk-${A}-unknown-linux-gnu.tar.gz" \
+ && curl -fsSL --retry 5 -o /tmp/trunk.tgz "https://github.com/trunk-rs/trunk/releases/download/v${TRUNK_VERSION}/trunk-${A}-unknown-linux-musl.tar.gz" \
  && tar -xzf /tmp/trunk.tgz -C /usr/local/bin trunk \
  && curl -fsSL --retry 5 -o /tmp/binaryen.tgz "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/binaryen-${BINARYEN_VERSION}-${A}-linux.tar.gz" \
  && tar -xzf /tmp/binaryen.tgz -C /opt \
