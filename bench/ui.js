@@ -20,9 +20,9 @@ const med = (a) => a.sort((x, y) => x - y)[a.length >> 1];
     await p.goto(B + "/dashboard", { waitUntil: "domcontentloaded" });
     await p.waitForSelector(ROW, { timeout: 180000 });
     first.push(Date.now() - t);
-    await p.waitForNetworkIdle({ idleTime: 500, timeout: 180000 }).catch(() => {});
-    idle.push(Date.now() - t);
+    const ok = await p.waitForNetworkIdle({ idleTime: 500, timeout: 180000 }).then(() => true, () => false);
+    if (ok) idle.push(Date.now() - t); // a timeout is not a duration
   }
-  console.log(JSON.stringify({ app, firstRowMs: med(first), idleMs: med(idle), heapMB: Math.round((await p.metrics()).JSHeapUsedSize / 1e6) }));
+  console.log(JSON.stringify({ app, firstRowMs: med(first), idleMs: idle.length ? med(idle) : null, heapMB: Math.round((await p.metrics()).JSHeapUsedSize / 1e6) }));
   await b.close();
 })().catch((e) => { console.error(e); process.exit(1); });

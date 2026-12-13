@@ -33,6 +33,7 @@ async function kuma() {
     if (!r.ok && fail++ < 3) console.error("add:", r.msg);
   });
   console.log(`kuma: had ${have}, now ${total}, failures ${fail}`);
+  if (fail) process.exit(1); // an incomplete seed would skew every number after it
   s.close();
 }
 
@@ -49,6 +50,7 @@ async function ruptime() {
     if (!r.ok && fail++ < 3) console.error("add:", r.status, await r.text());
   });
   console.log(`ruptime: had ${have}, now ${total}, failures ${fail}`);
+  if (fail) process.exit(1); // an incomplete seed would skew every number after it
 }
 
 (app === "kuma" ? kuma() : ruptime()).catch((e) => { console.error(e); process.exit(1); });
