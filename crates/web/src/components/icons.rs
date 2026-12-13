@@ -19,6 +19,8 @@ fn path(name: &str) -> &'static str {
         "search" => "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM21 21l-4.3-4.3",
         "x" => "M18 6L6 18M6 6l12 12",
         "check" => "M20 6L9 17l-5-5",
+        "clock" => "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M12 7v5l3 2",
+        "help" => "M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 1-1 1.7M12 17h.01",
         "chevron-down" => "M6 9l6 6 6-6",
         "chevron-right" => "M9 6l6 6-6 6",
         "filter" => "M22 3H2l8 9.5V19l4 2v-8.5z",

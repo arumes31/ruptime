@@ -10,9 +10,10 @@ use ruptime_core::{Monitor, Status};
 use super::confirm::{ConfirmOpts, confirm, confirm_checkbox};
 use super::heartbeat_bar::HeartbeatBar;
 use super::icons::Icon;
+use super::status_badge::status_text;
 use super::tags::TagBadge;
 use super::toast::{toast_error, toast_success};
-use super::uptime::Uptime;
+use super::uptime::format_uptime;
 use crate::i18n::{t, tn};
 use crate::{api, state};
 
@@ -313,11 +314,10 @@ pub struct Row {
 }
 
 /// Row height in px for the heartbeat bar theme ("normal", "bottom", "none"), matching style.css:
-/// the item (43 px, 65 with the bar below, +27 for the one-line tag row) plus .25rem padding above and below.
+/// the fixed-height item (38 px, 62 with the bar below; tags share the name's line) plus 1 px above and below.
 /// `scale`: the root font size / 16, so a larger browser font gets taller rows.
-pub fn row_height(theme: &str, m: &Monitor, scale: f64) -> u32 {
-    let item = if theme == "bottom" { 65 } else { 43 };
-    let px = item + if m.tags.is_empty() { 0 } else { 27 } + 8;
+pub fn row_height(theme: &str, scale: f64) -> u32 {
+    let px = if theme == "bottom" { 62 } else { 38 } + 2;
     (f64::from(px) * scale).round() as u32
 }
 
@@ -662,7 +662,7 @@ fn item(r: Row, ctx: ListCtx, current: Memo<Option<i64>>, bar_theme: &str) -> An
     let aria = m.name.clone();
     view! {
         <div class="monitor-item-wrap" style=format!("height:{height}px")>
-            <div class="monitor-item" class:active=move || current.get() == Some(id) class:disabled=!m.active
+            <div class="monitor-item" class:bar-bottom=bar_theme == "bottom" class:active=move || current.get() == Some(id) class:disabled=!m.active
                 class:pinned=pinned
                 class:row-down=move || active && last_status.get() == Some(Status::Down)
                 class:row-pending=move || active && last_status.get() == Some(Status::Pending)
@@ -712,15 +712,15 @@ fn item(r: Row, ctx: ListCtx, current: Memo<Option<i64>>, bar_theme: &str) -> An
                 })}
                 <A href=href attr:class=link_class>
                     <div class="monitor-row">
-                        <Uptime value=uptime status=last_status title=Signal::derive(move || uptime_title(ctx.period.get()))/>
+                        <StatusPill value=uptime status=last_status paused=!active title=Signal::derive(move || uptime_title(ctx.period.get()))/>
                         {pinned.then(|| view! { <span class="pin-mark" aria-hidden="true"><Icon name="star"/></span> })}
                         <span class="monitor-name">{m.name.clone()}</span>
+                        {(!m.tags.is_empty()).then(|| view! {
+                            <div class="tags">
+                                {m.tags.iter().map(|tg| view! { <TagBadge name=tg.name.clone() color=tg.color.clone() value=tg.value.clone()/> }).collect::<Vec<_>>()}
+                            </div>
+                        })}
                     </div>
-                    {(!m.tags.is_empty()).then(|| view! {
-                        <div class="tags">
-                            {m.tags.iter().map(|tg| view! { <TagBadge name=tg.name.clone() color=tg.color.clone() value=tg.value.clone()/> }).collect::<Vec<_>>()}
-                        </div>
-                    })}
                     {show_bar.then(|| view! { <HeartbeatBar small=true beats=beats/> })}
                 </A>
                 <div class="row-actions">
@@ -739,6 +739,31 @@ fn item(r: Row, ctx: ListCtx, current: Memo<Option<i64>>, bar_theme: &str) -> An
         </div>
     }
     .into_any()
+}
+
+/// Uptime pill of a list row: a status icon (up, down, pending, maintenance, paused, no data) and the uptime.
+#[component]
+fn StatusPill(
+    #[prop(into)] value: Signal<Option<f64>>,
+    #[prop(into)] status: Signal<Option<Status>>,
+    paused: bool,
+    #[prop(into)] title: Signal<String>,
+) -> impl IntoView {
+    let kind = move || match (paused, status.get()) {
+        (true, _) => ("paused", "pause"),
+        (_, Some(Status::Up)) => ("up", "check"),
+        (_, Some(Status::Down)) => ("down", "x"),
+        (_, Some(Status::Pending)) => ("pending", "clock"),
+        (_, Some(Status::Maintenance)) => ("maintenance", "wrench"),
+        (_, None) => ("unknown", "help"),
+    };
+    view! {
+        <span class=move || format!("status-pill st-{}", kind().0) title=move || title.get()>
+            {move || view! { <Icon name=kind().1 size=14/> }}
+            <span class="visually-hidden">{move || if paused { t("filterActivePaused") } else { status_text(status.get()) }}" "</span>
+            {move || format_uptime(value.get())}
+        </span>
+    }
 }
 
 fn toggle<T: PartialEq + Clone>(v: &mut Vec<T>, x: T) {
@@ -864,7 +889,7 @@ pub fn MonitorList() -> impl IntoView {
         });
         pins.sort_by(sort_cmp);
         let k = scale.get();
-        let height = |m: &Monitor| bar_theme.with_value(|t| row_height(t, m, k));
+        let height = |_: &Monitor| bar_theme.with_value(|t| row_height(t, k));
         ctx.collapsed
             .with(|c| shown.with(|sh| flatten(&kids, c, sh.as_ref(), &pins, &height)))
     });
@@ -1032,31 +1057,44 @@ pub fn MonitorList() -> impl IntoView {
                 </div>
                 <Show when=move || show_filter.get()>
                     <div class="filter-panel">
+                        <div class="filter-tokens">
+                            {["status:", "tag:", "type:", "latency>", "uptime<"].into_iter().map(|tok| view! {
+                                <button type="button" class="token" title=move || t("searchSyntaxHelp")
+                                    on:click=move |_| ctx.filter.update(|f| {
+                                        if !f.search.is_empty() && !f.search.ends_with(' ') { f.search.push(' '); }
+                                        f.search.push_str(tok);
+                                    })>{tok}</button>
+                            }).collect::<Vec<_>>()}
+                        </div>
                         <div class="filter-group">
                             <strong>{move || t("Status")}</strong>
                             {status_opts.iter().map(|(st, label)| {
                                 let (st, label) = (*st, *label);
+                                let cls = match st {
+                                    Status::Up => "facet st-up",
+                                    Status::Down => "facet st-down",
+                                    Status::Pending => "facet st-pending",
+                                    Status::Maintenance => "facet st-maintenance",
+                                };
                                 view! {
-                                    <label class="form-check">
-                                        <input type="checkbox" class="form-check-input"
-                                            prop:checked=move || ctx.filter.with(|f| f.status.contains(&st))
-                                            on:change=move |_| ctx.filter.update(|f| toggle(&mut f.status, st))/>
-                                        " "{move || t(label)}
+                                    <button type="button" class=cls
+                                        aria-pressed=move || ctx.filter.with(|f| f.status.contains(&st)).to_string()
+                                        on:click=move |_| ctx.filter.update(|f| toggle(&mut f.status, st))>
+                                        {move || t(label)}
                                         <span class="facet-count">{move || counts.with(|c| c.status[status_index(st)])}</span>
-                                    </label>
+                                    </button>
                                 }
                             }).collect::<Vec<_>>()}
                         </div>
                         <div class="filter-group">
                             <strong>{move || t("Active")}</strong>
                             {[(true, "Running"), (false, "filterActivePaused")].into_iter().map(|(a, label)| view! {
-                                <label class="form-check">
-                                    <input type="checkbox" class="form-check-input"
-                                        prop:checked=move || ctx.filter.with(|f| f.active.contains(&a))
-                                        on:change=move |_| ctx.filter.update(|f| toggle(&mut f.active, a))/>
-                                    " "{t(label)}
+                                <button type="button" class="facet"
+                                    aria-pressed=move || ctx.filter.with(|f| f.active.contains(&a)).to_string()
+                                    on:click=move |_| ctx.filter.update(|f| toggle(&mut f.active, a))>
+                                    {t(label)}
                                     <span class="facet-count">{move || counts.with(|c| c.active[usize::from(a)])}</span>
-                                </label>
+                                </button>
                             }).collect::<Vec<_>>()}
                         </div>
                         <div class="filter-group">
@@ -1064,13 +1102,12 @@ pub fn MonitorList() -> impl IntoView {
                             {move || s.tags.get().into_iter().map(|tag| {
                                 let id = tag.id;
                                 view! {
-                                    <label class="form-check">
-                                        <input type="checkbox" class="form-check-input"
-                                            prop:checked=move || ctx.filter.with(|f| f.tags.contains(&id))
-                                            on:change=move |_| ctx.filter.update(|f| toggle(&mut f.tags, id))/>
-                                        " "<TagBadge name=tag.name.clone() color=tag.color.clone()/>
+                                    <button type="button" class="facet"
+                                        aria-pressed=move || ctx.filter.with(|f| f.tags.contains(&id)).to_string()
+                                        on:click=move |_| ctx.filter.update(|f| toggle(&mut f.tags, id))>
+                                        {tag.name.clone()}
                                         <span class="facet-count">{move || counts.with(|c| c.tags.get(&id).copied().unwrap_or(0))}</span>
-                                    </label>
+                                    </button>
                                 }
                             }).collect::<Vec<_>>()}
                         </div>
@@ -1113,21 +1150,6 @@ pub fn MonitorList() -> impl IntoView {
                 </div>
             </div>
             <div class="monitor-list" node_ref=list_ref on:scroll=move |_| measure()>
-                // Shown while a grouped monitor is dragged: drop here to take it out of its group.
-                <Show when=move || ctx.dragging.get().is_some_and(|d| s.monitors.with(|m| m.get(&d).is_some_and(|m| m.parent_id.is_some())))>
-                    <div class="root-drop" class:drag-over=move || ctx.drag_over.get() == Some(0)
-                        on:dragover=move |e| { e.prevent_default(); ctx.drag_over.set(Some(0)); }
-                        on:dragleave=move |_| ctx.drag_over.set(None)
-                        on:drop=move |e| {
-                            e.prevent_default();
-                            ctx.drag_over.set(None);
-                            if let Some(dragged) = dragged_id(&e) {
-                                move_monitor(dragged, None);
-                            }
-                        }>
-                        {move || t("Remove from group")}
-                    </div>
-                </Show>
                 <Show when=move || s.loaded.get() fallback=|| view! { <div class="list-loading">"…"</div> }>
                     <Show when=move || !s.monitors.with(BTreeMap::is_empty)
                         fallback=|| view! { <div class="text-center mt-3">{t("No Monitors, please")}" "<A href="/add">{t("add one")}</A></div> }>
