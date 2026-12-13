@@ -23,13 +23,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Toolchain
         # Installs the rust-toolchain.toml channel with its components and targets (no-op when present).
         run: |
           rustup toolchain install
           rustup show active-toolchain
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # Readiness over TCP: during first start the image runs a socket-only temporary server.
       - name: Postgres for integration tests
         run: |
