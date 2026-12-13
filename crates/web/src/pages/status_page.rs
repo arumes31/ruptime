@@ -77,10 +77,13 @@ fn set_document_theme(theme: &str, accent: Option<&str>) {
             Some(c) => {
                 let _ = style.set_property("--primary", c);
                 let _ = style.set_property("--primary-text", on_accent(c));
+                // a custom accent also colours links and green text
+                let _ = style.set_property("--primary-fg", c);
             }
             None => {
                 let _ = style.remove_property("--primary");
                 let _ = style.remove_property("--primary-text");
+                let _ = style.remove_property("--primary-fg");
             }
         }
     }

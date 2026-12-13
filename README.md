@@ -1,31 +1,46 @@
-<p align="center">
-  <img src="./assets/readme/logo.png" width="180" alt="ruptime logo: a green bracket and a dark red r whose stroke turns into a green heartbeat line">
-</p>
+<div align="center"><a name="readme-top"></a>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/banner-dark.svg">
+  <img alt="ruptime: self-hosted uptime monitoring and status pages, written in Rust" src=".github/assets/banner-light.svg" width="100%">
+</picture>
+
+</div>
+
+<div align="center">
+
+[![Release][badge-release]][link-release]
+[![CI][badge-ci]][link-ci]
+[![Security audit][badge-audit]][link-audit]
+[![GHCR][badge-ghcr]][link-ghcr]
+[![License: MIT][badge-license]][link-license]
+[![Stars][badge-stars]][link-stars]
+
+</div>
 
 <p align="center">
-  <img src="./assets/readme/hero.svg" width="100%" alt="ruptime: self-hosted uptime monitoring written in Rust, shown as a dashboard with heartbeat bars for HTTP, PostgreSQL, SMTP and DNS monitors">
+  <img src=".github/assets/demo.gif" width="100%" alt="ruptime demo: creating the admin account, adding an HTTP monitor, the monitor going down and recovering with alerts and an outage band in the response chart, and the public status page">
 </p>
 
-<p align="center">
-  <a href="https://github.com/arumes31/ruptime/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/arumes31/ruptime/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://github.com/arumes31/ruptime/actions/workflows/docker.yml"><img alt="Docker image" src="https://github.com/arumes31/ruptime/actions/workflows/docker.yml/badge.svg"></a>
-  <a href="https://github.com/arumes31/ruptime/actions/workflows/audit.yml"><img alt="Security audit" src="https://github.com/arumes31/ruptime/actions/workflows/audit.yml/badge.svg"></a>
-  <img alt="Rust 1.100" src="https://img.shields.io/badge/rust-1.100-orange.svg?logo=rust">
-  <img alt="PostgreSQL 18" src="https://img.shields.io/badge/postgresql-18-336791.svg?logo=postgresql&logoColor=white">
-  <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg">
-</p>
 
 # ruptime
 
-**ruptime** watches your websites, services and servers, tells you when something goes down, and publishes status pages for your users. It is a Rust rewrite of a popular MIT-licensed Node.js monitor ("upstream" in the docs) on top of PostgreSQL, with a Leptos (WebAssembly) UI. It ships as one server binary and a static UI bundle, or as one container image.
+**Self-hosted uptime monitoring and status pages, written in Rust.**
 
-<p align="center">
-  <a href="#getting-started">Getting started</a> ·
-  <a href="#key-features">Key features</a> ·
-  <a href="#project-architecture">Architecture</a> ·
-  <a href="#development-workflow">Development</a> ·
-  <a href="#contributing">Contributing</a>
-</p>
+ruptime watches your websites, services and servers, tells you when something goes down, and publishes status pages for your users. It is a Rust rewrite of a popular MIT-licensed Node.js monitor ("upstream" in the docs) on top of PostgreSQL, with a Leptos (WebAssembly) UI. It ships as one server binary and a static UI bundle, or as one container image.
+
+<details>
+<summary><b>Table of contents</b></summary>
+
+- [Technology stack](#technology-stack)
+- [Project architecture](#project-architecture)
+- [Getting started](#getting-started): [Docker](#run-with-docker), [configuration](#configuration), [command line](#command-line), [reverse proxy](#behind-a-reverse-proxy), [moving from upstream](#moving-from-upstream)
+- [Project structure](#project-structure)
+- [Key features](#key-features)
+- [Development workflow](#development-workflow) · [Coding standards](#coding-standards) · [Testing](#testing)
+- [Contributing](#contributing) · [Support and security](#support-and-security) · [Star history](#star-history) · [License](#license)
+
+</details>
 
 ## Technology stack
 
@@ -40,6 +55,13 @@
 | Tooling | rustfmt, clippy, cargo-deny, CodeQL, gitleaks, Dependabot |
 
 ## Project architecture
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/how-it-works-dark.svg">
+  <img alt="How ruptime works: check each monitor, decide its state, store the beat in PostgreSQL, notify" src=".github/assets/how-it-works-light.svg" width="100%">
+</picture>
+</p>
 
 <p align="center">
   <img src="./assets/readme/architecture.svg" width="100%" alt="How ruptime works: monitor types and maintenance windows feed the engine, which stores beats in PostgreSQL and fans out to notifications, status pages, badges and metrics, and the web UI">
@@ -60,24 +82,18 @@
 
 ### Run with Docker
 
+The image is `ghcr.io/arumes31/ruptime` (`linux/amd64`). Download [`docker-compose.yml`](docker-compose.yml) and [`.env.example`](.env.example), then:
+
 ```sh
-DB_PASSWORD=$(openssl rand -hex 24)
-docker network create ruptime
-docker run -d --name ruptime-db --network ruptime \
-  -e POSTGRES_USER=ruptime -e POSTGRES_DB=ruptime -e POSTGRES_PASSWORD=$DB_PASSWORD \
-  -v ruptime-db:/var/lib/postgresql postgres:18
-# Bound to loopback until the first user exists; publish it (or put a reverse proxy in front) afterwards.
-docker run -d --name ruptime --network ruptime -p 127.0.0.1:3001:3001 \
-  -e DATABASE_URL=postgres://ruptime:$DB_PASSWORD@ruptime-db:5432/ruptime \
-  -v ruptime-data:/app/data ghcr.io/arumes31/ruptime:latest
+cp .env.example .env && sed -i.bak "s/^DB_PASSWORD=.*/DB_PASSWORD=$(openssl rand -hex 24)/" .env && rm .env.bak
+docker compose up -d
 ```
 
-Open <http://localhost:3001> and create the first user within 10 minutes of the server start; whoever reaches the setup page first becomes the admin, so do not expose a fresh install. If you miss that window, restart the container. You can also provision the admin up front with `RUPTIME_INITIAL_ADMIN_USERNAME` / `RUPTIME_INITIAL_ADMIN_PASSWORD`, which skips the setup page entirely.
-
 <details>
-<summary>docker compose</summary>
+<summary>docker-compose.yml</summary>
 
 ```yaml
+# docker compose up -d   (after: cp .env.example .env and setting DB_PASSWORD)
 services:
   db:
     image: postgres:18
@@ -85,22 +101,63 @@ services:
       POSTGRES_USER: ruptime
       POSTGRES_DB: ruptime
       POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env, e.g. openssl rand -hex 24}
-    volumes: [db:/var/lib/postgresql]
+    volumes: [db:/var/lib/postgresql]          # database files
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ruptime -d ruptime"]
+      interval: 10s
+      retries: 5
+    restart: unless-stopped
   ruptime:
-    # Pin a build for reproducible deploys: ghcr.io/arumes31/ruptime:sha-<first 7 characters of the commit> (every published main build is tagged).
-    image: ghcr.io/arumes31/ruptime:latest
-    depends_on: [db]
-    ports: ["127.0.0.1:3001:3001"]
+    image: ghcr.io/arumes31/ruptime:latest     # pin sha-<short> or X.Y.Z in production
+    container_name: ruptime
+    depends_on:
+      db: { condition: service_healthy }       # wait until PostgreSQL accepts connections
+    ports: ["127.0.0.1:3001:3001"]             # loopback until the first user exists
     environment:
       DATABASE_URL: postgres://ruptime:${DB_PASSWORD}@db:5432/ruptime
-      # Or skip the setup page: RUPTIME_INITIAL_ADMIN_USERNAME / RUPTIME_INITIAL_ADMIN_PASSWORD
-      TZ: Europe/Vienna
-    volumes: [data:/app/data]
-    # Optional hardening: the app writes only to /app/data and /tmp.
-    read_only: true
+      RUPTIME_INITIAL_ADMIN_USERNAME: ${RUPTIME_INITIAL_ADMIN_USERNAME:-}   # optional, skips the setup page
+      RUPTIME_INITIAL_ADMIN_PASSWORD: ${RUPTIME_INITIAL_ADMIN_PASSWORD:-}
+      TZ: ${TZ:-Etc/UTC}
+    volumes: [data:/app/data]                  # screenshots, Docker client certificates
+    restart: unless-stopped                    # the image has its own HEALTHCHECK on /healthz
+    read_only: true                            # the app writes only to /app/data and /tmp
     tmpfs: [/tmp]
 volumes: { db: {}, data: {} }
 ```
+</details>
+
+Open <http://localhost:3001> and create the first user within 10 minutes of the server start; whoever reaches the setup page first becomes the admin, so do not expose a fresh install. If you miss that window, restart the container. You can also provision the admin up front with `RUPTIME_INITIAL_ADMIN_USERNAME` / `RUPTIME_INITIAL_ADMIN_PASSWORD`, which skips the setup page entirely.
+
+<details>
+<summary>docker run instead of compose</summary>
+
+```sh
+DB_PASSWORD=$(openssl rand -hex 24)
+docker network create ruptime
+docker run -d --name ruptime-db --network ruptime --restart unless-stopped \
+  -e POSTGRES_USER=ruptime -e POSTGRES_DB=ruptime -e POSTGRES_PASSWORD=$DB_PASSWORD \
+  -v ruptime-db:/var/lib/postgresql postgres:18
+docker run -d --name ruptime --network ruptime --restart unless-stopped -p 127.0.0.1:3001:3001 \
+  -e DATABASE_URL=postgres://ruptime:$DB_PASSWORD@ruptime-db:5432/ruptime \
+  -v ruptime-data:/app/data ghcr.io/arumes31/ruptime:latest
+```
+</details>
+
+| Tag | Built from |
+|---|---|
+| `latest` | the newest commit on `main` |
+| `X.Y.Z`, `X.Y` | release tags `vX.Y.Z`; pin one in production |
+| `sha-<short>` | one exact commit |
+
+**Update:** back up the database first (`docker compose exec db pg_dump -U ruptime ruptime > ruptime.sql`; Settings → Backup exports only the configuration), then `docker compose pull && docker compose up -d`. Migrations run at startup.
+
+<details>
+<summary>Troubleshooting</summary>
+
+- **`denied` when pulling:** check the image name is lowercase (`ghcr.io/arumes31/ruptime`); log out of `ghcr.io` if stale credentials are cached (`docker logout ghcr.io`).
+- **Apple Silicon / ARM:** only `linux/amd64` is published; use `platform: linux/amd64` (emulated) or build the image yourself.
+- **Permission errors on `/app/data`:** the container runs as the non-root `ruptime` user; a bind mount must be writable by UID 10001 (`sudo chown -R 10001 <dir>`). Named volumes work as is.
+- **Logs:** `docker logs -f ruptime`.
 </details>
 
 `GET /healthz` answers 200 while the database responds and the monitoring engine is running, 503 otherwise; the image's health check uses it.
@@ -200,6 +257,13 @@ port/            design notes: REST contract, decisions, unit map
 
 ## Key features
 
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/features-dark.svg">
+  <img alt="ruptime features: 30+ monitor types, 113 notification providers, status pages, maintenance windows, badges and API, upstream import" src=".github/assets/features-light.svg" width="100%">
+</picture>
+</p>
+
 ### What it monitors
 
 | Area | Monitor types |
@@ -283,12 +347,36 @@ cargo deny check
 
 ## Contributing
 
-1. Open an issue or a draft pull request describing the change.
-2. Branch from `main`, keep the change focused, and add a test for new logic (a parser, a state change, anything security related).
-3. Run the commands under [Testing](#testing) before pushing.
-4. Follow existing code: a new monitor type looks like the ones in [`crates/monitors-net`](crates/monitors-net) or [`crates/monitors-svc`](crates/monitors-svc), a new provider like those in [`crates/notify-b`](crates/notify-b). Register it in the crate's `all()`.
-5. Update this README when behaviour changes for users.
+Read [`CONTRIBUTING.md`](CONTRIBUTING.md), pick a [good first issue](https://github.com/arumes31/ruptime/labels/good%20first%20issue), and run the checks under [Testing](#testing) before pushing. Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md). Changes are listed in [`CHANGELOG.md`](CHANGELOG.md); more docs are in [`docs/`](docs/README.md).
+
+<a href="https://github.com/arumes31/ruptime/graphs/contributors"><img alt="Contributors" src="https://contrib.rocks/image?repo=arumes31/ruptime"></a>
+
+## Support and security
+
+Ask questions and report bugs in [issues](https://github.com/arumes31/ruptime/issues/new/choose). Report vulnerabilities privately as described in [`SECURITY.md`](SECURITY.md).
+
+## Star history
+
+<a href="https://star-history.com/#arumes31/ruptime&Date">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=arumes31/ruptime&type=Date&theme=dark">
+  <img alt="Star history chart" src="https://api.star-history.com/svg?repos=arumes31/ruptime&type=Date" width="600">
+</picture>
+</a>
 
 ## License
 
 MIT, see [`LICENSE`](LICENSE). Contains code and translations derived from MIT-licensed work, Copyright (c) 2021 Louis Lam; see [`LICENSE-THIRD-PARTY`](LICENSE-THIRD-PARTY).
+
+[badge-release]: https://img.shields.io/github/v/release/arumes31/ruptime?style=flat-square&labelColor=black&logo=github
+[link-release]: https://github.com/arumes31/ruptime/releases
+[badge-ci]: https://img.shields.io/github/actions/workflow/status/arumes31/ruptime/ci.yml?branch=main&style=flat-square&labelColor=black&logo=githubactions&label=CI
+[link-ci]: https://github.com/arumes31/ruptime/actions/workflows/ci.yml
+[badge-audit]: https://img.shields.io/github/actions/workflow/status/arumes31/ruptime/audit.yml?branch=main&style=flat-square&labelColor=black&logo=rust&label=audit
+[link-audit]: https://github.com/arumes31/ruptime/actions/workflows/audit.yml
+[badge-ghcr]: https://img.shields.io/badge/ghcr.io-arumes31%2Fruptime-blue?style=flat-square&labelColor=black&logo=docker
+[link-ghcr]: https://github.com/arumes31/ruptime/pkgs/container/ruptime
+[badge-license]: https://img.shields.io/badge/license-MIT-blue?style=flat-square&labelColor=black
+[link-license]: LICENSE
+[badge-stars]: https://img.shields.io/github/stars/arumes31/ruptime?style=flat-square&labelColor=black&logo=github
+[link-stars]: https://github.com/arumes31/ruptime/stargazers

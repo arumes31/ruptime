@@ -1,0 +1,32 @@
+name: Bug report
+description: Something does not work as described
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: "1. Create an HTTP monitor for …\n2. …"
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes:
+      label: ruptime version or image tag
+      placeholder: "ghcr.io/arumes31/ruptime:sha-abc1234"
+    validations: { required: true }
+  - type: dropdown
+    id: install
+    attributes:
+      label: How do you run it?
+      options: [Docker / compose, Binary, Built from source]
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: "`docker logs ruptime`, with secrets removed."
+      render: text

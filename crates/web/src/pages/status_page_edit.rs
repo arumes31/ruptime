@@ -141,7 +141,7 @@ pub fn StatusPageEdit() -> impl IntoView {
 }
 
 /// The default accent (`--primary`).
-const DEFAULT_ACCENT: &str = "#5cdd8b";
+const DEFAULT_ACCENT: &str = "#0b7a2a";
 
 /// Live preview of the page's look: theme, accent, header, description, groups and footer.
 /// Custom CSS is left out, since it targets the whole page.
