@@ -70,7 +70,7 @@ jobs:
         with:
           name: digest-${{ matrix.arch }}
           path: /tmp/digests/*
-          retention-days: 1
+          retention-days: 7
 
   merge:
     name: build and push ghcr.io image
@@ -112,6 +112,9 @@ jobs:
         if: github.event_name != 'pull_request'
         working-directory: /tmp/digests
         run: |
+          # A rerun of only the failed platform can find the other digest already expired: never publish one arch.
+          n=$(find . -maxdepth 1 -type f | wc -l)
+          [ "$n" -eq 2 ] || { echo "::error::expected 2 platform digests, found $n - rerun all jobs"; exit 1; }
           mapfile -t tags < <(jq -r '.tags[] | "-t", .' <<< "$DOCKER_METADATA_OUTPUT_JSON")
           refs=(); for d in *; do refs+=("$IMAGE@sha256:$d"); done
           docker buildx imagetools create "${tags[@]}" "${refs[@]}"
