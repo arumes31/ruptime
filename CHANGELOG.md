@@ -5,6 +5,8 @@ All notable changes are recorded here. The format follows [Keep a Changelog](htt
 ## [Unreleased]
 
 ### Changed
+- Dashboard list: pending pills are blue like maintenance; drop a monitor on a row to put it next to that row (out of its group, too) or on empty list space to move it to the top level.
+- README: new demo GIF of the compact list, filters, an outage and the dark theme (`bench/record-demo.js` records it).
 - Dashboard list: compact one-line rows with status-icon uptime pills, tags beside the name, filter chips coloured by status (down red, pending and maintenance blue) and quick filter tokens; dark mode uses the Night Signal palette. The "Remove from group" drop zone is gone: set the group in the monitor settings.
 - The interface, status page default accent and notification emails use the logo green (`#0b7a2a`, with a lighter `#4cc06a` for green text in dark mode).
 
