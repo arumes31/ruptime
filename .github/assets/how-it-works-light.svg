@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 200" width="1280" height="200" role="img" aria-label="How ruptime works: check, decide, store, notify">
+<style>
+.flow{stroke-dasharray:6 8;animation:flow 1.2s linear infinite}
+@keyframes flow{to{stroke-dashoffset:-14}}
+@media (prefers-reduced-motion: reduce){*{animation:none!important}}
+</style>
+<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1f8a3c"/><stop offset="1" stop-color="#7a1410"/></linearGradient></defs>
+<rect x="20" y="40" width="270" height="120" rx="16" fill="#ffffff" stroke="#cbd5e1"/>
+<circle cx="56" cy="76" r="16" fill="url(#g)"/><text x="56" y="82" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="16" font-weight="700" fill="#fff">1</text>
+<text x="84" y="83" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="20" font-weight="700" fill="#0b1220">Check</text>
+<text x="44" y="130" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="15" fill="#334155">each monitor on its interval</text>
+<path class="flow" d="M298 100 H327" stroke="#1f8a3c" stroke-width="4" stroke-linecap="round"/>
+<rect x="335" y="40" width="270" height="120" rx="16" fill="#ffffff" stroke="#cbd5e1"/>
+<circle cx="371" cy="76" r="16" fill="url(#g)"/><text x="371" y="82" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="16" font-weight="700" fill="#fff">2</text>
+<text x="399" y="83" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="20" font-weight="700" fill="#0b1220">Decide</text>
+<text x="359" y="130" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="15" fill="#334155">retries, flapping, maintenance</text>
+<path class="flow" d="M613 100 H642" stroke="#1f8a3c" stroke-width="4" stroke-linecap="round"/>
+<rect x="650" y="40" width="270" height="120" rx="16" fill="#ffffff" stroke="#cbd5e1"/>
+<circle cx="686" cy="76" r="16" fill="url(#g)"/><text x="686" y="82" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="16" font-weight="700" fill="#fff">3</text>
+<text x="714" y="83" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="20" font-weight="700" fill="#0b1220">Store</text>
+<text x="674" y="130" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="15" fill="#334155">beats and stats in PostgreSQL</text>
+<path class="flow" d="M928 100 H957" stroke="#1f8a3c" stroke-width="4" stroke-linecap="round"/>
+<rect x="965" y="40" width="270" height="120" rx="16" fill="#ffffff" stroke="#cbd5e1"/>
+<circle cx="1001" cy="76" r="16" fill="url(#g)"/><text x="1001" y="82" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="16" font-weight="700" fill="#fff">4</text>
+<text x="1029" y="83" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="20" font-weight="700" fill="#0b1220">Notify</text>
+<text x="989" y="130" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="15" fill="#334155">channels, status pages, badges</text>
+</svg>
