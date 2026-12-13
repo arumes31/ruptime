@@ -17,9 +17,9 @@ tracing = { workspace = true }
 sqlx = { workspace = true, features = ["mysql"] }
 tiberius = { version = "0.13.0", default-features = false, features = ["rustls", "tds73", "chrono"] }
 tokio-util = { version = "0.7.20", features = ["compat"] }
-mongodb = "3.10.2"
+mongodb = "3.11.0"
 jsonata-core = { workspace = true }
-redis = { version = "1.8.3", default-features = false, features = ["tokio-comp", "tokio-rustls-comp", "tls-rustls-insecure"] }
+redis = { version = "1.8.5", default-features = false, features = ["tokio-comp", "tokio-rustls-comp", "tls-rustls-insecure"] }
 rumqttc = { version = "0.25.1", features = ["websocket"] }
 md-5 = "0.11.0"
 rand = { workspace = true }

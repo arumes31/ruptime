@@ -18,8 +18,6 @@ ignore = [
     # lettre (SMTP + DKIM): lettre pins rsa 0.9 (fix is 0.10); the key signs locally, no decryption oracle.
     { id = "RUSTSEC-2023-0071", reason = "rsa via lettre DKIM signing; no fixed rsa release, no network-observable decryption" },
     { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4 via lettre; the AVX-512 backend is not enabled in our builds" },
-    # web-push-native 0.5 (latest) -> jwt-simple 0.12 -> crypto-bigint 0.5.
-    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5 via web-push-native VAPID signing; no fixed web-push-native release" },
     # Unmaintained, no replacement wired in yet.
     { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; used across the workspace, migration tracked separately" },
     { id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained; follows chrono" },

@@ -235,7 +235,6 @@ mod tests {
         tokio::spawn(async move {
             while let Ok((sock, _)) = listener.accept().await {
                 tokio::spawn(async move {
-                    #[expect(clippy::result_large_err, reason = "signature required by tungstenite")]
                     let cb = move |_req: &tokio_tungstenite::tungstenite::handshake::server::Request,
                                    mut res: tokio_tungstenite::tungstenite::handshake::server::Response| {
                         if let Some(p) = protocol {

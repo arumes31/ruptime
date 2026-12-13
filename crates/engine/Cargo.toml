@@ -21,7 +21,7 @@ reqwest = { workspace = true }
 url = { workspace = true }
 croner = { workspace = true }
 chrono-tz = { workspace = true }
-psl = "2.1.269"
+psl = "2.1.277"
 
 [dev-dependencies]
 axum = { workspace = true }
