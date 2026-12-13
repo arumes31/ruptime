@@ -24,6 +24,7 @@
 <script>
 (function () {
   var doc = /*OPENAPI*/null;
+  if (!doc || !doc.info || !doc.paths) return;
   var app = document.getElementById("app");
   function el(tag, text, cls) {
     var e = document.createElement(tag);
