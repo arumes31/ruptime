@@ -36,7 +36,7 @@ ruptime watches your websites, services and servers, tells you when something go
 - [Project architecture](#project-architecture)
 - [Getting started](#getting-started): [Docker](#run-with-docker), [configuration](#configuration), [command line](#command-line), [reverse proxy](#behind-a-reverse-proxy), [moving from upstream](#moving-from-upstream)
 - [Project structure](#project-structure)
-- [Key features](#key-features)
+- [Key features](#key-features) · [Performance compared with Uptime Kuma](#performance-compared-with-uptime-kuma)
 - [Development workflow](#development-workflow) · [Coding standards](#coding-standards) · [Testing](#testing)
 - [Contributing](#contributing) · [Support and security](#support-and-security) · [Star history](#star-history) · [License](#license)
 
@@ -294,6 +294,21 @@ HTTP monitors support basic, bearer, OAuth2 client credentials, NTLM and mTLS au
 - PostgreSQL only; no SQLite or embedded MariaDB storage (upstream databases can be imported).
 - Remote browsers must be Chrome DevTools (CDP) endpoints, for example browserless or `chrome --remote-debugging-port`. Playwright server endpoints are not supported.
 - Kafka AWS IAM uses MSK's OAUTHBEARER token (enable Kafka SSL, port 9098).
+
+## Performance compared with Uptime Kuma
+
+Both apps ran in Docker on the same machine (Windows 11, Docker Desktop with 12 CPUs), one at a time. Every monitor was an HTTP check every 60 seconds against a local nginx container. The versions were Uptime Kuma 2.5.13 with its default embedded SQLite, and ruptime `latest` with PostgreSQL 18. CPU and RAM were sampled with `docker stats` for 72 seconds, after every monitor had run at least twice. CPU is a percentage of one core. The dashboard time runs from opening the page (already logged in) to the first monitor row appearing in headless Chrome, as the median of 5 loads.
+
+| Monitors | Uptime Kuma CPU | Uptime Kuma RAM | ruptime CPU (+ PostgreSQL) | ruptime RAM (+ PostgreSQL) | Uptime Kuma dashboard | ruptime dashboard |
+|---:|---:|---:|---:|---:|---:|---:|
+| 100 | 6.0 % | 160 MiB | 0.8 % (+ 6.0 %) | 46 MiB (+ 184 MiB) | 1.9 s | 0.19 s |
+| 200 | 8.1 % | 174 MiB | 1.8 % (+ 6.0 %) | 95 MiB (+ 206 MiB) | 2.6 s | 0.18 s |
+| 500 | 14.6 % | 194 MiB | 1.0 % (+ 1.7 %) | 123 MiB (+ 219 MiB) | 7.8 s | 0.22 s |
+| 10,000 | did not get there¹ | | 70 % (+ 54 %) | 232 MiB (+ 272 MiB) | did not load¹ | 0.85 s |
+
+¹ Adding monitors to Uptime Kuma slowed to about 4 a minute at around 3,900, so 10,000 would have taken more than a day. At the 3,940 it reached, it used one full CPU core (101 %) and 554 MiB, and its dashboard did not show a monitor within 3 minutes. ruptime took 22 seconds to add all 10,000 through its API.
+
+ruptime needs its own PostgreSQL. Uptime Kuma keeps its SQLite database in the same process, so its numbers already include the database. These figures come from one machine and are a guide, not a guarantee. To repeat the run, see [`bench/`](bench/) (`npm install`, then `bash run.sh ruptime` and `bash run.sh kuma`).
 
 ## Development workflow
 

@@ -1,0 +1,6 @@
+{
+  "name": "ruptime-bench",
+  "private": true,
+  "description": "Resource and dashboard-load comparison: ruptime vs Uptime Kuma",
+  "dependencies": { "puppeteer-core": "^24", "socket.io-client": "^4" }
+}
