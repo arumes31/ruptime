@@ -5,7 +5,7 @@ from pathlib import Path
 OUT = Path(__file__).parent
 FONT = "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif"
 # Brand colours from assets/readme/logo.png: green bracket and pulse, dark red "r".
-TEAL, BLUE = "#1f8a3c", "#7a1410"
+TEAL, BLUE = "#0b7a2a", "#7a1410"
 THEMES = {
     "light": dict(bg1="#eef6ff", bg2="#e6fbf8", text="#0b1220", sub="#334155", card="#ffffff", line="#cbd5e1"),
     "dark": dict(bg1="#0b1220", bg2="#0f1b33", text="#f8fafc", sub="#94a3b8", card="#111c33", line="#1e2b47"),

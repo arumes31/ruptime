@@ -71,25 +71,25 @@ pub fn kind(ctx: &NotifyContext) -> Kind {
 /// (banner colour, text colour on it, status word, icon).
 fn look(k: Kind, days: Option<i64>) -> (&'static str, &'static str, &'static str, &'static str) {
     const RED: &str = "#dc3545";
-    const GREEN: &str = "#5cdd8b";
+    const GREEN: &str = "#0b7a2a";
     const AMBER: &str = "#f8a306";
     match k {
         Kind::Down => (RED, "#ffffff", "DOWN", "&#10006;"),
         Kind::Reminder => (RED, "#ffffff", "STILL DOWN", "&#10006;"),
-        Kind::Up => (GREEN, "#0b2e17", "UP", "&#10004;"),
-        Kind::Stable => (GREEN, "#0b2e17", "STABLE", "&#10004;"),
+        Kind::Up => (GREEN, "#ffffff", "UP", "&#10004;"),
+        Kind::Stable => (GREEN, "#ffffff", "STABLE", "&#10004;"),
         Kind::Pending => (AMBER, "#2b1d00", "PENDING", "!"),
         Kind::Flapping => (AMBER, "#2b1d00", "FLAPPING", "&#8645;"),
         Kind::Slow => (AMBER, "#2b1d00", "SLOW", "&#9203;"),
-        Kind::Fast => (GREEN, "#0b2e17", "NORMAL", "&#10004;"),
+        Kind::Fast => (GREEN, "#ffffff", "NORMAL", "&#10004;"),
         Kind::MaintStart => ("#1747f5", "#ffffff", "MAINTENANCE", "&#9881;"),
-        Kind::MaintEnd => (GREEN, "#0b2e17", "MAINTENANCE OVER", "&#10004;"),
+        Kind::MaintEnd => (GREEN, "#ffffff", "MAINTENANCE OVER", "&#10004;"),
         Kind::Maintenance => ("#1747f5", "#ffffff", "MAINTENANCE", "&#9881;"),
         Kind::Cert | Kind::Domain if days.is_some_and(|d| d <= 7) => {
             (RED, "#ffffff", "EXPIRES", "!")
         }
         Kind::Cert | Kind::Domain => (AMBER, "#2b1d00", "EXPIRES", "!"),
-        Kind::Test => (GREEN, "#0b2e17", "TEST", "&#10004;"),
+        Kind::Test => (GREEN, "#ffffff", "TEST", "&#10004;"),
         Kind::Info => ("#6c757d", "#ffffff", "INFO", "i"),
     }
 }
@@ -391,7 +391,7 @@ fn sparkline(beats: &[(i64, Option<f64>, Status)]) -> Option<String> {
                 Status::Maintenance => (40, "#1747f5"),
                 Status::Up => (
                     ping.filter(|_| max > 0.0).map_or(4, |p| ((p / max) * 40.0).round().max(2.0) as u32),
-                    "#5cdd8b",
+                    "#0b7a2a",
                 ),
             };
             format!(
@@ -419,7 +419,7 @@ fn gauge(days: i64) -> String {
     let color = match days {
         ..=7 => "#dc3545",
         8..=14 => "#f8a306",
-        _ => "#5cdd8b",
+        _ => "#0b7a2a",
     };
     format!(
         r##"<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:6px 0 2px"><tr><td width="{pct}%" height="8" bgcolor="{color}" style="background:{color};height:8px;font-size:0;line-height:0">&nbsp;</td><td height="8" bgcolor="#e9ecef" style="background:#e9ecef;height:8px;font-size:0;line-height:0">&nbsp;</td></tr></table>"##
@@ -428,7 +428,7 @@ fn gauge(days: i64) -> String {
 
 fn button(href: &str, label: &str, primary: bool) -> String {
     let (bg, fg, border) = if primary {
-        ("#5cdd8b", "#0b2e17", "#5cdd8b")
+        ("#0b7a2a", "#ffffff", "#0b7a2a")
     } else {
         ("#ffffff", "#212529", "#ced4da")
     };
