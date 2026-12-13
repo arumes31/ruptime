@@ -1,0 +1,25 @@
+# Benchmark stack: run one app profile at a time (kuma or ruptime) against the same nginx target.
+services:
+  target:
+    image: nginx:alpine
+  kuma:
+    profiles: [kuma]
+    image: louislam/uptime-kuma:2
+    ports: ["127.0.0.1:3101:3001"]
+    volumes: [kuma:/app/data]
+  db:
+    profiles: [ruptime]
+    image: postgres:18
+    environment: { POSTGRES_USER: ruptime, POSTGRES_PASSWORD: bench, POSTGRES_DB: ruptime }
+    volumes: [pg:/var/lib/postgresql]
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "ruptime"], interval: 2s, retries: 30 }
+  ruptime:
+    profiles: [ruptime]
+    image: ghcr.io/arumes31/ruptime:latest
+    depends_on: { db: { condition: service_healthy } }
+    ports: ["127.0.0.1:3102:3001"]
+    environment:
+      DATABASE_URL: postgres://ruptime:bench@db:5432/ruptime
+      RUPTIME_INITIAL_ADMIN_USERNAME: admin
+      RUPTIME_INITIAL_ADMIN_PASSWORD: benchpass123!
+volumes: { kuma: {}, pg: {} }
