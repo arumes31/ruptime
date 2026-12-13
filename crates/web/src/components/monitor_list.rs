@@ -12,6 +12,7 @@ use super::heartbeat_bar::HeartbeatBar;
 use super::icons::Icon;
 use super::tags::TagBadge;
 use super::toast::{toast_error, toast_success};
+use super::status_badge::status_text;
 use super::uptime::format_uptime;
 use crate::i18n::{t, tn};
 use crate::{api, state};
@@ -759,6 +760,7 @@ fn StatusPill(
     view! {
         <span class=move || format!("status-pill st-{}", kind().0) title=move || title.get()>
             {move || view! { <Icon name=kind().1 size=14/> }}
+            <span class="visually-hidden">{move || if paused { t("filterActivePaused") } else { status_text(status.get()) }}" "</span>
             {move || format_uptime(value.get())}
         </span>
     }

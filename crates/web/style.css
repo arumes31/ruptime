@@ -230,9 +230,9 @@ textarea.form-control { resize: vertical; }
 .selected-count { color: var(--muted); font-size: .85rem; }
 .monitor-list { overflow-y: auto; flex: 1; padding: 0 .5rem; }
 /* Rows have fixed heights (row_height in monitor_list.rs): the list renders only the rows in view. */
-.monitor-item-wrap { padding: 1px 0; overflow: hidden; }
-.monitor-item { display: flex; align-items: center; gap: 8px; height: 38px; padding: 5px 8px; border-radius: 10px; }
-.monitor-item.bar-bottom { height: 62px; }
+.monitor-item-wrap { padding: .0625rem 0; overflow: hidden; }
+.monitor-item { display: flex; align-items: center; gap: 8px; height: 2.375rem; padding: 5px 8px; border-radius: 10px; }
+.monitor-item.bar-bottom { height: 3.875rem; } /* rem: row_height scales with the root font size */
 .monitor-item .tag { flex-shrink: 0; white-space: nowrap; }
 .monitor-item:hover { background: var(--hover); }
 .monitor-item.active { background: var(--selected-bg); }
@@ -570,3 +570,4 @@ h5.settings-subheading { margin-top: 0; padding-top: 1.5rem; border-top: 1px sol
 .uptime.bg-warning::before { content: "!\00a0"; }
 .hp-bar button.beat { border: 0; padding: 0; cursor: pointer; }
 .hp-bar button.beat:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
