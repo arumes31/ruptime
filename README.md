@@ -19,7 +19,7 @@
 </div>
 
 <p align="center">
-  <img src=".github/assets/demo.gif" width="100%" alt="ruptime demo: logging in, the monitor list with heartbeat bars and one failing monitor, and the detail page of an HTTP monitor with response times, uptime and certificate expiry">
+  <img src=".github/assets/demo.gif" width="100%" alt="ruptime demo: creating the admin account, adding an HTTP monitor, the monitor going down and recovering with alerts and an outage band in the response chart, and the public status page">
 </p>
 
 

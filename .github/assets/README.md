@@ -10,8 +10,8 @@ It writes light and dark variants of `banner`, `features` and `how-it-works`. Th
 
 `assets/readme/architecture.svg` is hand-written; the banner embeds `assets/readme/logo.png`.
 
-`demo.gif` (1920×1080) is a screen recording of the running app: start it with the root `docker-compose.yml` (set `RUPTIME_INITIAL_ADMIN_*` in `.env`), add a few monitors, record the browser at 1920×1080 (Chrome DevTools screencast), then convert:
+`demo.gif` (1920×1080) is three screen recordings of a fresh instance (root `docker-compose.yml` plus an `nginx:alpine` container named `shop` on the same network), recorded at 1920×1080 with the Chrome DevTools screencast: `c1` the setup page and adding the "Web shop" HTTP monitor, `c2` `docker stop shop` and `docker start shop` on its detail page, `c3` the public status page. Join them, speeding up the outage clip:
 
 ```sh
-ffmpeg -i demo.mp4 -vf "fps=6,split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" -loop 0 demo.gif
+ffmpeg -i c1.mp4 -i c2.mp4 -i c3.mp4 -filter_complex "[0:v]fps=12,scale=1920:1080,setpts=PTS/1.5,setsar=1[a];[1:v]fps=30,scale=1920:1080,setpts=PTS/6,setsar=1[b];[2:v]fps=12,scale=1920:1080,setsar=1,tpad=stop_mode=clone:stop_duration=3[c];[a][b][c]concat=n=3:v=1,fps=6,split[x][y];[x]palettegen=max_colors=128:stats_mode=diff[p];[y][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" -loop 0 demo.gif
 ```
