@@ -23,11 +23,11 @@ tokio-tungstenite = { workspace = true }
 x509-parser = "0.18.1"
 tokio-rustls = "0.26.6"
 webpki-roots = { workspace = true }
-async-snmp = "0.19.0"
+async-snmp = "0.19.1"
 prost = "0.14.6"
 prost-reflect = { version = "0.16.5", features = ["serde"] }
 protox = "0.10.0"
-tonic = { version = "0.14.9", default-features = false, features = ["transport", "codegen", "tls-aws-lc", "tls-webpki-roots"] }
+tonic = { version = "0.14.10", default-features = false, features = ["transport", "codegen", "tls-aws-lc", "tls-webpki-roots"] }
 regex = { workspace = true }
 jsonata-core = { workspace = true }
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
@@ -44,4 +44,4 @@ md-5 = "0.11.0"
 rcgen = { workspace = true }
 hex = { workspace = true }
 # router: tonic test server for the grpc-keyword tests
-tonic = { version = "0.14.9", default-features = false, features = ["router"] }
+tonic = { version = "0.14.10", default-features = false, features = ["router"] }

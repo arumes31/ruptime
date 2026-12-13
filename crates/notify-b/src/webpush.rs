@@ -58,7 +58,7 @@ fn builder(subscription: &Value) -> anyhow::Result<WebPushBuilder> {
     Ok(WebPushBuilder::new(
         endpoint,
         p256dh,
-        Auth::clone_from_slice(&auth),
+        Auth::try_from(auth.as_slice())?,
     ))
 }
 
@@ -118,7 +118,7 @@ impl Notifier for Webpush {
 mod tests {
     use super::*;
     use crate::testutil::*;
-    use web_push_native::p256::elliptic_curve::sec1::ToEncodedPoint;
+    use web_push_native::p256::elliptic_curve::sec1::ToSec1Point;
 
     #[tokio::test]
     async fn sends_encrypted_payload_with_vapid() {
@@ -130,7 +130,7 @@ mod tests {
             "endpoint": format!("{}/push/abc", m.url),
             "expirationTime": null,
             "keys": {
-                "p256dh": URL_SAFE_NO_PAD.encode(ua_secret.public_key().to_encoded_point(false).as_bytes()),
+                "p256dh": URL_SAFE_NO_PAD.encode(ua_secret.public_key().to_sec1_point(false).as_bytes()),
                 "auth": URL_SAFE_NO_PAD.encode(auth),
             }
         });
@@ -157,9 +157,12 @@ mod tests {
             r.header("authorization")
         );
         assert!(r.header("authorization").contains(&format!("k={public}")));
-        let plain =
-            web_push_native::decrypt(r.body.to_vec(), &ua_secret, &Auth::clone_from_slice(&auth))
-                .expect("decrypt");
+        let plain = web_push_native::decrypt(
+            r.body.to_vec(),
+            &ua_secret,
+            &Auth::try_from(auth.as_slice()).expect("auth"),
+        )
+        .expect("decrypt");
         let body: Value = serde_json::from_slice(&plain).expect("json");
         assert_eq!(
             body,
@@ -195,7 +198,7 @@ mod tests {
         let m = mock(410, "gone").await;
         let ua_secret = p256::SecretKey::from_slice(&[7u8; 32]).expect("secret");
         let sub = json!({"endpoint": format!("{}/p", m.url), "keys": {
-            "p256dh": URL_SAFE_NO_PAD.encode(ua_secret.public_key().to_encoded_point(false).as_bytes()),
+            "p256dh": URL_SAFE_NO_PAD.encode(ua_secret.public_key().to_sec1_point(false).as_bytes()),
             "auth": URL_SAFE_NO_PAD.encode([1u8; 16])}});
         let (_, private) = generate_vapid_keys();
         let c = cfg(json!({"subscription": sub, "webpushPrivateVapidKey": private}));
