@@ -26,6 +26,13 @@ async function type(sel, text) { await page.click(sel); await page.type(sel, tex
   await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "light" }]);
   capture();
 
+  // wait until ruptime answers (the stack may still be starting)
+  for (let i = 0; ; i++) {
+    try { if ((await fetch(B + "/")).ok) break; } catch {}
+    if (i > 90) throw new Error("ruptime did not start at " + B);
+    await sleep(2000);
+  }
+
   // 1. setup
   await page.goto(B + "/setup", { waitUntil: "networkidle2" });
   await hold(1500);

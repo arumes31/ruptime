@@ -15,7 +15,7 @@ It writes light and dark variants of `banner`, `features` and `how-it-works`. Th
 ```sh
 cd bench && npm install
 docker compose -p demo -f demo-compose.yml up -d   # set the ruptime image to test an unreleased build
-node record-demo.js
+node record-demo.js   # CHROME=/path/to/chrome when Chrome is not at the Windows default path
 ffmpeg -framerate 3 -i frames/f%05d.png -vf "split[x][y];[x]palettegen=max_colors=128:stats_mode=diff[p];[y][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" -loop 0 ../.github/assets/demo.gif
 docker compose -p demo -f demo-compose.yml down -v
 ```
