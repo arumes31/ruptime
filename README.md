@@ -85,7 +85,7 @@ ruptime watches your websites, services and servers, tells you when something go
 The image is `ghcr.io/arumes31/ruptime` (`linux/amd64`). Download [`docker-compose.yml`](docker-compose.yml) and [`.env.example`](.env.example), then:
 
 ```sh
-cp .env.example .env && sed -i "s/^DB_PASSWORD=.*/DB_PASSWORD=$(openssl rand -hex 24)/" .env
+cp .env.example .env && sed -i.bak "s/^DB_PASSWORD=.*/DB_PASSWORD=$(openssl rand -hex 24)/" .env && rm .env.bak
 docker compose up -d
 ```
 
@@ -149,7 +149,7 @@ docker run -d --name ruptime --network ruptime --restart unless-stopped -p 127.0
 | `X.Y.Z`, `X.Y` | release tags `vX.Y.Z`; pin one in production |
 | `sha-<short>` | one exact commit |
 
-**Update:** back up first (Settings → Backup, or `pg_dump`), then `docker compose pull && docker compose up -d`. Migrations run at startup.
+**Update:** back up the database first (`docker compose exec db pg_dump -U ruptime ruptime > ruptime.sql`; Settings → Backup exports only the configuration), then `docker compose pull && docker compose up -d`. Migrations run at startup.
 
 <details>
 <summary>Troubleshooting</summary>

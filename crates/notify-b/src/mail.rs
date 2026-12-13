@@ -390,7 +390,7 @@ fn sparkline(beats: &[(i64, Option<f64>, Status)]) -> Option<String> {
                 Status::Pending => (40, "#f8a306"),
                 Status::Maintenance => (40, "#1747f5"),
                 Status::Up => (
-                    ping.filter(|_| max > 0.0).map_or(4, |p| ((p / max) * 40.0).round().max(2.0) as u32),
+                    ping.filter(|_| max > 0.0).map_or(4, |p| ((p / max) * 32.0).round().max(2.0) as u32),
                     "#0b7a2a",
                 ),
             };

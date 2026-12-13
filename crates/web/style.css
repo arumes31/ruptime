@@ -283,7 +283,7 @@ dialog.modal::backdrop { background: rgba(0, 0, 0, .5); }
 .modal-body { padding: 1rem; }
 .toast-host { position: fixed; right: 1rem; bottom: 1rem; z-index: 1100; display: grid; gap: .5rem; max-width: min(400px, calc(100vw - 2rem)); }
 .toast { display: flex; align-items: flex-start; gap: .5rem; padding: .8rem 1rem; border-radius: 10px; box-shadow: var(--shadow); color: #fff; }
-.toast-ok { background: var(--primary); }
+.toast-ok { background: var(--primary); color: var(--primary-text); }
 .toast-err { background: var(--danger); }
 .toast-msg { flex: 1; word-break: break-word; }
 
