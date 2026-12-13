@@ -16,10 +16,12 @@ ARG TRUNK_VERSION=0.22.2
 # wasm-opt for the release UI bundle; trunk uses this copy because the versions match exactly.
 ARG BINARYEN_VERSION=version_131
 ENV TRUNK_TOOLS_WASM_OPT=${BINARYEN_VERSION}
-RUN rustup target add wasm32-unknown-unknown \
- && curl -fsSL --retry 5 -o /tmp/trunk.tgz "https://github.com/trunk-rs/trunk/releases/download/v${TRUNK_VERSION}/trunk-x86_64-unknown-linux-gnu.tar.gz" \
+# Tool binaries match the build machine (x86_64 or aarch64): each platform builds natively.
+RUN A=$(uname -m) \
+ && rustup target add wasm32-unknown-unknown \
+ && curl -fsSL --retry 5 -o /tmp/trunk.tgz "https://github.com/trunk-rs/trunk/releases/download/v${TRUNK_VERSION}/trunk-${A}-unknown-linux-musl.tar.gz" \
  && tar -xzf /tmp/trunk.tgz -C /usr/local/bin trunk \
- && curl -fsSL --retry 5 -o /tmp/binaryen.tgz "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz" \
+ && curl -fsSL --retry 5 -o /tmp/binaryen.tgz "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/binaryen-${BINARYEN_VERSION}-${A}-linux.tar.gz" \
  && tar -xzf /tmp/binaryen.tgz -C /opt \
  && rm /tmp/trunk.tgz /tmp/binaryen.tgz \
  && ln -s /opt/binaryen-${BINARYEN_VERSION}/bin/wasm-opt /usr/local/bin/wasm-opt \
@@ -34,9 +36,9 @@ RUN if grep -l "$(printf '\r')" migrations/*.sql; then echo "migrations must use
 # trunk runs wasm-opt -Oz on the image's UI bundle and writes the integrity hashes after it. The
 # --enable flags are the WASM features rustc targets by default; wasm-opt rejects the module without them.
 # wasm-bindgen CLI at the Cargo.lock version (trunk would download it without retries).
-RUN v=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p') \
- && curl -fsSL --retry 5 -o /tmp/wb.tgz "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$v/wasm-bindgen-$v-x86_64-unknown-linux-musl.tar.gz" \
- && tar -xzf /tmp/wb.tgz -C /usr/local/bin --strip-components=1 "wasm-bindgen-$v-x86_64-unknown-linux-musl/wasm-bindgen" \
+RUN A=$(uname -m) && v=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p') \
+ && curl -fsSL --retry 5 -o /tmp/wb.tgz "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$v/wasm-bindgen-$v-${A}-unknown-linux-musl.tar.gz" \
+ && tar -xzf /tmp/wb.tgz -C /usr/local/bin --strip-components=1 "wasm-bindgen-$v-${A}-unknown-linux-musl/wasm-bindgen" \
  && rm /tmp/wb.tgz \
  && wasm-bindgen --version \
  && cargo build --release --locked -p ruptime-server \

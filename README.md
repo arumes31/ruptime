@@ -82,7 +82,7 @@ ruptime watches your websites, services and servers, tells you when something go
 
 ### Run with Docker
 
-The image is `ghcr.io/arumes31/ruptime` (`linux/amd64`). Download [`docker-compose.yml`](docker-compose.yml) and [`.env.example`](.env.example), then:
+The image is `ghcr.io/arumes31/ruptime` (multi-arch: `linux/amd64` and `linux/arm64`). Download [`docker-compose.yml`](docker-compose.yml) and [`.env.example`](.env.example), then:
 
 ```sh
 cp .env.example .env && sed -i.bak "s/^DB_PASSWORD=.*/DB_PASSWORD=$(openssl rand -hex 24)/" .env && rm .env.bak
@@ -155,7 +155,7 @@ docker run -d --name ruptime --network ruptime --restart unless-stopped -p 127.0
 <summary>Troubleshooting</summary>
 
 - **`denied` when pulling:** check the image name is lowercase (`ghcr.io/arumes31/ruptime`); log out of `ghcr.io` if stale credentials are cached (`docker logout ghcr.io`).
-- **Apple Silicon / ARM:** only `linux/amd64` is published; use `platform: linux/amd64` (emulated) or build the image yourself.
+- **Apple Silicon / ARM:** the image is published for `linux/amd64` and `linux/arm64` (Raspberry Pi 4/5 with a 64-bit OS, Apple Silicon, Graviton). 32-bit ARM is not published; build the image yourself there.
 - **Permission errors on `/app/data`:** the container runs as the non-root `ruptime` user; a bind mount must be writable by UID 10001 (`sudo chown -R 10001 <dir>`). Named volumes work as is.
 - **Logs:** `docker logs -f ruptime`.
 </details>
