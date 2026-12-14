@@ -7,8 +7,8 @@ services:
       POSTGRES_DB: ruptime
       POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env, e.g. openssl rand -hex 24}
     volumes: [db:/var/lib/postgresql]          # database files
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ruptime -d ruptime"]
+    healthcheck:                               # over TCP: the first start runs a socket-only temporary server
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ruptime -d ruptime"]
       interval: 10s
       retries: 5
     restart: unless-stopped
