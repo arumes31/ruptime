@@ -308,7 +308,7 @@ Both apps ran in Docker on the same machine (Windows 11, Docker Desktop with 12 
 
 ¹ Adding monitors to Uptime Kuma slowed to about 4 a minute at around 3,900, so 10,000 would have taken more than a day. At the 3,940 it reached, it used one full CPU core (101 %) and 554 MiB, and its dashboard did not show a monitor within 3 minutes. ruptime added the last 9,500 (from 500 to 10,000) through its API in 22 seconds.
 
-ruptime needs its own PostgreSQL. Uptime Kuma keeps its SQLite database in the same process, so its numbers already include the database. These figures come from one machine and are a guide, not a guarantee. To repeat the run, see [`bench/`](bench/) (`npm install`, then `bash run.sh ruptime` and `bash run.sh kuma`).
+ruptime needs its own PostgreSQL. Uptime Kuma keeps its SQLite database in the same process, so its numbers already include the database. These figures come from one machine and are a guide, not a guarantee. To repeat the run, see [`bench/`](bench/) (`npm install`, then `bash run.sh ruptime` and `bash run.sh kuma`; each run uses its own compose project and writes to `bench/results/`).
 
 ## Development workflow
 
