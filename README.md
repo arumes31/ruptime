@@ -102,8 +102,8 @@ services:
       POSTGRES_DB: ruptime
       POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env, e.g. openssl rand -hex 24}
     volumes: [db:/var/lib/postgresql]          # database files
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ruptime -d ruptime"]
+    healthcheck:                               # over TCP: the first start runs a socket-only temporary server
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ruptime -d ruptime"]
       interval: 10s
       retries: 5
     restart: unless-stopped
@@ -149,7 +149,27 @@ docker run -d --name ruptime --network ruptime --restart unless-stopped -p 127.0
 | `X.Y.Z`, `X.Y` | release tags `vX.Y.Z`; pin one in production |
 | `sha-<short>` | one exact commit |
 
-**Update:** back up the database first (`docker compose exec db pg_dump -U ruptime ruptime > ruptime.sql`; Settings → Backup exports only the configuration), then `docker compose pull && docker compose up -d`. Migrations run at startup.
+**Update:** back up the database first (Settings → Backup exports only the configuration), then `docker compose pull && docker compose up -d`. Migrations run at startup.
+
+```sh
+docker compose exec db pg_dump -U ruptime --clean --if-exists -f /tmp/ruptime.sql ruptime
+docker compose cp db:/tmp/ruptime.sql ruptime.sql
+```
+
+The dump is written inside the container and copied out as a file: redirecting it with `>` in Windows PowerShell 5.1 re-encodes it as UTF-16, which `psql` cannot read.
+
+<details>
+<summary>Restore a database backup</summary>
+
+Restoring drops the tables named in the dump and recreates them as saved. Restore with the ruptime version that wrote the dump (or into an empty database), then update.
+
+```sh
+docker compose stop ruptime
+docker compose cp ruptime.sql db:/tmp/ruptime.sql
+docker compose exec db psql -U ruptime -d ruptime -v ON_ERROR_STOP=1 --single-transaction -f /tmp/ruptime.sql
+docker compose start ruptime
+```
+</details>
 
 <details>
 <summary>Troubleshooting</summary>
