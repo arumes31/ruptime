@@ -49,7 +49,9 @@ RUN A=$(uname -m) && v=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 
 
 FROM debian:bookworm-slim
 # iputils-ping: ping monitors run the system ping. tini: reaps child processes (ping, chrome, apprise).
+# upgrade: Debian security fixes newer than the base image tag.
 RUN apt-get update \
+ && apt-get upgrade -y \
  && apt-get install -y --no-install-recommends ca-certificates iputils-ping tini curl \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 10001 --home-dir /app ruptime \
