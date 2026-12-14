@@ -12,7 +12,7 @@ services:
     image: postgres:18
     environment: { POSTGRES_USER: ruptime, POSTGRES_PASSWORD: bench, POSTGRES_DB: ruptime }
     volumes: [pg:/var/lib/postgresql]
-    healthcheck: { test: ["CMD", "pg_isready", "-U", "ruptime"], interval: 2s, retries: 30 }
+    healthcheck: { test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "ruptime"], interval: 2s, retries: 30 }
   ruptime:
     profiles: [ruptime]
     image: ghcr.io/arumes31/ruptime:latest
