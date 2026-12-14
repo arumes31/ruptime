@@ -1235,8 +1235,12 @@ async fn channel_tag_filter_skips_untagged_monitors() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A tick claims every due window of the database: the tests that tick take turns.
+static NOTICE_TICKS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test]
 async fn maintenance_notices_go_out_once_before_and_after() -> anyhow::Result<()> {
+    let _turn = NOTICE_TICKS.lock().await;
     let (state, rec) = setup().await?;
     let m = monitor(&state.db, "fake", 0, 0, false).await?;
     let now = chrono::Utc::now();
@@ -1279,13 +1283,13 @@ async fn maintenance_notices_go_out_once_before_and_after() -> anyhow::Result<()
 /// A window on a group also covers the monitors in nested groups below it: their channels get the notice.
 #[tokio::test]
 async fn maintenance_notice_reaches_channels_of_nested_group_members() -> anyhow::Result<()> {
-    // Not `agent_engine`: a tick claims every due window of its database, also another test's.
-    let (state, rec) = setup_db("agent_engine_run").await?;
+    let _turn = NOTICE_TICKS.lock().await;
+    let (state, rec) = setup().await?;
     let db = &state.db;
     let mut ids = vec![];
     for name in ["Outer", "Inner"] {
         let id: i64 = sqlx::query_scalar(
-            "INSERT INTO monitors (name, type, parent_id, active) VALUES ($1, 'group', $2, false) RETURNING id",
+            "INSERT INTO monitors (name, type, parent_id) VALUES ($1, 'group', $2) RETURNING id",
         )
         .bind(name)
         .bind(ids.last().copied())
@@ -1294,15 +1298,14 @@ async fn maintenance_notice_reaches_channels_of_nested_group_members() -> anyhow
         ids.push(id);
     }
     // The only channel hangs on a leaf two groups down; a second leaf shares it (one notice, not two).
-    // All inactive: the engine tests of this database start every active monitor.
     let leaf = monitor(db, "fake", 0, 0, false).await?;
     let twin: i64 = sqlx::query_scalar(
-        "INSERT INTO monitors (name, type, parent_id, active) VALUES ('Twin', 'fake', $1, false) RETURNING id",
+        "INSERT INTO monitors (name, type, parent_id) VALUES ('Twin', 'fake', $1) RETURNING id",
     )
     .bind(ids[1])
     .fetch_one(db)
     .await?;
-    sqlx::query("UPDATE monitors SET parent_id = $1, active = false WHERE id = $2")
+    sqlx::query("UPDATE monitors SET parent_id = $1 WHERE id = $2")
         .bind(ids[1])
         .bind(leaf.id)
         .execute(db)
@@ -1336,7 +1339,7 @@ async fn maintenance_notice_reaches_channels_of_nested_group_members() -> anyhow
         msgs[0].contains("\"Rack move\" starts") && msgs[0].contains("Outer"),
         "{msgs:?}"
     );
-    // Leave nothing a later tick in this database would pick up.
+    // Leave nothing for the other test's ticks.
     sqlx::query("DELETE FROM maintenance WHERE id = $1")
         .bind(mid)
         .execute(db)
