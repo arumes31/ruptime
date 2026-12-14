@@ -1,9 +1,14 @@
 // Records the README demo: frames are captured only while `rec` is on, so waits are cut out.
 const puppeteer = require("puppeteer-core");
-const { execSync } = require("child_process");
+const { execFileSync } = require("child_process");
 const fs = require("fs");
-const B = "http://127.0.0.1:3001";
-const OUT = "frames";
+const path = require("path");
+// Own port, project and frames folder: a ruptime on the default 3001 or another container called
+// "shop" on this machine is never driven, stopped or overwritten.
+const B = "http://127.0.0.1:" + (process.env.DEMO_PORT || 3111);
+const PROJECT = process.env.DEMO_PROJECT || "ruptime-demo";
+const OUT = path.join(__dirname, "frames");
+const shop = (cmd) => execFileSync("docker", ["compose", "-p", PROJECT, "-f", "demo-compose.yml", cmd, "shop"], { cwd: __dirname });
 fs.rmSync(OUT, { recursive: true, force: true });
 fs.mkdirSync(OUT);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -88,10 +93,10 @@ async function type(sel, text) { await page.click(sel); await page.type(sel, tex
   // 4. outage: open Web shop, stop and start nginx
   await page.evaluate(() => [...document.querySelectorAll(".monitor-name")].find((e) => e.textContent === "Web shop")?.click());
   await hold(2500);
-  execSync("docker stop shop");
+  shop("stop");
   rec = false;
   for (let i = 0; i < 12; i++) { await sleep(5000); await page.screenshot({ path: `${OUT}/f${String(n++).padStart(5, "0")}.png` }); }
-  execSync("docker start shop");
+  shop("start");
   for (let i = 0; i < 10; i++) { await sleep(5000); await page.screenshot({ path: `${OUT}/f${String(n++).padStart(5, "0")}.png` }); }
   await hold(2500);
 
