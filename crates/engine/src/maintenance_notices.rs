@@ -145,7 +145,8 @@ async fn unclaim_end(db: &sqlx::PgPool, id: i64, start: DateTime<Utc>) -> sqlx::
         .map(|_| ())
 }
 
-/// Names of the window's monitors and the union of their channels.
+/// Names of the window's monitors and the union of their channels. A window on a group covers the
+/// monitors below it (see `maintenance::linked`), so their channels are told as well.
 async fn audience(
     state: &AppState,
     maintenance_id: i64,
@@ -157,9 +158,19 @@ async fn audience(
     .bind(maintenance_id)
     .fetch_all(&state.db)
     .await?;
+    let covered: Vec<i64> = sqlx::query_scalar(
+        "WITH RECURSIVE d(id, depth) AS (
+             SELECT monitor_id, 0 FROM monitor_maintenance WHERE maintenance_id = $1
+             UNION ALL
+             SELECT m.id, d.depth + 1 FROM monitors m JOIN d ON m.parent_id = d.id WHERE d.depth < 100
+         ) SELECT DISTINCT id FROM d",
+    )
+    .bind(maintenance_id)
+    .fetch_all(&state.db)
+    .await?;
     let mut channels = BTreeMap::new();
-    for (id, _) in &monitors {
-        for n in crate::beat::notification_list(&state.db, *id).await? {
+    for id in covered {
+        for n in crate::beat::notification_list(&state.db, id).await? {
             channels.insert(n.id, n);
         }
     }

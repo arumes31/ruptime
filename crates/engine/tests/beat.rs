@@ -1235,8 +1235,12 @@ async fn channel_tag_filter_skips_untagged_monitors() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A tick claims every due window of the database: the tests that tick take turns.
+static NOTICE_TICKS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test]
 async fn maintenance_notices_go_out_once_before_and_after() -> anyhow::Result<()> {
+    let _turn = NOTICE_TICKS.lock().await;
     let (state, rec) = setup().await?;
     let m = monitor(&state.db, "fake", 0, 0, false).await?;
     let now = chrono::Utc::now();
@@ -1273,5 +1277,72 @@ async fn maintenance_notices_go_out_once_before_and_after() -> anyhow::Result<()
     let msgs = sent(&rec);
     assert_eq!(msgs.len(), 2, "{msgs:?}");
     assert!(msgs[1].contains("is over"), "{msgs:?}");
+    Ok(())
+}
+
+/// A window on a group also covers the monitors in nested groups below it: their channels get the notice.
+#[tokio::test]
+async fn maintenance_notice_reaches_channels_of_nested_group_members() -> anyhow::Result<()> {
+    let _turn = NOTICE_TICKS.lock().await;
+    let (state, rec) = setup().await?;
+    let db = &state.db;
+    let mut ids = vec![];
+    for name in ["Outer", "Inner"] {
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO monitors (name, type, parent_id) VALUES ($1, 'group', $2) RETURNING id",
+        )
+        .bind(name)
+        .bind(ids.last().copied())
+        .fetch_one(db)
+        .await?;
+        ids.push(id);
+    }
+    // The only channel hangs on a leaf two groups down; a second leaf shares it (one notice, not two).
+    let leaf = monitor(db, "fake", 0, 0, false).await?;
+    let twin: i64 = sqlx::query_scalar(
+        "INSERT INTO monitors (name, type, parent_id) VALUES ('Twin', 'fake', $1) RETURNING id",
+    )
+    .bind(ids[1])
+    .fetch_one(db)
+    .await?;
+    sqlx::query("UPDATE monitors SET parent_id = $1 WHERE id = $2")
+        .bind(ids[1])
+        .bind(leaf.id)
+        .execute(db)
+        .await?;
+    sqlx::query(
+        "INSERT INTO monitor_notifications (monitor_id, notification_id)
+         SELECT $1, notification_id FROM monitor_notifications WHERE monitor_id = $2",
+    )
+    .bind(twin)
+    .bind(leaf.id)
+    .execute(db)
+    .await?;
+    let now = chrono::Utc::now();
+    let mid: i64 = sqlx::query_scalar(
+        "INSERT INTO maintenance (title, strategy, active, start_date, end_date, notify)
+         VALUES ('Rack move', 'single', true, $1, $2, true) RETURNING id",
+    )
+    .bind(now + chrono::Duration::minutes(30))
+    .bind(now + chrono::Duration::minutes(90))
+    .fetch_one(db)
+    .await?;
+    sqlx::query("INSERT INTO monitor_maintenance (maintenance_id, monitor_id) VALUES ($1, $2)")
+        .bind(mid)
+        .bind(ids[0])
+        .execute(db)
+        .await?;
+    ruptime_engine::maintenance_notices::tick(&state, now).await?;
+    let msgs = sent(&rec);
+    assert_eq!(msgs.len(), 1, "{msgs:?}");
+    assert!(
+        msgs[0].contains("\"Rack move\" starts") && msgs[0].contains("Outer"),
+        "{msgs:?}"
+    );
+    // Leave nothing for the other test's ticks.
+    sqlx::query("DELETE FROM maintenance WHERE id = $1")
+        .bind(mid)
+        .execute(db)
+        .await?;
     Ok(())
 }
