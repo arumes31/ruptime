@@ -926,6 +926,8 @@ pub fn MonitorList() -> impl IntoView {
                 if let Some(el) = list_ref.try_get_untracked().flatten() {
                     el.set_scroll_top(ctx.scroll.get_untracked() as i32);
                     measure();
+                    // the browser may clamp it (shorter list): keep what really applied
+                    ctx.scroll.set(scroll_top.get_untracked());
                 }
             });
         }
