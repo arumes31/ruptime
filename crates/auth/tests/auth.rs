@@ -397,7 +397,8 @@ async fn twofa_flow() {
     )
     .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
-    let token = code(&secret, 0);
+    // next step: never the code that enable just used up, also across a step boundary
+    let token = code(&secret, 30);
     let (s, c, _) = call(
         &app,
         "POST",
@@ -432,12 +433,15 @@ async fn twofa_flow() {
         "reuse with different spelling rejected"
     );
 
+    // any accepted code other than the one login used up
+    let now = code(&secret, 0);
+    let disable_code = if now == token { code(&secret, 30) } else { now };
     let (s, _, _) = call(
         &app,
         "POST",
         "/api/auth/2fa/disable",
         Some(&cookie),
-        Some(json!({"password": "password123", "token": code(&secret, 30)})),
+        Some(json!({"password": "password123", "token": disable_code})),
     )
     .await;
     assert_eq!(s, StatusCode::NO_CONTENT);

@@ -21,14 +21,21 @@ pub(crate) async fn run(state: AppState) {
 }
 
 /// Upstream `Database.clearHeartbeatData`: drop non-important beats older than 24h, keeping the last 100 per monitor.
+/// One monitor per statement, so a large table is never ranked and deleted in one long transaction.
 async fn clear_heartbeat_data(db: &PgPool) -> anyhow::Result<()> {
-    sqlx::query(
-        "DELETE FROM heartbeats WHERE id IN (SELECT id FROM (SELECT id, important, time,
-           row_number() OVER (PARTITION BY monitor_id ORDER BY time DESC) AS rn FROM heartbeats) r
-         WHERE r.rn > 100 AND NOT r.important AND r.time < now() - interval '24 hours')",
-    )
-    .execute(db)
-    .await?;
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT DISTINCT monitor_id FROM heartbeats")
+        .fetch_all(db)
+        .await?;
+    for id in ids {
+        sqlx::query(
+            "DELETE FROM heartbeats WHERE monitor_id = $1 AND NOT important
+               AND time < now() - interval '24 hours'
+               AND id NOT IN (SELECT id FROM heartbeats WHERE monitor_id = $1 ORDER BY time DESC LIMIT 100)",
+        )
+        .bind(id)
+        .execute(db)
+        .await?;
+    }
     Ok(())
 }
 
@@ -74,10 +81,17 @@ async fn keep_period(db: &PgPool) -> anyhow::Result<i64> {
 /// Delete heartbeats and daily stats older than `period` days.
 async fn clear_by_period(db: &PgPool, period: i64) -> anyhow::Result<()> {
     let period = period.min(MAX_KEEP_PERIOD);
-    sqlx::query("DELETE FROM heartbeats WHERE time < now() - make_interval(days => $1)")
-        .bind(i32::try_from(period)?)
-        .execute(db)
-        .await?;
+    // batches keep each transaction (and its locks and WAL) small
+    while sqlx::query(
+        "DELETE FROM heartbeats WHERE id IN (SELECT id FROM heartbeats
+           WHERE time < now() - make_interval(days => $1) LIMIT 10000)",
+    )
+    .bind(i32::try_from(period)?)
+    .execute(db)
+    .await?
+    .rows_affected()
+        > 0
+    {}
     let cutoff = crate::uptime::Period::Day.key(Utc::now() - chrono::Duration::days(period));
     sqlx::query("DELETE FROM stat_daily WHERE timestamp < $1")
         .bind(cutoff)

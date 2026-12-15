@@ -11,6 +11,7 @@ use ruptime_core::{
 use ruptime_plugin::{CheckContext, CheckFailure, CheckResult, NotifyContext, TlsInfo};
 use ruptime_state::AppState;
 use serde_json::Value;
+use sha2::Digest;
 use sqlx::{PgPool, Row};
 
 /// State carried between beats of one monitor task.
@@ -387,8 +388,9 @@ pub(crate) fn http_client(
 ) -> anyhow::Result<reqwest::Client> {
     // Built once per distinct setting and shared (a reqwest client is a cheap handle to a pool);
     // building one per check loads the TLS roots every time.
-    static CLIENTS: OnceLock<Mutex<HashMap<String, reqwest::Client>>> = OnceLock::new();
-    let key = format!(
+    static CLIENTS: OnceLock<Mutex<HashMap<[u8; 32], reqwest::Client>>> = OnceLock::new();
+    // hashed so the proxy password is not kept in memory as text
+    let key: [u8; 32] = sha2::Sha256::digest(format!(
         "{}|{}|{:?}",
         monitor.timeout,
         monitor.ignore_tls,
@@ -400,13 +402,18 @@ pub(crate) fn http_client(
             &p.username,
             &p.password
         ))
-    );
+    ))
+    .into();
     let clients = CLIENTS.get_or_init(Default::default);
     if let Some(c) = clients.lock().ok().and_then(|m| m.get(&key).cloned()) {
         return Ok(c);
     }
     let client = build_http_client(monitor, proxy)?;
     if let Ok(mut m) = clients.lock() {
+        // old settings (edited timeouts, rotated proxy passwords) would otherwise stay forever
+        if m.len() >= 256 {
+            m.clear();
+        }
         m.insert(key, client.clone());
     }
     Ok(client)
@@ -902,7 +909,6 @@ async fn notify_details(
 
 /// A fresh single-use pause token for `monitor_id`, valid 7 days; only its SHA-256 is stored.
 async fn pause_link(db: &PgPool, monitor_id: i64) -> Option<String> {
-    use sha2::Digest;
     let token: String = rand::random::<[u8; 32]>()
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -1311,21 +1317,22 @@ fn push_status(
 ) -> (Status, i32) {
     use Status::{Down, Pending, Up};
     let status = if upside_down { flip(status) } else { status };
+    // DOWN keeps its retries used up: push beats reload them, and 0 would re-enter PENDING and alert twice
     if explicit_down && status == Down {
-        return (Down, 0);
+        return (Down, max_retries.saturating_add(1));
     }
     match prev {
         Some(p) if p.status == Up && status == Down => {
             if max_retries > 0 && p.retries < max_retries {
-                (Pending, p.retries + 1)
+                (Pending, p.retries.saturating_add(1))
             } else {
-                (Down, 0)
+                (Down, max_retries.saturating_add(1))
             }
         }
         Some(p) if p.status == Pending && status == Down && p.retries < max_retries => {
-            (Pending, p.retries + 1)
+            (Pending, p.retries.saturating_add(1))
         }
-        Some(p) if status == Down => (Down, p.retries + 1),
+        Some(p) if status == Down => (Down, p.retries.saturating_add(1)),
         Some(_) => (status, 0),
         None if status == Down && max_retries > 0 => (Pending, 1),
         None => (status, 0),
@@ -1529,10 +1536,10 @@ pub async fn beat_once(
             {
                 ls.retries = 0;
             } else if monitor.max_retries > 0 && ls.retries < monitor.max_retries {
-                ls.retries += 1;
+                ls.retries = ls.retries.saturating_add(1);
                 bean.status = Status::Pending;
             } else {
-                ls.retries += 1;
+                ls.retries = ls.retries.saturating_add(1);
             }
         }
     }
@@ -1794,7 +1801,7 @@ mod tests {
         );
         assert_eq!(
             push_status(Down, Some(&hb(Up, 0)), 0, false, false),
-            (Down, 0)
+            (Down, 1)
         );
         assert_eq!(
             push_status(Down, Some(&hb(Pending, 1)), 2, false, false),
@@ -1810,12 +1817,12 @@ mod tests {
         );
         assert_eq!(
             push_status(Down, Some(&hb(Up, 0)), 2, false, true),
-            (Down, 0),
+            (Down, 3),
             "explicit down skips retries"
         );
         assert_eq!(
             push_status(Up, Some(&hb(Up, 0)), 0, true, false),
-            (Down, 0),
+            (Down, 1),
             "upside down"
         );
     }

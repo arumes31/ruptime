@@ -69,6 +69,10 @@ impl MonitorType for JsonQuery {
     }
     async fn check(&self, ctx: &CheckContext) -> anyhow::Result<CheckResult> {
         let r = http::request(ctx).await?;
+        // checking only the start of the body could pass a check the whole body would fail
+        if r.truncated {
+            return Err(r.fail(http::TRUNCATED.into()));
+        }
         let data = serde_json::from_str(&r.body).unwrap_or_else(|_| Value::String(r.body.clone()));
         match check_query(data, &ctx.monitor.config).await {
             Ok(msg) => Ok(r.up(msg)),

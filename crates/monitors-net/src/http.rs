@@ -56,6 +56,8 @@ pub struct HttpResponse {
     pub ping: f64,
     pub tls: Option<TlsInfo>,
     pub status: u16,
+    /// The body was longer than `MAX_BODY` and `body` holds only its start.
+    pub truncated: bool,
     /// Body to store with the beat (`saveResponse`), also when a later keyword/query check fails.
     pub saved: Option<String>,
 }
@@ -141,6 +143,28 @@ fn body(
         // unknown encodings send no body, as upstream
         _ => None,
     })
+}
+
+/// Bodies past this are cut off: a check never needs more, and an endless body must not fill memory.
+const MAX_BODY: usize = 10 * 1024 * 1024;
+pub(crate) const TRUNCATED: &str = "Response body is larger than 10 MB, so it cannot be checked";
+
+/// The body, read up to `MAX_BODY` bytes, and whether more followed.
+async fn read_body(mut res: reqwest::Response) -> Result<(Vec<u8>, bool), reqwest::Error> {
+    let mut buf = Vec::new();
+    while let Some(chunk) = res.chunk().await? {
+        if buf.len() + chunk.len() > MAX_BODY {
+            buf.extend_from_slice(&chunk[..MAX_BODY - buf.len()]);
+            return Ok((buf, true));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok((buf, false))
+}
+
+/// Reads a body to its end without keeping it (NTLM needs the same connection for the next step).
+async fn drain_body(mut res: reqwest::Response) {
+    while let Ok(Some(_)) = res.chunk().await {}
 }
 
 /// Random base36 string like `Math.random().toString(36).substring(2)`.
@@ -271,7 +295,7 @@ pub async fn request(ctx: &CheckContext) -> anyhow::Result<HttpResponse> {
                 &challenge,
             )?);
             // reading the body to its end hands the connection back for the next request
-            let _ = res.bytes().await;
+            drain_body(res).await;
             continue;
         }
         break res;
@@ -284,7 +308,10 @@ pub async fn request(ctx: &CheckContext) -> anyhow::Result<HttpResponse> {
     let save_success = save_error && cfg_bool(cfg, "saveResponse");
     if !common::check_status_code(i64::from(status.as_u16()), &m.accepted_statuscodes) {
         let response = if save_error {
-            res.text().await.ok().map(|b| common::keyword_haystack(&b))
+            read_body(res)
+                .await
+                .ok()
+                .map(|(b, _)| common::keyword_haystack(&String::from_utf8_lossy(&b)))
         } else {
             None
         };
@@ -298,8 +325,7 @@ pub async fn request(ctx: &CheckContext) -> anyhow::Result<HttpResponse> {
         status.as_u16(),
         status.canonical_reason().unwrap_or("")
     );
-    let bytes = res
-        .bytes()
+    let (bytes, truncated) = read_body(res)
         .await
         .map_err(|e| fail(common::reqwest_error(&e, timeout), None))?;
     let body = String::from_utf8_lossy(&bytes).into_owned();
@@ -307,6 +333,7 @@ pub async fn request(ctx: &CheckContext) -> anyhow::Result<HttpResponse> {
         msg,
         saved: save_success.then(|| common::keyword_haystack(&body)),
         body,
+        truncated,
         ping,
         tls: tls(),
         status: status.as_u16(),
@@ -391,6 +418,17 @@ pub(crate) mod tests {
             last_heartbeat: None,
             now: chrono::Utc::now(),
         }
+    }
+
+    #[tokio::test]
+    async fn body_is_capped() {
+        let big = "x".repeat(MAX_BODY + 1000);
+        let url = serve(move |_| response("200 OK", &big)).await;
+        let r = request(&ctx("http", &url, serde_json::json!({})))
+            .await
+            .unwrap();
+        assert_eq!(r.body.len(), MAX_BODY);
+        assert!(r.truncated);
     }
 
     #[tokio::test]
