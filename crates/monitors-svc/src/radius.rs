@@ -2,6 +2,7 @@
 //! server/radius-client.js. Hand-written RFC 2865 Access-Request with PAP User-Password.
 use std::time::{Duration, Instant};
 
+use hmac::{Hmac, KeyInit, Mac};
 use md5::{Digest, Md5};
 use ruptime_plugin::async_trait::async_trait;
 use ruptime_plugin::ruptime_core::Field;
@@ -16,6 +17,7 @@ const USER_NAME: u8 = 1;
 const USER_PASSWORD: u8 = 2;
 const CALLED_STATION_ID: u8 = 30;
 const CALLING_STATION_ID: u8 = 31;
+const MESSAGE_AUTHENTICATOR: u8 = 80;
 
 pub(crate) struct Request<'a> {
     pub username: &'a str,
@@ -44,7 +46,10 @@ fn hide_password(password: &[u8], secret: &[u8], authenticator: &[u8; 16]) -> Ve
 }
 
 fn encode(id: u8, authenticator: &[u8; 16], req: &Request<'_>) -> anyhow::Result<Vec<u8>> {
-    let mut attrs = Vec::new();
+    // Message-Authenticator (RFC 3579) first, as servers patched for BlastRADIUS (FreeRADIUS 3.2.5+)
+    // drop requests without it; filled in below once the whole packet is known.
+    let mut attrs = vec![MESSAGE_AUTHENTICATOR, 18];
+    attrs.extend_from_slice(&[0u8; 16]);
     let password = hide_password(
         req.password.as_bytes(),
         req.secret.as_bytes(),
@@ -73,6 +78,10 @@ fn encode(id: u8, authenticator: &[u8; 16], req: &Request<'_>) -> anyhow::Result
     pkt.extend_from_slice(&total.to_be_bytes());
     pkt.extend_from_slice(authenticator);
     pkt.extend_from_slice(&attrs);
+    let mut mac = Hmac::<Md5>::new_from_slice(req.secret.as_bytes())
+        .map_err(|e| anyhow::anyhow!("RADIUS packet encoding failed: {e}"))?;
+    mac.update(&pkt);
+    pkt[22..38].copy_from_slice(&mac.finalize().into_bytes());
     Ok(pkt)
 }
 
@@ -277,9 +286,17 @@ mod tests {
             0x01, 0x06, 0x6e, 0x65, 0x6d, 0x6f, 0x02, 0x12, 0x0d, 0xbe, 0x70, 0x8d, 0x93, 0xd4,
             0x13, 0xce, 0x31, 0x96, 0xe4, 0x3f, 0x78, 0x2a, 0x0a, 0xee,
         ];
-        assert_eq!(&pkt[..4], &[0x01, 0x00, 0x00, 0x2c]);
+        // RFC attributes after an 18-byte Message-Authenticator (RFC 3579)
+        assert_eq!(&pkt[..4], &[0x01, 0x00, 0x00, 0x3e]);
         assert_eq!(&pkt[4..20], &auth);
-        assert_eq!(&pkt[20..], &expected_attrs);
+        assert_eq!(&pkt[20..22], &[MESSAGE_AUTHENTICATOR, 18]);
+        assert_eq!(&pkt[38..], &expected_attrs);
+        // HMAC-MD5 over the packet with the authenticator zeroed
+        let mut zeroed = pkt.clone();
+        zeroed[22..38].fill(0);
+        let mut mac = Hmac::<Md5>::new_from_slice(b"xyzzy5461").unwrap();
+        mac.update(&zeroed);
+        assert_eq!(&pkt[22..38], mac.finalize().into_bytes().as_slice());
 
         // The RFC's Access-Accept reply to that request verifies; a wrong secret does not.
         let accept: [u8; 38] = [

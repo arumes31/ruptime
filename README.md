@@ -177,6 +177,7 @@ docker compose start ruptime
 - **`denied` when pulling:** check the image name is lowercase (`ghcr.io/arumes31/ruptime`); log out of `ghcr.io` if stale credentials are cached (`docker logout ghcr.io`).
 - **Apple Silicon / ARM:** the image is published for `linux/amd64` and `linux/arm64` (Raspberry Pi 4/5 with a 64-bit OS, Apple Silicon, Graviton). 32-bit ARM is not published; build the image yourself there.
 - **Permission errors on `/app/data`:** the container runs as the non-root `ruptime` user; a bind mount must be writable by UID 10001 (`sudo chown -R 10001 <dir>`). Named volumes work as is.
+- **Docker container monitors say `Permission denied`:** the non-root `ruptime` user cannot open a mounted `/var/run/docker.sock`. Add the socket's group to the service: `group_add: ["<gid>"]`, where `<gid>` is the output of `stat -c %g /var/run/docker.sock` on the host (`0` on Docker Desktop).
 - **Logs:** `docker logs -f ruptime`.
 </details>
 
@@ -288,7 +289,7 @@ port/            design notes: REST contract, decisions, unit map
 
 | Area | Monitor types |
 |---|---|
-| Web | HTTP(s), HTTP keyword, HTTP JSON query (JSONata), real browser (Chrome/CDP), WebSocket upgrade, gRPC keyword |
+| Web | HTTP(s), HTTP keyword, HTTP JSON query (JSONata), real browser (bundled Chromium, or a remote Chrome over CDP), WebSocket upgrade, gRPC keyword |
 | Network | ping, TCP port, DNS, SMTP, SNMP, NTP, SIP OPTIONS, Tailscale ping, Globalping (ping, HTTP and DNS from probes worldwide) |
 | Services | PostgreSQL, MySQL/MariaDB, SQL Server, MongoDB, Redis, Oracle (opt-in build feature), MQTT, RabbitMQ, Kafka producer, RADIUS, SFTP |
 | Hosts | Docker container, PM2 process, system service (systemd / Windows), game servers (GameDig), Steam |
@@ -339,7 +340,7 @@ cargo build --release -p ruptime-server
 DATABASE_URL=postgres://… RUPTIME_WEB_DIR=crates/web/dist ./target/release/ruptime
 ```
 
-The image is built from the [`Dockerfile`](Dockerfile): `docker build -t ruptime .`. For Oracle monitoring, build with `--features ruptime-monitors-svc/oracle` and install the Oracle client libraries.
+The image is built from the [`Dockerfile`](Dockerfile): `docker build -t ruptime .`. For Oracle monitoring, build with `--build-arg FEATURES=ruptime-monitors-svc/oracle` and add [Oracle Instant Client](https://www.oracle.com/database/technologies/instant-client.html) (Basic Light) to the image, registered with `ldconfig`.
 
 - **Branches.** Nothing is committed to `main` directly: work happens on topic branches and lands through pull requests, squash-merged once CI is green and review findings are fixed.
 - **CI** runs on every pull request:

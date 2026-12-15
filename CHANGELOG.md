@@ -12,11 +12,14 @@ All notable changes are recorded here. The format follows [Keep a Changelog](htt
 - The interface, status page default accent and notification emails use the logo green (`#0b7a2a`, with a lighter `#4cc06a` for green text in dark mode).
 
 ### Added
+- Dockerfile `FEATURES` build argument, e.g. `--build-arg FEATURES=ruptime-monitors-svc/oracle` for Oracle monitoring.
 - `bench/`: resource and dashboard-load comparison with Uptime Kuma; results in the README.
 - Multi-arch container image: `ghcr.io/arumes31/ruptime` is published for `linux/amd64` and `linux/arm64`.
 - Alerting: per-link delay and escalation, recoveries only to channels that got the DOWN alert, channel tag and active-hour rules, template preview, SMTP certificate expiry.
 
 ### Fixed
+- RADIUS monitors send a Message-Authenticator (RFC 3579): FreeRADIUS 3.2.5+ (BlastRADIUS fix) dropped every request without it, so checks timed out.
+- Real-browser monitors work in the container: the image ships Chromium (and fonts) and launches it without Chrome's own sandbox there.
 - Alert emails show the "Open target" button only for a real web address; push monitors that kept the bare `https://` from the form no longer get an empty button.
 - Push monitors no longer send a second DOWN alert when a DOWN push is followed by a timeout.
 - HTTP checks read at most 10 MB of a response body; `/api/heartbeats/latest` returns at most 100 beats per monitor; push messages are cut to 1000 characters.
