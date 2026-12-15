@@ -16,6 +16,7 @@ All notable changes are recorded here. The format follows [Keep a Changelog](htt
 - Alerting: per-link delay and escalation, recoveries only to channels that got the DOWN alert, channel tag and active-hour rules, template preview, SMTP certificate expiry.
 
 ### Fixed
+- Alert emails show the "Open target" button only for a real web address; push monitors that kept the bare `https://` from the form no longer get an empty button.
 - Push monitors no longer send a second DOWN alert when a DOWN push is followed by a timeout.
 - HTTP checks read at most 10 MB of a response body; `/api/heartbeats/latest` returns at most 100 beats per monitor; push messages are cut to 1000 characters.
 - Nightly data cleanup deletes per monitor and in batches instead of one huge statement; the shared HTTP client cache is bounded and no longer keys on the proxy password in plain text.
