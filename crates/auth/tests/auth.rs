@@ -376,7 +376,7 @@ async fn twofa_flow() {
         "POST",
         "/api/auth/2fa/enable",
         Some(&cookie),
-        Some(json!({"password": "password123", "token": code(&secret, 0)})),
+        Some(json!({"password": "password123", "token": code(&secret, -30)})),
     )
     .await;
     assert_eq!(s, StatusCode::NO_CONTENT, "{body}");
