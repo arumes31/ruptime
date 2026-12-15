@@ -222,7 +222,8 @@ impl Session {
         let mut builder = BrowserConfig::builder().user_data_dir(&profile);
         // Docker's default seccomp profile blocks Chrome's sandbox; the container is the sandbox there.
         if std::env::var_os("RUPTIME_CONTAINER").is_some() {
-            builder = builder.no_sandbox();
+            // Docker's 64 MB /dev/shm crashes Chromium on heavy pages; use /tmp instead
+            builder = builder.no_sandbox().arg("--disable-dev-shm-usage");
         }
         if let Some(exe) = chrome_executable(executable)? {
             builder = builder.chrome_executable(exe);
