@@ -107,10 +107,8 @@ async fn has_api_access<A: Auth>(s: &AppState, parts: &mut Parts) -> bool {
     if A::from_request_parts(parts, s).await.is_ok() {
         return true;
     }
-    match read_api_key(&parts.headers) {
-        Some(key) => ruptime_auth::verify_api_key(&s.db, key).await.is_some(),
-        None => false,
-    }
+    // same rate limit and scope as the REST API, so this is no free oracle for key guesses
+    read_api_key(&parts.headers).is_some() && check_api_key(s, parts, "rest_read").await.is_ok()
 }
 
 // ---------- payloads (shared by REST and MCP) ----------

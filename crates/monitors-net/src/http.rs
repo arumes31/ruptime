@@ -143,6 +143,22 @@ fn body(
     })
 }
 
+/// Bodies past this are cut off: a check never needs more, and an endless body must not fill memory.
+const MAX_BODY: usize = 10 * 1024 * 1024;
+
+/// The body, read up to `MAX_BODY` bytes.
+async fn read_body(mut res: reqwest::Response) -> Result<Vec<u8>, reqwest::Error> {
+    let mut buf = Vec::new();
+    while let Some(chunk) = res.chunk().await? {
+        let room = MAX_BODY - buf.len();
+        buf.extend_from_slice(&chunk[..chunk.len().min(room)]);
+        if buf.len() >= MAX_BODY {
+            break;
+        }
+    }
+    Ok(buf)
+}
+
 /// Random base36 string like `Math.random().toString(36).substring(2)`.
 fn cache_buster() -> String {
     let mut n: u64 = rand::random();
@@ -271,7 +287,7 @@ pub async fn request(ctx: &CheckContext) -> anyhow::Result<HttpResponse> {
                 &challenge,
             )?);
             // reading the body to its end hands the connection back for the next request
-            let _ = res.bytes().await;
+            let _ = read_body(res).await;
             continue;
         }
         break res;
@@ -284,7 +300,10 @@ pub async fn request(ctx: &CheckContext) -> anyhow::Result<HttpResponse> {
     let save_success = save_error && cfg_bool(cfg, "saveResponse");
     if !common::check_status_code(i64::from(status.as_u16()), &m.accepted_statuscodes) {
         let response = if save_error {
-            res.text().await.ok().map(|b| common::keyword_haystack(&b))
+            read_body(res)
+                .await
+                .ok()
+                .map(|b| common::keyword_haystack(&String::from_utf8_lossy(&b)))
         } else {
             None
         };
@@ -298,8 +317,7 @@ pub async fn request(ctx: &CheckContext) -> anyhow::Result<HttpResponse> {
         status.as_u16(),
         status.canonical_reason().unwrap_or("")
     );
-    let bytes = res
-        .bytes()
+    let bytes = read_body(res)
         .await
         .map_err(|e| fail(common::reqwest_error(&e, timeout), None))?;
     let body = String::from_utf8_lossy(&bytes).into_owned();
@@ -391,6 +409,16 @@ pub(crate) mod tests {
             last_heartbeat: None,
             now: chrono::Utc::now(),
         }
+    }
+
+    #[tokio::test]
+    async fn body_is_capped() {
+        let big = "x".repeat(MAX_BODY + 1000);
+        let url = serve(move |_| response("200 OK", &big)).await;
+        let r = request(&ctx("http", &url, serde_json::json!({})))
+            .await
+            .unwrap();
+        assert_eq!(r.body.len(), MAX_BODY);
     }
 
     #[tokio::test]

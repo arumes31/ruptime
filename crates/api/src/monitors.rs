@@ -652,13 +652,13 @@ pub(crate) async fn important(
     })
 }
 
-/// Last `limit` beats of every monitor, oldest first.
+/// Last `limit` (at most 100) beats of every monitor, oldest first; the cap keeps the reply bounded at 10k monitors.
 pub(crate) async fn latest(db: &PgPool, limit: i64) -> Result<BTreeMap<String, Vec<Heartbeat>>> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT h.* FROM monitors m CROSS JOIN LATERAL (SELECT {HB_COLS} FROM heartbeats WHERE monitor_id = m.id \
          ORDER BY time DESC, id DESC LIMIT $1) h ORDER BY h.monitor_id, h.time, h.id"
     )))
-    .bind(limit.clamp(1, 1000))
+    .bind(limit.clamp(1, 100))
     .fetch_all(db)
     .await?;
     let mut map: BTreeMap<String, Vec<Heartbeat>> = BTreeMap::new();

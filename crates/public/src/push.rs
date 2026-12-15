@@ -110,7 +110,7 @@ async fn handle(
             status,
             // upstream: only an explicit `status=down` skips the retries.
             param(params, "status") == Some("down"),
-            msg.to_string(),
+            msg.chars().take(1000).collect(), // bounded: the text goes into storage and alerts
             ping,
         )
         .await?

@@ -762,7 +762,7 @@ async fn process_push_stores_retries_and_notifies() -> anyhow::Result<()> {
     else {
         anyhow::bail!("stored")
     };
-    assert_eq!((b.status, b.retries, b.important), (Status::Down, 0, true));
+    assert_eq!((b.status, b.retries, b.important), (Status::Down, 2, true));
     // Push notifications are sent detached from the request, after the beat is stored.
     for _ in 0..100 {
         if !sent(&rec).is_empty() {
@@ -1020,6 +1020,24 @@ async fn push_with_unknown_status_goes_through_retries() -> anyhow::Result<()> {
         anyhow::bail!("stored")
     };
     assert_eq!(b.status, Status::Down);
+    Ok(())
+}
+
+#[tokio::test]
+async fn push_down_after_explicit_down_does_not_alert_again() -> anyhow::Result<()> {
+    use ruptime_engine::{PushOutcome, process_push_with};
+    let (state, _) = setup().await?;
+    let m = monitor(&state.db, "push", 2, 0, false).await?;
+    let push = |explicit| process_push_with(&state, m.id, Status::Down, explicit, "x".into(), None);
+    let PushOutcome::Stored(b) = push(true).await? else {
+        anyhow::bail!("stored")
+    };
+    assert!(b.important);
+    // Later DOWN beats (e.g. the push timeout) must not go back through PENDING.
+    let PushOutcome::Stored(b) = push(false).await? else {
+        anyhow::bail!("stored")
+    };
+    assert_eq!((b.status, b.important), (Status::Down, false));
     Ok(())
 }
 

@@ -194,8 +194,12 @@ fn cross_origin_write(parts: &Parts) -> bool {
     !matches!(
         parts.method,
         axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS
-    ) && parts
-        .headers
+    ) && cross_site(&parts.headers)
+}
+
+/// The browser says the request came from another site or a sibling subdomain.
+fn cross_site(headers: &HeaderMap) -> bool {
+    headers
         .get("sec-fetch-site")
         .is_some_and(|v| !matches!(v.as_bytes(), b"same-origin" | b"none"))
 }
@@ -264,7 +268,9 @@ pub async fn double_check_password(
     };
     Ok(match check_password(db, id, password).await {
         Ok(()) => Ok(()),
-        Err(e) if e.0 == StatusCode::BAD_REQUEST => Err(e.1),
+        Err(e) if matches!(e.0, StatusCode::BAD_REQUEST | StatusCode::TOO_MANY_REQUESTS) => {
+            Err(e.1)
+        }
         Err(e) => anyhow::bail!(e.1),
     })
 }
@@ -421,8 +427,17 @@ async fn upgrade_hash(db: &PgPool, user_id: i64, password: &str, hash: &str) {
     }
 }
 
+/// Password and 2FA re-checks of a signed-in user share the login limit, so a stolen session
+/// cannot guess the password or a code without end.
+fn reauth_pass(user_id: i64) -> bool {
+    rate_limit::login_pass(&format!("reauth:{user_id}"))
+}
+
 pub(crate) async fn check_password(db: &PgPool, user_id: i64, password: &str) -> Result<()> {
-    if password_matches(db, user_id, password).await? {
+    if !reauth_pass(user_id) {
+        return Err(err(StatusCode::TOO_MANY_REQUESTS, rate_limit::MESSAGE));
+    }
+    if stored_password_matches(db, user_id, password).await? {
         Ok(())
     } else {
         Err(err(StatusCode::BAD_REQUEST, "Incorrect current password"))
@@ -431,6 +446,10 @@ pub(crate) async fn check_password(db: &PgPool, user_id: i64, password: &str) ->
 
 /// Whether `password` is user `user_id`'s current password (re-authentication before sensitive actions).
 pub async fn password_matches(db: &PgPool, user_id: i64, password: &str) -> sqlx::Result<bool> {
+    Ok(reauth_pass(user_id) && stored_password_matches(db, user_id, password).await?)
+}
+
+async fn stored_password_matches(db: &PgPool, user_id: i64, password: &str) -> sqlx::Result<bool> {
     let hash = sqlx::query_scalar::<_, String>("SELECT password_hash FROM users WHERE id = $1")
         .bind(user_id)
         .fetch_optional(db)
@@ -469,6 +488,9 @@ pub async fn reauthenticate(
         } else {
             Err("Sign in with Microsoft again, then retry within 10 minutes.")
         });
+    }
+    if !reauth_pass(user_id) {
+        return Ok(Err(rate_limit::MESSAGE));
     }
     Ok(if verify_secret(password.to_string(), hash).await {
         Ok(())
@@ -958,6 +980,9 @@ async fn login(
 }
 
 async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<Response> {
+    if cross_site(&headers) {
+        return Err(err(StatusCode::FORBIDDEN, "Cross-site request refused"));
+    }
     if let Some(hash) = session_hash(&headers) {
         sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
             .bind(hash)
@@ -1159,7 +1184,16 @@ async fn check_password_and_token(
     let Some(secret) = t.twofa_secret.as_deref() else {
         return Err(err(StatusCode::BAD_REQUEST, "2FA is not prepared."));
     };
-    if !token_ok(secret, t.twofa_last_token.as_deref(), &body.token)? {
+    // used up like at login, so a code that was seen once cannot be replayed
+    let valid = token_ok(secret, t.twofa_last_token.as_deref(), &body.token)?
+        && sqlx::query("UPDATE users SET twofa_last_token = $1 WHERE id = $2 AND twofa_last_token IS DISTINCT FROM $1")
+            .bind(&body.token)
+            .bind(user_id)
+            .execute(db)
+            .await?
+            .rows_affected()
+            == 1;
+    if !valid {
         return Err(err(StatusCode::BAD_REQUEST, "Invalid Token!"));
     }
     Ok(t)
@@ -1168,6 +1202,7 @@ async fn check_password_and_token(
 async fn twofa_enable(
     State(state): State<AppState>,
     user: AuthUser,
+    headers: HeaderMap,
     Json(body): Json<PasswordTokenBody>,
 ) -> Result<StatusCode> {
     if check_password_and_token(&state.db, user.id, &body)
@@ -1180,6 +1215,8 @@ async fn twofa_enable(
         .bind(user.id)
         .execute(&state.db)
         .await?;
+    // sessions opened without 2FA (possibly a thief's) must sign in again
+    revoke_other_sessions(&state.db, user.id, &headers).await?;
     audit::record(
         &state.db,
         Some(user.id),
@@ -1221,6 +1258,9 @@ async fn twofa_verify(
     user: AuthUser,
     Json(body): Json<TokenBody>,
 ) -> Result<Json<Value>> {
+    if !reauth_pass(user.id) {
+        return Err(err(StatusCode::TOO_MANY_REQUESTS, rate_limit::MESSAGE));
+    }
     let t = load_twofa(&state.db, user.id).await?;
     let valid = match t.twofa_secret.as_deref() {
         Some(secret) => token_ok(secret, t.twofa_last_token.as_deref(), &body.token)?,
