@@ -452,6 +452,8 @@ struct ListCtx {
     pinned: RwSignal<HashSet<i64>>,
     /// Uptime period of the list badges: 0 = 24 h, 1 = 30 days, 2 = 1 year (localStorage "listUptimePeriod").
     period: RwSignal<u8>,
+    /// Scroll position of the list, restored when it remounts (after a delete or an edit navigates).
+    scroll: RwSignal<f64>,
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -585,6 +587,7 @@ thread_local! {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0),
         ),
+        scroll: RwSignal::new(0.0),
     };
 }
 
@@ -911,6 +914,22 @@ pub fn MonitorList() -> impl IntoView {
             request_animation_frame(measure);
         }
     });
+    // Back to where the list was before it remounted, once its rows exist (until then it cannot scroll).
+    let restored = StoredValue::new(false);
+    Effect::new(move |_| {
+        if restored.get_value() || !s.loaded.get() || flat.with(Vec::is_empty) {
+            return;
+        }
+        if list_ref.get().is_some() {
+            restored.set_value(true);
+            request_animation_frame(move || {
+                if let Some(el) = list_ref.try_get_untracked().flatten() {
+                    el.set_scroll_top(ctx.scroll.get_untracked() as i32);
+                    measure();
+                }
+            });
+        }
+    });
     let resize = window_event_listener(leptos::ev::resize, move |_| {
         // Browser zoom and font changes also fire resize.
         let k = font_scale();
@@ -1038,6 +1057,16 @@ pub fn MonitorList() -> impl IntoView {
                             </div>
                         </Show>
                     </div>
+                    <button type="button" class="btn-icon" class:filter-active=move || ctx.select_mode.get()
+                        title=move || t("Select") aria-label=move || t("Select")
+                        aria-pressed=move || ctx.select_mode.get().to_string()
+                        on:click=move |_| {
+                            let on = !ctx.select_mode.get_untracked();
+                            ctx.select_mode.set(on);
+                            if !on { ctx.selected.set(HashSet::new()); }
+                        }>
+                        <Icon name="check"/>
+                    </button>
                     <input type="checkbox" class="form-check-input"
                         title=move || t("selectAllMonitorsAria") aria-label=move || t("selectAllMonitorsAria")
                         prop:checked=move || ctx.select_mode.get() && !ctx.selected.with(HashSet::is_empty)
@@ -1149,7 +1178,11 @@ pub fn MonitorList() -> impl IntoView {
                 </div>
             </div>
             // Dropped on the list outside any row: out of its group, to the top level.
-            <div class="monitor-list" node_ref=list_ref on:scroll=move |_| measure()
+            <div class="monitor-list" node_ref=list_ref on:scroll=move |_| {
+                    measure();
+                    // only real scrolling is saved, not the 0 of a freshly mounted list
+                    if restored.get_value() { ctx.scroll.set(scroll_top.get_untracked()); }
+                }
                 on:dragover=move |e| e.prevent_default()
                 on:drop=move |e| {
                     e.prevent_default();

@@ -5,6 +5,7 @@ All notable changes are recorded here. The format follows [Keep a Changelog](htt
 ## [Unreleased]
 
 ### Changed
+- Monitor list: a "Select" button next to the search enters selection mode with nothing selected, for bulk pause, resume, delete or tagging of chosen monitors; the list keeps its scroll position after a delete or an edit instead of jumping to the top.
 - Dashboard list: pending pills are blue like maintenance; drop a monitor on a group to move it in, on another row to move it into that row's group (or the top level), or on empty list space to move it to the top level.
 - README: new demo GIF of the compact list, filters, an outage and the dark theme (`bench/record-demo.js` records it).
 - Dashboard list: compact one-line rows with status-icon uptime pills, tags beside the name, filter chips coloured by status (down red, pending and maintenance blue) and quick filter tokens; dark mode uses the Night Signal palette. The "Remove from group" drop zone is gone: set the group in the monitor settings.
