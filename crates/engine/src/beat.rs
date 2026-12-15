@@ -1319,20 +1319,20 @@ fn push_status(
     let status = if upside_down { flip(status) } else { status };
     // DOWN keeps its retries used up: push beats reload them, and 0 would re-enter PENDING and alert twice
     if explicit_down && status == Down {
-        return (Down, max_retries + 1);
+        return (Down, max_retries.saturating_add(1));
     }
     match prev {
         Some(p) if p.status == Up && status == Down => {
             if max_retries > 0 && p.retries < max_retries {
-                (Pending, p.retries + 1)
+                (Pending, p.retries.saturating_add(1))
             } else {
-                (Down, max_retries + 1)
+                (Down, max_retries.saturating_add(1))
             }
         }
         Some(p) if p.status == Pending && status == Down && p.retries < max_retries => {
-            (Pending, p.retries + 1)
+            (Pending, p.retries.saturating_add(1))
         }
-        Some(p) if status == Down => (Down, p.retries + 1),
+        Some(p) if status == Down => (Down, p.retries.saturating_add(1)),
         Some(_) => (status, 0),
         None if status == Down && max_retries > 0 => (Pending, 1),
         None => (status, 0),
@@ -1536,10 +1536,10 @@ pub async fn beat_once(
             {
                 ls.retries = 0;
             } else if monitor.max_retries > 0 && ls.retries < monitor.max_retries {
-                ls.retries += 1;
+                ls.retries = ls.retries.saturating_add(1);
                 bean.status = Status::Pending;
             } else {
-                ls.retries += 1;
+                ls.retries = ls.retries.saturating_add(1);
             }
         }
     }

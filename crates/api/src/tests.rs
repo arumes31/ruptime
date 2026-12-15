@@ -2321,6 +2321,19 @@ async fn public_api_and_mcp_with_api_key() {
         doc["paths"]["/api/uptime"]["get"]["operationId"],
         "get_uptime_status"
     );
+    let (st, _, _) = call_with(
+        app,
+        "GET",
+        "/api/openapi.json",
+        &[("authorization", "Bearer uk999999_nope")],
+        None,
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::UNAUTHORIZED,
+        "a bad key goes through the API key check"
+    );
     let (st, h, b) = call_with(app, "GET", "/api/docs", &auth, None).await;
     assert_eq!(st, StatusCode::OK);
     assert!(

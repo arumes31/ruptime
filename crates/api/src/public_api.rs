@@ -102,13 +102,23 @@ async fn check_api_key(
     Ok(auth)
 }
 
-/// Upstream hasApiAccess: a dashboard session or a valid API key.
-async fn has_api_access<A: Auth>(s: &AppState, parts: &mut Parts) -> bool {
+/// Upstream hasApiAccess: a dashboard session or a valid API key. `Err(None)`: neither was sent;
+/// `Err(Some(_))`: the key was refused (rate limit, invalid key, missing scope) with this response.
+async fn has_api_access<A: Auth>(
+    s: &AppState,
+    parts: &mut Parts,
+) -> Result<(), Option<Box<Response>>> {
     if A::from_request_parts(parts, s).await.is_ok() {
-        return true;
+        return Ok(());
+    }
+    if read_api_key(&parts.headers).is_none() {
+        return Err(None);
     }
     // same rate limit and scope as the REST API, so this is no free oracle for key guesses
-    read_api_key(&parts.headers).is_some() && check_api_key(s, parts, "rest_read").await.is_ok()
+    check_api_key(s, parts, "rest_read")
+        .await
+        .map(|_| ())
+        .map_err(Some)
 }
 
 // ---------- payloads (shared by REST and MCP) ----------
@@ -742,7 +752,10 @@ async fn openapi_h<A: Auth>(State(s): State<AppState>, mut parts: Parts) -> Resp
             ruptime_auth::RATE_LIMIT_MESSAGE,
         );
     }
-    if !has_api_access::<A>(&s, &mut parts).await {
+    if let Err(e) = has_api_access::<A>(&s, &mut parts).await {
+        if let Some(res) = e {
+            return *res;
+        }
         tracing::warn!(target: "api-auth", "Failed API auth attempt: documentation requires a session or an API key");
         return fail(StatusCode::UNAUTHORIZED, "Missing or invalid API key");
     }
@@ -778,7 +791,10 @@ async fn docs_h<A: Auth>(State(s): State<AppState>, mut parts: Parts) -> Respons
             ruptime_auth::RATE_LIMIT_MESSAGE,
         );
     }
-    if !has_api_access::<A>(&s, &mut parts).await {
+    if let Err(e) = has_api_access::<A>(&s, &mut parts).await {
+        if let Some(res) = e {
+            return *res;
+        }
         return text(
             StatusCode::UNAUTHORIZED,
             "Log in to ruptime to view the API documentation.",

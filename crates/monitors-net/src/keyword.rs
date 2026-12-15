@@ -61,6 +61,10 @@ impl MonitorType for Keyword {
     async fn check(&self, ctx: &CheckContext) -> anyhow::Result<CheckResult> {
         let cfg = &ctx.monitor.config;
         let r = http::request(ctx).await?;
+        // checking only the start of the body could pass a check the whole body would fail
+        if r.truncated {
+            return Err(r.fail(http::TRUNCATED.into()));
+        }
         match evaluate(
             &r.msg,
             // axios has parsed a JSON body, so upstream searches its compact form

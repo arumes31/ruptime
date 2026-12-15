@@ -1185,9 +1185,10 @@ async fn check_password_and_token(
         return Err(err(StatusCode::BAD_REQUEST, "2FA is not prepared."));
     };
     // used up like at login, so a code that was seen once cannot be replayed
-    let valid = token_ok(secret, t.twofa_last_token.as_deref(), &body.token)?
+    let token = body.token.trim();
+    let valid = token_ok(secret, t.twofa_last_token.as_deref(), token)?
         && sqlx::query("UPDATE users SET twofa_last_token = $1 WHERE id = $2 AND twofa_last_token IS DISTINCT FROM $1")
-            .bind(&body.token)
+            .bind(token)
             .bind(user_id)
             .execute(db)
             .await?
@@ -1211,12 +1212,14 @@ async fn twofa_enable(
     {
         return Err(err(StatusCode::BAD_REQUEST, "2FA is already enabled."));
     }
+    // one transaction: sessions opened without 2FA (possibly a thief's) never outlive enabling it
+    let mut tx = state.db.begin().await?;
     sqlx::query("UPDATE users SET twofa_enabled = TRUE WHERE id = $1")
         .bind(user.id)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
-    // sessions opened without 2FA (possibly a thief's) must sign in again
-    revoke_other_sessions(&state.db, user.id, &headers).await?;
+    revoke_other_sessions(&mut *tx, user.id, &headers).await?;
+    tx.commit().await?;
     audit::record(
         &state.db,
         Some(user.id),
