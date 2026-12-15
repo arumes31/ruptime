@@ -682,7 +682,11 @@ pub fn render(ctx: &NotifyContext, subject_format: &str, prefix: &str) -> Mail {
     }
     if let Some(u) = m
         .and_then(|m| m.url.as_deref())
-        .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+        // a real web address only: push monitors often keep the form's bare "https://"
+        .filter(|u| {
+            (u.starts_with("http://") || u.starts_with("https://"))
+                && reqwest::Url::parse(u).is_ok_and(|u| u.host_str().is_some_and(|h| !h.is_empty()))
+        })
     {
         links.push((redact_url(u), "Open target".into(), false));
     }
@@ -987,6 +991,21 @@ mod tests {
             "mongodb://h1:27017,h2:27017/db"
         );
         assert_eq!(db_server("Server=db;UID=sa;User_ID=x"), "Server=db");
+    }
+
+    #[test]
+    fn bare_scheme_url_has_no_target_button() {
+        let mut c = ctx(Status::Down, true, "x");
+        if let Some(m) = c.monitor.as_mut() {
+            m.url = Some("https://".into());
+        }
+        let m = render(&c, "", "");
+        assert!(!m.html.contains("Open target") && !m.text.contains("Open target"));
+        assert!(
+            render(&ctx(Status::Down, true, "x"), "", "")
+                .html
+                .contains("Open target")
+        );
     }
 
     #[test]
