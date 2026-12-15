@@ -220,6 +220,10 @@ impl Session {
         let profile =
             std::env::temp_dir().join(format!("ruptime-chrome-{:016x}", rand::random::<u64>()));
         let mut builder = BrowserConfig::builder().user_data_dir(&profile);
+        // Docker's default seccomp profile blocks Chrome's sandbox; the container is the sandbox there.
+        if std::env::var_os("RUPTIME_CONTAINER").is_some() {
+            builder = builder.no_sandbox();
+        }
         if let Some(exe) = chrome_executable(executable)? {
             builder = builder.chrome_executable(exe);
         }

@@ -30,6 +30,9 @@ COPY --from=planner /src/recipe.json recipe.json
 RUN cargo chef cook --release --locked -p ruptime-server --recipe-path recipe.json \
  && cargo chef cook --release --locked --target wasm32-unknown-unknown -p ruptime-web --recipe-path recipe.json
 COPY . .
+# Optional cargo features, e.g. --build-arg FEATURES=ruptime-monitors-svc/oracle (the Oracle monitor
+# also needs Oracle Instant Client in the final image).
+ARG FEATURES=""
 # sqlx checksums migrations byte for byte: one checked out with CRLF (a Windows build) would refuse to
 # start against a database migrated by an LF build.
 RUN if grep -l "$(printf '\r')" migrations/*.sql; then echo "migrations must use LF line endings" >&2; exit 1; fi
@@ -41,7 +44,7 @@ RUN A=$(uname -m) && v=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 
  && tar -xzf /tmp/wb.tgz -C /usr/local/bin --strip-components=1 "wasm-bindgen-$v-${A}-unknown-linux-musl/wasm-bindgen" \
  && rm /tmp/wb.tgz \
  && wasm-bindgen --version \
- && cargo build --release --locked -p ruptime-server \
+ && cargo build --release --locked -p ruptime-server ${FEATURES:+--features "$FEATURES"} \
  && cp target/release/ruptime /ruptime \
  && cd crates/web \
  && sed -i 's/data-wasm-opt="0"/data-wasm-opt="z" data-wasm-opt-params="--enable-bulk-memory --enable-bulk-memory-opt --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-multivalue --enable-reference-types"/' index.html \
@@ -49,10 +52,11 @@ RUN A=$(uname -m) && v=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 
 
 FROM debian:bookworm-slim
 # iputils-ping: ping monitors run the system ping. tini: reaps child processes (ping, chrome, apprise).
+# chromium + fonts: real-browser monitors launch it when no remote browser is set.
 # upgrade: Debian security fixes newer than the base image tag.
 RUN apt-get update \
  && apt-get upgrade -y \
- && apt-get install -y --no-install-recommends ca-certificates iputils-ping tini curl \
+ && apt-get install -y --no-install-recommends ca-certificates iputils-ping tini curl chromium fonts-liberation \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 10001 --home-dir /app ruptime \
  && mkdir -p /app/data && chown -R ruptime /app
