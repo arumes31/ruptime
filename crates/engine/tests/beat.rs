@@ -125,6 +125,9 @@ impl Notifier for Recorder {
         "Recorder"
     }
     async fn send(&self, _config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
+        let url = ctx.monitor.as_ref().and_then(|m| m.url.as_deref());
+        let seen = format!("{} {} {url:?}", ctx.msg, ctx.details);
+        anyhow::ensure!(!seen.contains("SECRET"), "login of the monitor URL: {seen}");
         self.0
             .lock()
             .map_err(|e| anyhow::anyhow!("{e}"))?
@@ -917,7 +920,7 @@ async fn failed_check_refreshes_tls_and_notifies_per_certificate() -> anyhow::Re
     let db = &state.db;
     let mut m = monitor(db, "fake", 0, 0, false).await?;
     m.expiry_notification = true;
-    m.url = Some("https://leaf.example".into());
+    m.url = Some("https://user:SECRET@leaf.example".into());
     ruptime_state::set_setting(db, "tlsExpiryNotifyDays", &json!([7, 14, 21])).await?;
     ruptime_state::set_setting(db, "primaryBaseURL", &json!("https://status.example")).await?;
     // Upstream never looks at `active` of a notification.
@@ -946,7 +949,7 @@ async fn failed_check_refreshes_tls_and_notifies_per_certificate() -> anyhow::Re
     assert_eq!(
         sent(&rec),
         vec![
-            "[Site][https://leaf.example] server certificate leaf.example will expire in 5 days"
+            "[Site][https://leaf.example/] server certificate leaf.example will expire in 5 days"
                 .to_string(),
             "[Site] [🔴 Down] 500 - Internal Server Error".to_string(),
         ]

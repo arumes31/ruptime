@@ -42,6 +42,14 @@ pub async fn send(
     if let Some(c) = proxy_client() {
         ctx.http = c.clone();
     }
+    // Here rather than in every provider: none of them may pass on the login of a monitor URL.
+    if let Some(m) = ctx.monitor.as_mut() {
+        m.url = m
+            .url
+            .as_deref()
+            .map(ruptime_plugin::notify_util::redact_url)
+            .filter(|u| !u.is_empty());
+    }
     let mut config = Cow::Borrowed(&n.config);
     if n.provider == "Webpush" {
         // VAPID keys live in settings, not in the notification row.
