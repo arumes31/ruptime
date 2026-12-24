@@ -80,6 +80,7 @@ impl MonitorType for Fake {
                 tls: None,
             }
             .into()),
+            Some("panic") => panic!("driver bug"),
             _ => anyhow::bail!("boom"),
         }
     }
@@ -842,6 +843,19 @@ async fn stored_response(db: &PgPool, id: i64) -> anyhow::Result<Option<String>>
     .bind(id)
     .fetch_one(db)
     .await?)
+}
+
+#[tokio::test]
+async fn a_panicking_check_is_down() -> anyhow::Result<()> {
+    let (state, rec) = setup().await?;
+    let mut m = monitor(&state.db, "fake", 0, 0, false).await?;
+    set(&mut m, "panic");
+    beat_once(&state, &m, &mut LoopState::default()).await?;
+    assert_eq!(
+        sent(&rec),
+        ["[Site] [🔴 Down] The check crashed, see the server log"]
+    );
+    Ok(())
 }
 
 #[tokio::test]

@@ -1118,7 +1118,17 @@ async fn run_check(
     };
     let started = std::time::Instant::now();
     let guard = check_guard(monitor);
-    let mut result = match tokio::time::timeout(guard, ty.check(&ctx)).await {
+    // A panic in a type or its driver (a hostile answer can trigger one) is a failed check; unwinding
+    // further would end this monitor's loop, and nothing would check it until a restart.
+    let mut check = ty.check(&ctx);
+    let check = std::future::poll_fn(move |cx| {
+        let poll = std::panic::AssertUnwindSafe(|| check.as_mut().poll(cx));
+        std::panic::catch_unwind(poll).unwrap_or_else(|_| {
+            let e = anyhow::anyhow!("The check crashed, see the server log");
+            std::task::Poll::Ready(Err(e))
+        })
+    });
+    let mut result = match tokio::time::timeout(guard, check).await {
         Err(_) => {
             return Err(Failed::from(format!(
                 "timeout by AbortSignal ({}s)",
