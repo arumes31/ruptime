@@ -625,6 +625,8 @@ fn merge(secrets: &[String], base: &mut Value, changes: &Value) -> anyhow::Resul
     for (k, v) in changes {
         match (k.as_str(), base.get_mut(k), v) {
             ("id" | "path_name" | "created_at", _, _) => {}
+            // Copied from get_monitor into a new monitor: stored as is, anyone could guess the push URL.
+            ("push_token", _, v) if v == MASK => {}
             ("config", Some(Value::Object(cfg)), Value::Object(new)) => {
                 for (ck, cv) in new {
                     if !keep(ck, cfg.get(ck), cv) {
@@ -817,6 +819,9 @@ mod tests {
         let mut base = json!({ "push_token": "abc123" });
         merge(&[], &mut base, &json!({ "push_token": MASK })).unwrap();
         assert_eq!(base["push_token"], "abc123");
+        let mut new = json!({ "push_token": null });
+        merge(&[], &mut new, &json!({ "push_token": MASK })).unwrap();
+        assert_eq!(new["push_token"], Value::Null, "a token is generated");
         assert!(sensitive(&[], "push_token", &json!("abc123")));
     }
 
