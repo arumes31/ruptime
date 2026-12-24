@@ -29,6 +29,18 @@ pub fn extract_address(monitor: Option<&Monitor>) -> String {
         .unwrap_or_default()
 }
 
+/// A monitor URL fit for a public page: as written, but without the login (`user:password@`).
+pub fn strip_login(u: &str) -> String {
+    match reqwest::Url::parse(u) {
+        Ok(mut url) if !url.username().is_empty() || url.password().is_some() => {
+            let _ = url.set_username("");
+            let _ = url.set_password(None);
+            url.to_string()
+        }
+        _ => u.to_string(),
+    }
+}
+
 /// A monitor URL fit for notifications and metrics: without userinfo, query or fragment, which may
 /// carry credentials. A value that does not parse as a URL is returned as it is.
 pub fn redact_url(u: &str) -> String {
@@ -492,6 +504,18 @@ mod tests {
         assert_eq!(redact_url("https://"), "https://");
         assert_eq!(redact_url("https://example.com"), "https://example.com");
         assert_eq!(redact_url(""), "");
+    }
+
+    #[test]
+    fn strip_login_keeps_the_rest() {
+        assert_eq!(
+            strip_login("https://user:pw@h.example:8443/a?b=c#d"),
+            "https://h.example:8443/a?b=c#d"
+        );
+        assert_eq!(strip_login("https://user@h.example/"), "https://h.example/");
+        for same in ["https://h.example", "https://", ""] {
+            assert_eq!(strip_login(same), same);
+        }
     }
 
     #[test]

@@ -482,6 +482,28 @@ async fn status_page_html_and_entry_page() {
 }
 
 #[tokio::test]
+async fn a_published_monitor_url_has_no_login() {
+    let s = state().await;
+    let m = monitor(&s.db, "http", true, None).await;
+    let slug = page(&s.db, true, m, m).await;
+    for sql in [
+        "UPDATE monitors SET url = 'https://user:pw@h.example/x?y=1' WHERE id = $1",
+        "UPDATE status_page_group_monitors SET custom_url = NULL WHERE monitor_id = $1",
+    ] {
+        sqlx::query(sql)
+            .bind(m)
+            .execute(&s.db)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+    }
+    let r = get(&s, &format!("/api/status-page/{slug}")).await;
+    assert_eq!(
+        r.json()["config"]["groups"][0]["monitors"][0]["url"],
+        "https://h.example/x?y=1"
+    );
+}
+
+#[tokio::test]
 async fn unpublished_or_missing_status_page_is_404() {
     let s = state().await;
     let m = monitor(&s.db, "http", true, None).await;

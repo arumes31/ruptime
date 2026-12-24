@@ -207,8 +207,9 @@ async fn public_groups(
             let monitor_id: i64 = r.try_get("id")?;
             let send_url: bool = r.try_get("send_url")?;
             let url = if send_url {
+                let own: Option<String> = r.try_get("url")?;
                 r.try_get::<Option<String>, _>("custom_url")?
-                    .or(r.try_get("url")?)
+                    .or(own.map(|u| ruptime_plugin::notify_util::strip_login(&u)))
             } else {
                 None
             };
