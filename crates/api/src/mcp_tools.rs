@@ -659,10 +659,14 @@ const SECRET_WORDS: [&str; 9] = [
 ];
 
 /// A non-empty string that is a password field, has a secret-like key, or carries credentials
-/// (URL userinfo, `password=` / `token=` parameters, Authorization or API-key headers, PEM keys).
+/// (URL userinfo, `password=` / `token=` parameters, Authorization or API-key headers, PEM keys); an
+/// object or list that holds one counts as a whole.
 fn sensitive(secrets: &[String], key: &str, value: &Value) -> bool {
-    let Some(v) = value.as_str().filter(|v| !v.is_empty()) else {
-        return false;
+    let v = match value {
+        Value::Object(o) => return o.iter().any(|(k, v)| sensitive(secrets, k, v)),
+        Value::Array(a) => return a.iter().any(|v| sensitive(secrets, key, v)),
+        Value::String(v) if !v.is_empty() => v,
+        _ => return false,
     };
     let k = key.to_ascii_lowercase();
     let lower = v.to_ascii_lowercase();
@@ -670,6 +674,8 @@ fn sensitive(secrets: &[String], key: &str, value: &Value) -> bool {
     // with a query, fragment or userinfo it stays masked: encoded names and colon-less userinfo escape the value checks.
     let url_key = k.ends_with("url") && !v.contains(['?', '#', '@']);
     secrets.iter().any(|s| s == key)
+        // no form field, but older monitors keep the SASL password in it as JSON text
+        || key == "kafkaProducerSaslOptions"
         || (!url_key && SECRET_WORDS.iter().any(|w| k.contains(w)))
         || SECRET_WORDS
             .iter()
@@ -778,6 +784,13 @@ abc"
         assert!(!yes("url", "https://example.com/a@b:c"));
         assert!(!yes("basic_auth_user", "u") && !yes("basic_auth_pass", ""));
         assert!(!sensitive(&secrets, "basic_auth_pass", &json!(5)));
+        // structured values, e.g. the SASL options of an imported Kafka monitor
+        let nested = |k: &str, v: Value| sensitive(&secrets, k, &v);
+        let sasl = json!({"mechanism": "plain", "username": "u", "password": "p"});
+        assert!(yes("kafkaProducerSaslOptions", &sasl.to_string()));
+        assert!(nested("kafkaProducerSaslOptions", sasl));
+        assert!(nested("rabbitmqNodes", json!(["https://u:p@mq.example"])));
+        assert!(!nested("rabbitmqNodes", json!(["https://mq.example"])));
     }
 
     #[test]
