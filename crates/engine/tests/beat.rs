@@ -74,6 +74,12 @@ impl MonitorType for Fake {
                 tls: Some(tls_info("AA:01", 5)),
             }
             .into()),
+            Some("hostile-text") => Err(ruptime_plugin::CheckFailure {
+                msg: format!("bad\0{}", "x".repeat(20_000)),
+                response: Some("a\0b".into()),
+                tls: None,
+            }
+            .into()),
             _ => anyhow::bail!("boom"),
         }
     }
@@ -836,6 +842,23 @@ async fn stored_response(db: &PgPool, id: i64) -> anyhow::Result<Option<String>>
     .bind(id)
     .fetch_one(db)
     .await?)
+}
+
+#[tokio::test]
+async fn nul_and_endless_text_from_a_target_still_alert() -> anyhow::Result<()> {
+    let (state, rec) = setup().await?;
+    let mut m = monitor(&state.db, "fake", 0, 0, false).await?;
+    set(&mut m, "hostile-text");
+    beat_once(&state, &m, &mut LoopState::default()).await?;
+    assert_eq!(
+        stored_response(&state.db, m.id).await?.as_deref(),
+        Some("a\u{FFFD}b")
+    );
+    let sends = sent(&rec);
+    assert_eq!(sends.len(), 1);
+    assert!(sends[0].starts_with("[Site] [🔴 Down] bad\u{FFFD}xxx"));
+    assert!(sends[0].chars().count() < 10_100, "cut before it is stored");
+    Ok(())
 }
 
 #[tokio::test]

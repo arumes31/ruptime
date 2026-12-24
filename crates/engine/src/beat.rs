@@ -1032,6 +1032,20 @@ fn conditions_value(raw: &Value) -> Value {
     }
 }
 
+/// Longest message stored with a beat, in characters (a push is cut to 1000 before it gets here).
+const MAX_MSG: usize = 10_000;
+
+/// Text a remote peer controls, as it can be stored: PostgreSQL refuses NUL, which would lose the whole
+/// row (a beat with its alert), and an endless message on every beat would fill the database.
+pub(crate) fn storable(text: &str) -> String {
+    let mut out = text.replace('\0', "\u{FFFD}");
+    if let Some((cut, _)) = out.char_indices().nth(MAX_MSG) {
+        out.truncate(cut);
+        out.push('…');
+    }
+    out
+}
+
 /// Upstream `saveResponseData` and its callers: a failure body is kept when `saveErrorResponse`
 /// (default on) is set, a success body only when `saveResponse` is set as well. Longer than
 /// `responseMaxLength` (default 1024) characters is cut and marked.
@@ -1041,7 +1055,7 @@ fn saved_response(config: &JsonMap, body: Option<String>, success: bool) -> Opti
     if !flag("saveErrorResponse", true) || (success && !flag("saveResponse", false)) {
         return None;
     }
-    let body = body?;
+    let body = body?.replace('\0', "\u{FFFD}"); // see `storable`
     let max = config
         .get("responseMaxLength")
         .and_then(Value::as_f64)
@@ -1375,7 +1389,7 @@ pub async fn process_push_with(
         monitor_id: monitor.id,
         time: now,
         ping,
-        msg,
+        msg: storable(&msg),
         down_count: prev.as_ref().map_or(0, |p| p.down_count),
         duration: prev.as_ref().map_or(0, |p| {
             i32::try_from((now - p.time).num_seconds()).unwrap_or(i32::MAX)
@@ -1544,6 +1558,7 @@ pub async fn beat_once(
         }
     }
     bean.retries = ls.retries;
+    bean.msg = storable(&bean.msg);
 
     if let Some(info) = &tls
         && let Err(e) = crate::tls::handle(state, &monitor, info).await
