@@ -74,13 +74,6 @@ fn schedule(m: &Maintenance) -> Option<(String, i64)> {
     Some((cron, duration))
 }
 
-/// Upstream `validateCron`.
-pub fn validate_cron(pattern: &str) -> anyhow::Result<()> {
-    Cron::from_str(pattern)
-        .map(|_| ())
-        .map_err(|e| anyhow::anyhow!("{e}"))
-}
-
 /// Day gate of `recurring-interval`: every `interval_day` days counted from the start date, or
 /// from the creation date when there is none. `None` = every day.
 fn interval_gate(m: &Maintenance, tz: Tz) -> Option<(NaiveDate, i64)> {
@@ -585,13 +578,5 @@ mod tests {
         x.duration = Some(10);
         x.end_date = Some(at("2024-01-01T00:00:00Z"));
         assert_eq!(st(&x, "2024-01-02T00:00:00Z"), "ended");
-    }
-
-    #[test]
-    fn validate_cron_cases() {
-        assert!(validate_cron("*/5 * * * *").is_ok());
-        assert!(validate_cron("not a cron").is_err());
-        // Upstream's recurring-interval pattern has a double space.
-        assert!(validate_cron("0 12  * * *").is_ok());
     }
 }

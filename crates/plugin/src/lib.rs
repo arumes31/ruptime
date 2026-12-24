@@ -203,12 +203,6 @@ impl<T: ?Sized> Registry<T> {
     pub fn iter(&self) -> impl Iterator<Item = &Arc<T>> {
         self.map.values()
     }
-    pub fn len(&self) -> usize {
-        self.map.len()
-    }
-    pub fn is_empty(&self) -> bool {
-        self.map.is_empty()
-    }
 }
 
 pub type MonitorRegistry = Registry<dyn MonitorType>;
