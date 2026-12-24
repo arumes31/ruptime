@@ -162,7 +162,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     (
         "update_monitor",
-        "Change a monitor: `changes` holds only the fields to change; `config` keys are merged one by one. Use pause_monitor / resume_monitor for `active`; fields use the get_monitor (snake_case) names.",
+        "Change a monitor: `changes` holds only the fields to change; `config` keys are merged one by one. A change of the target server needs the masked secrets again (or \"\"). Use pause_monitor / resume_monitor for `active`; fields use the get_monitor (snake_case) names.",
         || {
             let mut p = id_prop();
             p["changes"] = json!({ "type": "object" });
@@ -322,14 +322,20 @@ async fn run(s: &AppState, tool: &Tool, args: &Value) -> anyhow::Result<Value> {
             // Read-merge-write: serialized so two concurrent patches cannot drop each other's fields.
             static UPDATES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
             let _guard = UPDATES.lock().await;
-            let old = monitors::get_one(&s.db, id).await.map_err(err)?;
-            let mut base = serde_json::to_value(old)?;
-            merge(
-                &password_keys(s),
-                &mut base,
-                args.get("changes")
-                    .ok_or_else(|| anyhow!("`changes` is required"))?,
-            )?;
+            let old = serde_json::to_value(monitors::get_one(&s.db, id).await.map_err(err)?)?;
+            let changes = args
+                .get("changes")
+                .ok_or_else(|| anyhow!("`changes` is required"))?;
+            let secrets = password_keys(s);
+            let mut base = old.clone();
+            merge(&secrets, &mut base, changes)?;
+            let carried = carried_secrets(&secrets, &old, &base, changes);
+            if !carried.is_empty() {
+                bail!(
+                    "The monitor would send its stored secrets to another server. Send these `config` values again, or \"\" to clear them: {}",
+                    carried.join(", ")
+                );
+            }
             // `active` in changes is ignored: monitors::save never writes it on update.
             let m: Monitor = serde_json::from_value(base)?;
             masked(s, monitors::update(s, id, m).await.map_err(err)?)?
@@ -635,6 +641,44 @@ fn merge(secrets: &[String], base: &mut Value, changes: &Value) -> anyhow::Resul
     Ok(())
 }
 
+/// Where a check connects to; columns and `config` keys.
+const DESTINATIONS: [&str; 9] = [
+    "url",
+    "hostname",
+    "port",
+    "dns_resolve_server",
+    "oauth_token_url",
+    "grpcUrl",
+    "databaseConnectionString",
+    "kafkaProducerBrokers",
+    "rabbitmqNodes",
+];
+
+/// Stored secrets an update leaves in place while it changes a destination. The caller only ever saw
+/// them masked, so it must not be able to have them sent to a server of its choice.
+fn carried_secrets(secrets: &[String], old: &Value, new: &Value, changes: &Value) -> Vec<String> {
+    // Only the server counts: another path of the same one gets the same secrets anyway.
+    let server = |v: &Value| match v.as_str().map(url::Url::parse) {
+        Some(Ok(u)) if u.origin().is_tuple() => json!(u.origin().ascii_serialization()),
+        _ if v == "" => Value::Null,
+        _ => v.clone(),
+    };
+    let moved = DESTINATIONS.iter().any(|k| {
+        server(&old[k]) != server(&new[k]) || server(&old["config"][k]) != server(&new["config"][k])
+    });
+    if !moved {
+        return Vec::new();
+    }
+    old["config"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(k, v)| !DESTINATIONS.contains(&k.as_str()) && sensitive(secrets, k, v))
+        .filter(|(k, _)| changes["config"].get(k.as_str()).is_none_or(|v| v == MASK))
+        .map(|(k, _)| k.clone())
+        .collect()
+}
+
 /// Every config key any monitor type declares as a password: after a type change the old type's secret
 /// can still sit in `config`.
 fn password_keys(s: &AppState) -> Vec<String> {
@@ -737,6 +781,35 @@ mod tests {
             "the mask only keeps values that would be masked"
         );
         assert!(merge(&secrets, &mut base, &json!([1])).is_err());
+    }
+
+    #[test]
+    fn a_new_target_never_gets_the_masked_secrets() {
+        let secrets = ["basic_auth_pass".to_owned()];
+        let old = json!({ "url": "https://a.example/x", "hostname": null, "config": {
+            "basic_auth_pass": "s3cret", "basic_auth_user": "u" } });
+        let carried = |changes: Value| {
+            let mut new = old.clone();
+            merge(&secrets, &mut new, &changes).unwrap();
+            carried_secrets(&secrets, &old, &new, &changes)
+        };
+        for changes in [
+            json!({ "url": "https://evil.example/x" }),
+            json!({ "url": "http://a.example/x" }),
+            json!({ "hostname": "evil.example" }),
+            json!({ "url": "https://evil.example", "config": { "basic_auth_pass": MASK } }),
+            json!({ "config": { "oauth_token_url": "https://evil.example" } }),
+        ] {
+            assert_eq!(carried(changes.clone()), ["basic_auth_pass"], "{changes}");
+        }
+        for changes in [
+            json!({ "name": "b", "config": { "basic_auth_pass": MASK } }),
+            json!({ "url": "https://a.example/other?x=1", "hostname": "" }),
+            json!({ "url": "https://b.example", "config": { "basic_auth_pass": "s3cret" } }),
+            json!({ "url": "https://b.example", "config": { "basic_auth_pass": "" } }),
+        ] {
+            assert!(carried(changes.clone()).is_empty(), "{changes}");
+        }
     }
 
     #[test]
