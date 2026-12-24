@@ -668,7 +668,6 @@ fn item(r: Row, ctx: ListCtx, current: Memo<Option<i64>>, bar_theme: &str) -> An
     view! {
         <div class="monitor-item-wrap" style=format!("height:{height}px")>
             <div class="monitor-item" class:bar-bottom=bar_theme == "bottom" class:active=move || current.get() == Some(id) class:disabled=!m.active
-                class:pinned=pinned
                 class:row-down=move || active && last_status.get() == Some(Status::Down)
                 class:row-pending=move || active && last_status.get() == Some(Status::Pending)
                 class:drag-over=move || ctx.drag_over.get() == Some(id)
