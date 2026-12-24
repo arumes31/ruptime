@@ -24,7 +24,7 @@ pub async fn metrics(State(state): State<AppState>, mut parts: Parts) -> Result<
     }
     if !setting_is_true(&state.db, "disableAuth").await? {
         // Same client address as the login limiter (X-Forwarded-For only with trustProxy).
-        let ip = ruptime_auth::client_ip(&state, &mut parts).await;
+        let ip = ruptime_auth::limit_key(&ruptime_auth::client_ip(&state, &mut parts).await);
         // Count the attempt before checking so concurrent bad logins cannot overshoot the limit.
         let window = FAILED_AUTH.try_attempt(&ip, Instant::now());
         let ok = match window {

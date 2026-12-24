@@ -27,7 +27,7 @@ static DOCS: LazyLock<Buckets> = LazyLock::new(Default::default);
 /// What a client address counts as. One IPv6 client has a whole /64 and can send every request from
 /// another address of it, so the network counts; a port some proxies append is new per connection, so it
 /// is dropped. Keys that are no address stay as they are.
-pub(crate) fn client(key: &str) -> String {
+pub fn client(key: &str) -> String {
     let ip = key
         .parse::<IpAddr>()
         .or_else(|_| key.parse::<SocketAddr>().map(|a| a.ip()));
