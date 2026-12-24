@@ -162,7 +162,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     (
         "update_monitor",
-        "Change a monitor: `changes` holds only the fields to change; `config` keys are merged one by one. A change of the type, target server, proxy, browser or location needs the masked secrets again (or \"\"). Use pause_monitor / resume_monitor for `active`; fields use the get_monitor (snake_case) names.",
+        "Change a monitor: `changes` holds only the fields to change; `config` keys are merged one by one. A change of the type, target server, Host header, proxy, browser or location needs the masked secrets again (or \"\"). Use pause_monitor / resume_monitor for `active`; fields use the get_monitor (snake_case) names.",
         || {
             let mut p = id_prop();
             p["changes"] = json!({ "type": "object" });
@@ -678,9 +678,21 @@ fn carried_secrets(secrets: &[String], old: &Value, new: &Value, changes: &Value
                 .unwrap_or_else(|| v.clone()),
         }
     };
-    let moved = DESTINATIONS.iter().any(|k| {
-        server(&old[k]) != server(&new[k]) || server(&old["config"][k]) != server(&new["config"][k])
-    });
+    // Behind a shared proxy or CDN the Host header picks the site that gets the request.
+    let hosts = |v: &Value| -> Vec<Value> {
+        let headers = v["config"]["headers"].as_str().unwrap_or_default();
+        serde_json::from_str::<serde_json::Map<String, Value>>(headers)
+            .into_iter()
+            .flatten()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("host"))
+            .map(|(_, v)| v)
+            .collect()
+    };
+    let moved = hosts(old) != hosts(new)
+        || DESTINATIONS.iter().any(|k| {
+            server(&old[k]) != server(&new[k])
+                || server(&old["config"][k]) != server(&new["config"][k])
+        });
     if !moved {
         return Vec::new();
     }
@@ -821,6 +833,7 @@ mod tests {
             json!({ "type": "globalping", "config": { "subtype": "http", "location": "AS1" } }),
             json!({ "config": { "location": "AS1" } }),
             json!({ "proxy_id": 2 }),
+            json!({ "config": { "headers": "{\"host\": \"evil.example\"}" } }),
         ] {
             assert_eq!(
                 carried(changes.clone()),
@@ -831,6 +844,7 @@ mod tests {
         for changes in [
             json!({ "name": "b", "config": { "basic_auth_pass": MASK } }),
             json!({ "url": "https://a.example/other?x=1", "hostname": "" }),
+            json!({ "config": { "headers": "{\"Accept\": \"text/plain\"}" } }),
             json!({ "url": "https://b.example", "config": { "basic_auth_pass": "s3cret" } }),
             json!({ "url": "https://b.example", "config": { "basic_auth_pass": "" } }),
         ] {
