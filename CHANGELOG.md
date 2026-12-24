@@ -18,6 +18,7 @@ All notable changes are recorded here. The format follows [Keep a Changelog](htt
 - Alerting: per-link delay and escalation, recoveries only to channels that got the DOWN alert, channel tag and active-hour rules, template preview, SMTP certificate expiry.
 
 ### Fixed
+- Remote browsers behind `wss://` or `https://` connect again; a dependency update had switched off TLS in the browser client.
 - RADIUS monitors send a Message-Authenticator (RFC 3579): FreeRADIUS 3.2.5+ (BlastRADIUS fix) dropped every request without it, so checks timed out.
 - Real-browser monitors work in the container: the image ships Chromium (and fonts) and launches it without Chrome's own sandbox there.
 - Alert emails show the "Open target" button only for a real web address; push monitors that kept the bare `https://` from the form no longer get an empty button.

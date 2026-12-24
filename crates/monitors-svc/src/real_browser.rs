@@ -537,6 +537,19 @@ mod tests {
         assert!(e.contains("Playwright protocol"), "{e}");
     }
 
+    /// Fails when `async-tungstenite` in Cargo.toml is not the version chromiumoxide uses.
+    #[tokio::test]
+    async fn wss_remote_browser_starts_a_tls_handshake() {
+        use tokio::io::AsyncReadExt;
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("wss://{}/devtools/browser/x", l.local_addr().unwrap());
+        let first_byte =
+            tokio::spawn(async move { l.accept().await.unwrap().0.read_u8().await.ok() });
+        let e = test_remote(&url).await.unwrap_err().to_string();
+        assert_eq!(first_byte.await.unwrap(), Some(0x16), "no ClientHello: {e}");
+    }
+
     #[tokio::test]
     async fn test_chrome_refuses_paths_off_the_allow_list() {
         assert!(
