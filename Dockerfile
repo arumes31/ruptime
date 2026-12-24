@@ -50,13 +50,18 @@ RUN A=$(uname -m) && v=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 
  && sed -i 's/data-wasm-opt="0"/data-wasm-opt="z" data-wasm-opt-params="--enable-bulk-memory --enable-bulk-memory-opt --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-multivalue --enable-reference-types"/' index.html \
  && trunk build --release --locked
 
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim AS runtime
 # iputils-ping: ping monitors run the system ping. tini: reaps child processes (ping, chrome, apprise).
 # chromium + fonts: real-browser monitors launch it when no remote browser is set.
-# upgrade: Debian security fixes newer than the base image tag.
+# Upgrade from Bookworm's signed repositories, then fail closed on stale package candidates.
+# DLA-5000-1 (Chromium) and DLA-4990-1 (passwd). Package floors allow later security updates.
 RUN apt-get update \
  && apt-get upgrade -y \
  && apt-get install -y --no-install-recommends ca-certificates iputils-ping tini curl chromium fonts-liberation \
+ && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' chromium)" ge 156.0.8078.159-1~deb12u1 \
+ && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' chromium-common)" ge 156.0.8078.159-1~deb12u1 \
+ && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' passwd)" ge 1:4.13.1+dfsg1-0+deb12u1 \
+ && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' login)" ge 1:4.13.1+dfsg1-0+deb12u1 \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 10001 --home-dir /app ruptime \
  && mkdir -p /app/data && chown -R ruptime /app
