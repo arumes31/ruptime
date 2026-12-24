@@ -446,7 +446,8 @@ pub(crate) async fn callback(
     let secure = secure_request(&state, &headers).await.unwrap_or(true);
     let flow = jar.get(FLOW_COOKIE).and_then(|c| Flow::decode(c.value()));
     // Its own bucket: a sign-in already took a token from the shared login limit on /auth/entra/login.
-    let mut res = if !rate_limit::login_pass(&format!("entra-callback:{ip}")) {
+    let mut res = if !rate_limit::login_pass(&format!("entra-callback:{}", rate_limit::client(&ip)))
+    {
         to_login("rate_limited")
     } else if let Some(flow) = flow {
         match finish(&state, &cfg, &ip, &headers, flow, &q).await {

@@ -4,6 +4,7 @@
 //! before it reaches the global bucket, so junk keys cannot drain it, while valid keys (even many clients behind
 //! one proxy IP) never spend per-IP tokens.
 use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,6 +23,23 @@ static LOGIN: LazyLock<Buckets> = LazyLock::new(Default::default);
 static API: LazyLock<Buckets> = LazyLock::new(Default::default);
 static API_IP: LazyLock<Buckets> = LazyLock::new(Default::default);
 static DOCS: LazyLock<Buckets> = LazyLock::new(Default::default);
+
+/// What a client address counts as. One IPv6 client has a whole /64 and can send every request from
+/// another address of it, so the network counts; a port some proxies append is new per connection, so it
+/// is dropped. Keys that are no address stay as they are.
+pub(crate) fn client(key: &str) -> String {
+    let ip = key
+        .parse::<IpAddr>()
+        .or_else(|_| key.parse::<SocketAddr>().map(|a| a.ip()));
+    match ip.map(|ip| ip.to_canonical()) {
+        Ok(IpAddr::V6(ip)) => {
+            let [a, b, c, d, ..] = ip.segments();
+            format!("{a:x}:{b:x}:{c:x}:{d:x}::/64")
+        }
+        Ok(ip) => ip.to_string(),
+        Err(_) => key.to_string(),
+    }
+}
 
 /// Takes one token for `key`; false when the bucket is empty.
 pub fn login_pass(key: &str) -> bool {
@@ -74,7 +92,7 @@ static FAILED_LOGINS: LazyLock<Mutex<HashMap<String, (u32, Instant)>>> =
     LazyLock::new(Default::default);
 
 fn account(username: &str, ip: &str) -> String {
-    format!("{}|{ip}", username.trim().to_lowercase())
+    format!("{}|{}", username.trim().to_lowercase(), client(ip))
 }
 
 /// Whether `username` is locked out. Any name can be locked, existing or not, so it tells nothing.
@@ -134,7 +152,7 @@ fn refill<'a>(
         // Buckets idle for a full interval are full again, so dropping them changes nothing.
         map.retain(|_, (_, last)| now.duration_since(*last) < INTERVAL);
     }
-    let (tokens, last) = map.entry(key.to_string()).or_insert((capacity, now));
+    let (tokens, last) = map.entry(client(key)).or_insert((capacity, now));
     let refill = now.duration_since(*last).as_secs_f64() / INTERVAL.as_secs_f64() * capacity;
     *tokens = (*tokens + refill).min(capacity);
     *last = now;
@@ -192,6 +210,28 @@ mod tests {
             failed_at("slow", ip, t0 + LOCKOUT * i);
         }
         assert!(!locked_at("slow", ip, t0 + LOCKOUT * (LOCK_AFTER - 1)));
+    }
+
+    #[test]
+    fn an_ipv6_network_and_a_proxy_port_are_one_client() {
+        assert_eq!(client("2001:db8:1:2:aaaa::1"), client("2001:db8:1:2::9"));
+        assert_ne!(client("2001:db8:1:2::9"), client("2001:db8:1:3::9"));
+        assert_eq!(client("[2001:db8:1:2::9]:443"), client("2001:db8:1:2::1"));
+        for same in ["203.0.113.9", "203.0.113.9:5123", "::ffff:203.0.113.9"] {
+            assert_eq!(client(same), "203.0.113.9");
+        }
+        assert_eq!(client("reauth:1"), "reauth:1");
+
+        let now = Instant::now();
+        let mut map = HashMap::new();
+        for i in 0..10 {
+            assert!(take(&mut map, &format!("2001:db8::{i:x}"), now, TOKENS));
+        }
+        assert!(!take(&mut map, "2001:db8::ff", now, TOKENS));
+        for i in 0..LOCK_AFTER {
+            failed_at("v6-lock", &format!("2001:db8:5::{i:x}"), now);
+        }
+        assert!(locked_at("v6-lock", "2001:db8:5::ff", now));
     }
 
     #[test]
