@@ -2893,6 +2893,9 @@ async fn pause_links_confirm_then_work_once() {
         async move {
             let res = app.oneshot(req).await.expect("response");
             let st = res.status();
+            if st.is_success() {
+                assert_eq!(res.headers()["cache-control"], "no-store");
+            }
             let b = axum::body::to_bytes(res.into_body(), usize::MAX)
                 .await
                 .expect("body");
@@ -2923,4 +2926,12 @@ async fn pause_links_confirm_then_work_once() {
     let (_, html) = send("POST", "/pause/tok-b", Some("hours=0")).await;
     assert!(html.contains("paused"), "{html}");
     assert!(ctx.commands().contains(&EngineCmd::Stop(id)));
+    let audited: Vec<String> = sqlx::query_scalar(
+        "SELECT action FROM audit_log WHERE target = $1 AND actor = 'Alert link' ORDER BY id",
+    )
+    .bind(id.to_string())
+    .fetch_all(&ctx.state.db)
+    .await
+    .expect("audit");
+    assert_eq!(audited, ["alert_link.silence", "alert_link.pause"]);
 }
