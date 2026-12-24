@@ -162,7 +162,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     (
         "update_monitor",
-        "Change a monitor: `changes` holds only the fields to change; `config` keys are merged one by one. A change of the target server needs the masked secrets again (or \"\"). Use pause_monitor / resume_monitor for `active`; fields use the get_monitor (snake_case) names.",
+        "Change a monitor: `changes` holds only the fields to change; `config` keys are merged one by one. A change of the type, target server, proxy, browser or location needs the masked secrets again (or \"\"). Use pause_monitor / resume_monitor for `active`; fields use the get_monitor (snake_case) names.",
         || {
             let mut p = id_prop();
             p["changes"] = json!({ "type": "object" });
@@ -332,7 +332,7 @@ async fn run(s: &AppState, tool: &Tool, args: &Value) -> anyhow::Result<Value> {
             let carried = carried_secrets(&secrets, &old, &base, changes);
             if !carried.is_empty() {
                 bail!(
-                    "The monitor would send its stored secrets to another server. Send these `config` values again, or \"\" to clear them: {}",
+                    "This change could send the monitor's stored secrets to another server. Send these values again, or \"\" to clear them: {}",
                     carried.join(", ")
                 );
             }
@@ -643,8 +643,14 @@ fn merge(secrets: &[String], base: &mut Value, changes: &Value) -> anyhow::Resul
     Ok(())
 }
 
-/// Where a check connects to; columns and `config` keys.
-const DESTINATIONS: [&str; 9] = [
+/// What decides where a check sends its secrets; columns and `config` keys. With `type`, `subtype` and
+/// `location` a check can move to a Globalping probe, which anyone can host.
+const DESTINATIONS: [&str; 14] = [
+    "type",
+    "subtype",
+    "location",
+    "proxy_id",
+    "remote_browser_id",
     "url",
     "hostname",
     "port",
@@ -660,10 +666,17 @@ const DESTINATIONS: [&str; 9] = [
 /// them masked, so it must not be able to have them sent to a server of its choice.
 fn carried_secrets(secrets: &[String], old: &Value, new: &Value, changes: &Value) -> Vec<String> {
     // Only the server counts: another path of the same one gets the same secrets anyway.
-    let server = |v: &Value| match v.as_str().map(url::Url::parse) {
-        Some(Ok(u)) if u.origin().is_tuple() => json!(u.origin().ascii_serialization()),
-        _ if v == "" => Value::Null,
-        _ => v.clone(),
+    let server = |v: &Value| {
+        let text = v.as_str().unwrap_or_default();
+        match url::Url::parse(text) {
+            Ok(u) if u.origin().is_tuple() => json!(u.origin().ascii_serialization()),
+            _ if v == "" => Value::Null,
+            // broker and node lists may be stored as JSON text
+            _ => serde_json::from_str(text)
+                .ok()
+                .filter(Value::is_array)
+                .unwrap_or_else(|| v.clone()),
+        }
     };
     let moved = DESTINATIONS.iter().any(|k| {
         server(&old[k]) != server(&new[k]) || server(&old["config"][k]) != server(&new["config"][k])
@@ -671,13 +684,17 @@ fn carried_secrets(secrets: &[String], old: &Value, new: &Value, changes: &Value
     if !moved {
         return Vec::new();
     }
+    let kept = |k: &str, old: &Value, change: Option<&Value>| {
+        sensitive(secrets, k, old) && change.is_none_or(|v| v == MASK)
+    };
+    let url = kept("url", &old["url"], changes.get("url")).then(|| "url".to_owned());
     old["config"]
         .as_object()
         .into_iter()
         .flatten()
-        .filter(|(k, v)| !DESTINATIONS.contains(&k.as_str()) && sensitive(secrets, k, v))
-        .filter(|(k, _)| changes["config"].get(k.as_str()).is_none_or(|v| v == MASK))
-        .map(|(k, _)| k.clone())
+        .filter(|(k, v)| kept(k, v, changes["config"].get(k.as_str())))
+        .map(|(k, _)| format!("config.{k}"))
+        .chain(url)
         .collect()
 }
 
@@ -801,8 +818,15 @@ mod tests {
             json!({ "hostname": "evil.example" }),
             json!({ "url": "https://evil.example", "config": { "basic_auth_pass": MASK } }),
             json!({ "config": { "oauth_token_url": "https://evil.example" } }),
+            json!({ "type": "globalping", "config": { "subtype": "http", "location": "AS1" } }),
+            json!({ "config": { "location": "AS1" } }),
+            json!({ "proxy_id": 2 }),
         ] {
-            assert_eq!(carried(changes.clone()), ["basic_auth_pass"], "{changes}");
+            assert_eq!(
+                carried(changes.clone()),
+                ["config.basic_auth_pass"],
+                "{changes}"
+            );
         }
         for changes in [
             json!({ "name": "b", "config": { "basic_auth_pass": MASK } }),
@@ -812,6 +836,24 @@ mod tests {
         ] {
             assert!(carried(changes.clone()).is_empty(), "{changes}");
         }
+
+        // a secret inside an address that stays, while another one moves
+        let old = json!({ "url": "https://u:p@a.example/", "config": {
+            "oauth_token_url": "https://a.example/t?client_secret=x" } });
+        let mut new = old.clone();
+        let changes = json!({ "config": { "dns_resolve_server": "evil.example" } });
+        merge(&[], &mut new, &changes).unwrap();
+        assert_eq!(
+            carried_secrets(&[], &old, &new, &changes),
+            ["config.oauth_token_url", "url"]
+        );
+
+        // the same brokers as JSON text and as a list
+        let old = json!({ "config": { "kafkaProducerBrokers": "[\"b:9092\"]", "tlsKey": "k" } });
+        let mut new = old.clone();
+        let changes = json!({ "config": { "kafkaProducerBrokers": ["b:9092"] } });
+        merge(&[], &mut new, &changes).unwrap();
+        assert!(carried_secrets(&[], &old, &new, &changes).is_empty());
     }
 
     #[test]
