@@ -285,19 +285,13 @@ mod tests {
 
     #[tokio::test]
     async fn refused_connection_message() {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = l.local_addr().unwrap().port();
-        drop(l);
         let e = Sftp
-            .check(&ctx(
-                json!({"sshUsername": "u", "sshPassword": "p"}),
-                i32::from(port),
-            ))
+            .check(&ctx(json!({"sshUsername": "u", "sshPassword": "p"}), 1))
             .await
             .unwrap_err();
         assert_eq!(
             e.to_string(),
-            format!("Connection refused — 127.0.0.1:{port} actively rejected the connection")
+            "Connection refused — 127.0.0.1:1 actively rejected the connection"
         );
     }
 
