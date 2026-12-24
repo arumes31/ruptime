@@ -189,19 +189,20 @@ docker compose start ruptime
 | Variable | Default | Purpose |
 |---|---|---|
 | `DATABASE_URL` | – (required) | PostgreSQL connection string |
-| `RUPTIME_HOST` / `RUPTIME_PORT` | `0.0.0.0` / `3001` | Listen address (`HOST` / `PORT` are honoured as fallbacks) |
+| `RUPTIME_HOST` / `RUPTIME_PORT` | `0.0.0.0` / `3001` | Listen address (`HOST` / `PORT` are honoured as fallbacks, except in the image, which sets both) |
 | `RUPTIME_DATA_DIR` | `./data` | Screenshots, Docker client certificates (`docker-tls/<host>/`) |
 | `RUPTIME_WEB_DIR` | `./web` | Built UI (`crates/web/dist`) |
 | `RUPTIME_SSL_KEY` / `RUPTIME_SSL_CERT` | – | PEM files; serve HTTPS directly |
-| `RUPTIME_COOKIE_SECURE` | auto | Force `Secure` session cookies (detected automatically over HTTPS) |
+| `RUPTIME_COOKIE_SECURE` | auto | `true` forces `Secure` session cookies (detected automatically over HTTPS) |
 | `RUPTIME_INITIAL_ADMIN_USERNAME` / `_PASSWORD` | – | Create the first user at startup |
 | `RUPTIME_DB_POOL_MAX_CONNECTIONS` | `50` | Database pool size |
-| `RUPTIME_DISABLE_FRAME_SAMEORIGIN` | – | Allow embedding the UI in frames on other sites |
+| `RUPTIME_DISABLE_FRAME_SAMEORIGIN` | – | `1` allows embedding the UI in frames on other sites |
 | `RUPTIME_WS_ORIGIN_CHECK` | – | `bypass` disables the WebSocket Origin check |
-| `RUPTIME_DISABLE_LEAK_PWD_CHECK` | – | Skip the Have I Been Pwned password check |
-| `RUPTIME_ALLOW_ALL_CHROME_EXEC` | – | Allow any Chrome executable path for real-browser monitors |
+| `RUPTIME_DISABLE_LEAK_PWD_CHECK` | – | `1` skips the Have I Been Pwned password check |
+| `RUPTIME_ALLOW_ALL_CHROME_EXEC` | – | `1` allows any Chrome executable path for real-browser monitors |
+| `RUPTIME_CONTAINER` | set in the image | Marks a container: Chromium runs without its own sandbox |
 | `DOCKER_TLS_DIR_PATH` | `<data>/docker-tls` | Client certificates for TCP Docker hosts |
-| `RUPTIME_CLOUDFLARED_TOKEN` | – | Start a Cloudflare Tunnel with this token at boot |
+| `RUPTIME_CLOUDFLARED_TOKEN` | – | Start a Cloudflare Tunnel with this token at boot (`UPTIME_KUMA_CLOUDFLARED_TOKEN` is honoured as a fallback) |
 | `NOTIFICATION_PROXY` | – | Proxy for outgoing notifications |
 | `TZ` | – | Server timezone; overrides the setting in the UI |
 | `RUST_LOG` | `info` | Log filter |
@@ -216,6 +217,8 @@ ruptime reset-password --new-password '…'    # [--username NAME], signs out ev
 ruptime remove-2fa                           # [--username NAME]
 ruptime import-upstream <kuma.db|mysql://…>  # [--auth-secret S], into an empty database
 ```
+
+`--auth-secret` decrypts upstream 2FA secrets. Without it the importer uses the `UPTIME_KUMA_AUTH_SECRET` variable, then `authSecret` in `db-config.json`.
 
 ### Behind a reverse proxy
 
@@ -350,6 +353,7 @@ The image is built from the [`Dockerfile`](../Dockerfile): `docker build -t rupt
 | `ci.yml` | `cargo fmt`, clippy (server and WASM UI), the full test suite against PostgreSQL, and a release build of the UI |
 | `audit.yml` | `cargo deny`: RustSec advisories, licenses, crate sources; weekly and on dependency changes |
 | `codeql.yml`, `secret-scan.yml`, `dependency-review.yml` | Static analysis, gitleaks secret scanning, dependency review |
+| `gito-code-review.yml`, `openrabbit-reviewer.yml`, `strix-penetration-test.yml` | Advisory AI code review and security scan; never block a merge |
 | `docker.yml` | Builds the image on pull requests; publishes `ghcr.io/arumes31/ruptime` from `main` (`latest`, `sha-…`) and `v*` tags |
 | `release.yml` | On `v*` tags: Linux binary and UI bundle attached to a GitHub release |
 | Dependabot | Weekly updates for Cargo, GitHub Actions and the Docker base images |
@@ -367,7 +371,7 @@ The image is built from the [`Dockerfile`](../Dockerfile): `docker build -t rupt
 
 ```sh
 docker run -d --name ruptime-pg -e POSTGRES_PASSWORD=ruptime -p 55432:5432 postgres:18 -c max_connections=300
-for db in agent_api agent_auth agent_domexp agent_engine agent_engine_run agent_monsvc agent_public; do
+for db in agent_api agent_auth agent_domexp agent_engine agent_engine_run agent_import agent_monsvc agent_public; do
   docker exec ruptime-pg psql -U postgres -c "CREATE DATABASE $db"; done
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
@@ -377,8 +381,11 @@ cargo deny check
 ```
 
 - Unit tests sit next to the code (`#[cfg(test)]`); integration tests in each crate's `tests/` run against a real PostgreSQL database, one database per suite.
-- Per-suite overrides: `DATABASE_URL` (api, public), `AUTH_TEST_DATABASE_URL`, `TEST_DATABASE_BASE` (engine), `RUPTIME_TEST_PG` (monitors-svc).
-- Tests marked `#[ignore]` in `monitors-svc` need real Redis, MariaDB, Mosquitto and SFTP servers (see `crates/monitors-svc/tests/services.rs`).
+- Per-suite overrides: `DATABASE_URL` (api, public), `AUTH_TEST_DATABASE_URL`, `TEST_DATABASE_BASE` (engine), `TEST_DATABASE_URL` (import), `RUPTIME_TEST_PG` (monitors-svc).
+- Tests marked `#[ignore]` need real services (see the comments in the tests):
+  - `monitors-svc`: PostgreSQL, Redis, MariaDB (`RUPTIME_TEST_MYSQL`), Mosquitto, SFTP, Docker (`RUPTIME_TEST_DIND_CERTS` for the TLS test) and Chrome.
+  - `import`: MariaDB (`TEST_MYSQL_URL`).
+  - `monitors-net`: the NTLM server in `crates/monitors-net/tests/ntlm_server.py` (`RUPTIME_TEST_NTLM`).
 - Upstream compatibility was checked by replaying 109 requests against upstream ([`port/research/compat-replay.md`](../port/research/compat-replay.md)).
 
 ## Contributing
