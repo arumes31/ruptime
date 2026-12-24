@@ -33,7 +33,8 @@ async fn reply<S: AsyncRead + Unpin>(s: &mut BufReader<S>) -> anyhow::Result<(u1
     let mut text = String::new();
     loop {
         let mut line = String::new();
-        if s.read_line(&mut line).await? == 0 {
+        // at the limit `take` reports the end of the stream, which would pass off a cut line as a whole one
+        if s.read_line(&mut line).await? == 0 || (s.limit() == 0 && !line.ends_with('\n')) {
             anyhow::bail!("Connection closed unexpectedly or reply too long");
         }
         text.push_str(&line);
@@ -230,8 +231,10 @@ mod tests {
 
     #[tokio::test]
     async fn endless_reply_is_an_error() {
-        let mut s = BufReader::new(tokio::io::repeat(b'-'));
-        assert!(reply(&mut s).await.is_err());
+        for start in ["", "250 "] {
+            let mut s = BufReader::new(start.as_bytes().chain(tokio::io::repeat(b'-')));
+            assert!(reply(&mut s).await.is_err(), "{start:?}");
+        }
     }
 
     #[tokio::test]
