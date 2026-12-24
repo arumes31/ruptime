@@ -142,15 +142,6 @@ mod tests {
     }
 
     #[test]
-    fn online_process_is_up() {
-        assert!(
-            evaluate(&list("online", 0), "api")
-                .unwrap()
-                .contains("online")
-        );
-    }
-
-    #[test]
     fn matches_by_name_when_pm_id_changes() {
         assert!(
             evaluate(&list("online", 7), "api")

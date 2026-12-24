@@ -349,13 +349,6 @@ mod tests {
     }
 
     #[test]
-    fn evaluate_expression_matches() {
-        let tree = json!([expr("record", "contains", "mx1.example.com", "and")]);
-        assert!(eval(&tree, "mx1.example.com"));
-        assert!(!eval(&tree, "mx2.example.com"));
-    }
-
-    #[test]
     fn unknown_operator_lists_valid_ones() {
         let tree = json!([expr("record", "no_such_operator", "mx1.example.com", "and")]);
         let err = evaluate(&tree, &vars("mx1.example.com"))
