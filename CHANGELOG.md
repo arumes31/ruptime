@@ -19,6 +19,7 @@ All notable changes are recorded here. The format follows [Keep a Changelog](htt
 
 ### Fixed
 - Remote browsers behind `wss://` or `https://` connect again; a dependency update had switched off TLS in the browser client.
+- The container health check uses HTTPS when `RUPTIME_SSL_KEY` and `RUPTIME_SSL_CERT` are set; such containers were always reported unhealthy.
 - RADIUS monitors send a Message-Authenticator (RFC 3579): FreeRADIUS 3.2.5+ (BlastRADIUS fix) dropped every request without it, so checks timed out.
 - Real-browser monitors work in the container: the image ships Chromium (and fonts) and launches it without Chrome's own sandbox there.
 - Alert emails show the "Open target" button only for a real web address; push monitors that kept the bare `https://` from the form no longer get an empty button.
