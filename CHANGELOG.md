@@ -31,5 +31,6 @@ All notable changes are recorded here. The format follows [Keep a Changelog](htt
 ### Security
 - Password and 2FA re-checks of signed-in users are rate limited, 2FA codes used to enable or disable 2FA cannot be replayed, enabling 2FA signs out other sessions, logout refuses cross-site requests, and API keys on the OpenAPI and docs pages go through the API rate limit and scope check.
 - SFTP host key pinning, no push tokens over MCP, password re-check and audit for backups, redacted monitor URLs, security headers, 2FA-safe `/metrics`.
-- MCP: secrets inside structured settings (imported Kafka SASL options, RabbitMQ node URLs) are masked, and a monitor cannot be pointed at another server while it keeps masked secrets.
-- Login, 2FA and API key limits and the account lockout count an IPv6 /64 network as one client; pause links from alert mails appear in the audit log and their pages are not cached; status pages no longer publish the login of a monitor URL.
+- MCP: secrets inside structured settings (imported Kafka SASL options, RabbitMQ node URLs) are masked, and a monitor cannot be pointed at another server, proxy or probe while it keeps masked secrets. A push monitor copied through MCP gets its own token; if one still has the push URL `/api/push/********`, reset its token.
+- Login, 2FA, API key and `/metrics` limits and the account lockout count an IPv6 /64 network as one client; pause links from alert mails appear in the audit log and their pages are not cached; status pages no longer publish the login of a monitor URL.
+- Webhooks and templates no longer get the SASL secrets of Kafka monitors or RabbitMQ node URLs with a login, and certificate expiry notices no longer contain the login of a monitor URL.

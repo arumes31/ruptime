@@ -401,6 +401,22 @@ async fn shutdown_signal() {
 mod tests {
     use super::*;
 
+    #[test]
+    fn webhooks_leave_out_every_password_field() {
+        let types = ruptime_monitors_net::all()
+            .into_iter()
+            .chain(ruptime_monitors_svc::all());
+        for f in types.flat_map(|t| t.fields()) {
+            assert!(
+                f.kind != ruptime_core::FieldKind::Password
+                    || ruptime_plugin::notify_util::SENSITIVE_MONITOR_KEYS
+                        .contains(&f.key.as_str()),
+                "{} is missing in SENSITIVE_MONITOR_KEYS",
+                f.key
+            );
+        }
+    }
+
     /// The full router with a pool that never connects: routing and layers only.
     fn test_app(web_dir: &str, frame: bool) -> axum::Router {
         let db = sqlx::postgres::PgPoolOptions::new()

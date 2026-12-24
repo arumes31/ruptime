@@ -202,17 +202,21 @@ pub(crate) async fn handle(
             {
                 continue;
             }
+            let url = monitor
+                .url
+                .as_deref()
+                .map(ruptime_plugin::notify_util::redact_url);
             let msg = format!(
                 "[{}][{}] {cert_type} certificate {cn} will expire in {days_remaining} days",
                 monitor.name,
-                monitor.url.as_deref().unwrap_or("undefined")
+                url.as_deref().unwrap_or("undefined")
             );
             let details = serde_json::json!({
                 "kind": "cert",
                 "days": days_remaining,
                 "monitorId": monitor.id,
                 "monitorName": monitor.name,
-                "monitorTarget": monitor.url,
+                "monitorTarget": url,
                 "chain": certs.iter().map(|(t, cn, d)| serde_json::json!({"type": t, "cn": cn, "days": d})).collect::<Vec<_>>(),
             });
             if send_all(state, &notifications, &msg, details).await {
