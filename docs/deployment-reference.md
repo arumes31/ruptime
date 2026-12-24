@@ -9,7 +9,6 @@
 
 <div align="center">
 
-[![Release][badge-release]][link-release]
 [![CI][badge-ci]][link-ci]
 [![Security audit][badge-audit]][link-audit]
 [![GHCR][badge-ghcr]][link-ghcr]
@@ -411,8 +410,6 @@ Ask questions and report bugs in [issues](https://github.com/arumes31/ruptime/is
 
 MIT, see [`LICENSE`](../LICENSE). Contains code and translations derived from MIT-licensed work, Copyright (c) 2021 Louis Lam; see [`LICENSE-THIRD-PARTY`](../LICENSE-THIRD-PARTY).
 
-[badge-release]: https://img.shields.io/github/v/release/arumes31/ruptime?style=flat-square&labelColor=black&logo=github
-[link-release]: https://github.com/arumes31/ruptime/releases
 [badge-ci]: https://img.shields.io/github/actions/workflow/status/arumes31/ruptime/ci.yml?branch=main&style=flat-square&labelColor=black&logo=githubactions&label=CI
 [link-ci]: https://github.com/arumes31/ruptime/actions/workflows/ci.yml
 [badge-audit]: https://img.shields.io/github/actions/workflow/status/arumes31/ruptime/audit.yml?branch=main&style=flat-square&labelColor=black&logo=rust&label=audit
@@ -422,4 +419,4 @@ MIT, see [`LICENSE`](../LICENSE). Contains code and translations derived from MI
 [badge-license]: https://img.shields.io/badge/license-MIT-blue?style=flat-square&labelColor=black
 [link-license]: ../LICENSE
 [badge-stars]: https://img.shields.io/github/stars/arumes31/ruptime?style=flat-square&labelColor=black&logo=github
-[link-stars]: https://github.com/arumes31/ruptime/stargazers
+[link-stars]: https://github.com/arumes31/ruptime
