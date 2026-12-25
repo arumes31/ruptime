@@ -352,7 +352,6 @@ The image is built from the [`Dockerfile`](../Dockerfile): `docker build -t rupt
 | `ci.yml` | `cargo fmt`, clippy (server and WASM UI), the full test suite against PostgreSQL, and a release build of the UI |
 | `audit.yml` | `cargo deny`: RustSec advisories, licenses, crate sources; weekly and on dependency changes |
 | `codeql.yml`, `secret-scan.yml`, `dependency-review.yml` | Static analysis, gitleaks secret scanning, dependency review |
-| `gito-code-review.yml`, `openrabbit-reviewer.yml`, `strix-penetration-test.yml` | Advisory AI code review and security scan; never block a merge |
 | `docker.yml` | Builds the image on pull requests; publishes `ghcr.io/arumes31/ruptime` from `main` (`latest`, `sha-…`) and `v*` tags |
 | `release.yml` | On `v*` tags: Linux binary and UI bundle attached to a GitHub release |
 | Dependabot | Weekly updates for Cargo, GitHub Actions and the Docker base images |
