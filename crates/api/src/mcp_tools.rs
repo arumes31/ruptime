@@ -332,7 +332,7 @@ async fn run(s: &AppState, tool: &Tool, args: &Value) -> anyhow::Result<Value> {
             let carried = carried_secrets(&secrets, &old, &base, changes);
             if !carried.is_empty() {
                 bail!(
-                    "This change could send the monitor's stored secrets to another server. Send these values again, or \"\" to clear them: {}",
+                    "This change could send the monitor's stored secrets to another server. Send these values again, or \"\" for a login the monitor no longer needs: {}",
                     carried.join(", ")
                 );
             }
@@ -662,22 +662,26 @@ const DESTINATIONS: [&str; 14] = [
     "rabbitmqNodes",
 ];
 
+/// The part of a destination that decides who gets the request: another path of the same server gets the
+/// same secrets anyway. Broker and node lists may be stored as JSON text.
+fn server(v: &Value) -> Value {
+    match v {
+        Value::Array(list) => list.iter().map(server).collect(),
+        Value::String(s) if s.is_empty() => Value::Null,
+        Value::String(s) => match url::Url::parse(s) {
+            Ok(u) if u.origin().is_tuple() => u.origin().ascii_serialization().into(),
+            _ => serde_json::from_str(s)
+                .ok()
+                .filter(Value::is_array)
+                .map_or_else(|| v.clone(), |list| server(&list)),
+        },
+        _ => v.clone(),
+    }
+}
+
 /// Stored secrets an update leaves in place while it changes a destination. The caller only ever saw
 /// them masked, so it must not be able to have them sent to a server of its choice.
 fn carried_secrets(secrets: &[String], old: &Value, new: &Value, changes: &Value) -> Vec<String> {
-    // Only the server counts: another path of the same one gets the same secrets anyway.
-    let server = |v: &Value| {
-        let text = v.as_str().unwrap_or_default();
-        match url::Url::parse(text) {
-            Ok(u) if u.origin().is_tuple() => json!(u.origin().ascii_serialization()),
-            _ if v == "" => Value::Null,
-            // broker and node lists may be stored as JSON text
-            _ => serde_json::from_str(text)
-                .ok()
-                .filter(Value::is_array)
-                .unwrap_or_else(|| v.clone()),
-        }
-    };
     // Behind a shared proxy or CDN the Host header picks the site that gets the request.
     let hosts = |v: &Value| -> Vec<Value> {
         let headers = v["config"]["headers"].as_str().unwrap_or_default();
@@ -862,12 +866,37 @@ mod tests {
             ["config.oauth_token_url", "url"]
         );
 
-        // the same brokers as JSON text and as a list
-        let old = json!({ "config": { "kafkaProducerBrokers": "[\"b:9092\"]", "tlsKey": "k" } });
-        let mut new = old.clone();
-        let changes = json!({ "config": { "kafkaProducerBrokers": ["b:9092"] } });
-        merge(&[], &mut new, &changes).unwrap();
-        assert!(carried_secrets(&[], &old, &new, &changes).is_empty());
+        // the same list written in another way
+        for (key, a, b, moved) in [
+            (
+                "kafkaProducerBrokers",
+                json!("[\"b:9092\"]"),
+                json!(["b:9092"]),
+                false,
+            ),
+            (
+                "rabbitmqNodes",
+                json!("[\"https://mq\"]"),
+                json!(["https://mq/"]),
+                false,
+            ),
+            (
+                "rabbitmqNodes",
+                json!(["https://mq"]),
+                json!(["https://evil"]),
+                true,
+            ),
+        ] {
+            let old = json!({ "config": { key: a, "tlsKey": "k" } });
+            let mut new = old.clone();
+            let changes = json!({ "config": { key: b } });
+            merge(&[], &mut new, &changes).unwrap();
+            assert_eq!(
+                !carried_secrets(&[], &old, &new, &changes).is_empty(),
+                moved,
+                "{changes}"
+            );
+        }
     }
 
     #[test]
