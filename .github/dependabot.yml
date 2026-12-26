@@ -5,6 +5,10 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      # Only sets TLS features on chromiumoxide's copy, so it has to stay on chromiumoxide's 0.x version.
+      - dependency-name: async-tungstenite
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
     groups:
       # First match wins. leptos and sqlx are 0.x, where a breaking bump (0.8 -> 0.9) counts as
       # "minor": those get their own PRs; their patches and everything else compatible share one.

@@ -12,16 +12,22 @@ COPY . .
 RUN cargo chef prepare --recipe-path recipe.json
 
 FROM chef AS build
-ARG TRUNK_VERSION=0.22.2
+# Release downloads are checked against the SHA-256 values in the RUN below: bump version and hashes together.
+ARG TRUNK_VERSION=0.22.3
 # wasm-opt for the release UI bundle; trunk uses this copy because the versions match exactly.
 ARG BINARYEN_VERSION=version_131
 ENV TRUNK_TOOLS_WASM_OPT=${BINARYEN_VERSION}
 # Tool binaries match the build machine (x86_64 or aarch64): each platform builds natively.
 RUN A=$(uname -m) \
+ && case "$A" in \
+      x86_64)  trunk=8c2ace46d7aac385096fee7e6905047a6b449b7917031f2b91e9a1caf437b827 binaryen=b5bf1f0eaf17c63ee588ff7a5954dc8f6ce2c26989051c66f24dfe9ece3e46db ;; \
+      aarch64) trunk=019e6cf750622bdf6c3e56da1d0913ac63cf0a303a532aa46ad9d61c1b9252a0 binaryen=ba991f677edd9a21d2bc96c0144bc8ac5b112d4d98a3eb266e075e22e557df2a ;; \
+    esac \
  && rustup target add wasm32-unknown-unknown \
  && curl -fsSL --retry 5 -o /tmp/trunk.tgz "https://github.com/trunk-rs/trunk/releases/download/v${TRUNK_VERSION}/trunk-${A}-unknown-linux-musl.tar.gz" \
- && tar -xzf /tmp/trunk.tgz -C /usr/local/bin trunk \
  && curl -fsSL --retry 5 -o /tmp/binaryen.tgz "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/binaryen-${BINARYEN_VERSION}-${A}-linux.tar.gz" \
+ && printf '%s  %s\n' "$trunk" /tmp/trunk.tgz "$binaryen" /tmp/binaryen.tgz | sha256sum -c - \
+ && tar -xzf /tmp/trunk.tgz -C /usr/local/bin trunk \
  && tar -xzf /tmp/binaryen.tgz -C /opt \
  && rm /tmp/trunk.tgz /tmp/binaryen.tgz \
  && ln -s /opt/binaryen-${BINARYEN_VERSION}/bin/wasm-opt /usr/local/bin/wasm-opt \
@@ -77,6 +83,7 @@ WORKDIR /app
 USER ruptime
 VOLUME /app/data
 EXPOSE 3001
+# https when both TLS variables are set, like the server; -k: no certificate names 127.0.0.1.
 HEALTHCHECK --interval=60s --timeout=10s --start-period=60s --retries=3 \
-    CMD curl -fsS "http://127.0.0.1:${RUPTIME_PORT}/healthz" >/dev/null || exit 1
+    CMD curl -fsSk "http${RUPTIME_SSL_KEY:+${RUPTIME_SSL_CERT:+s}}://127.0.0.1:${RUPTIME_PORT}/healthz" >/dev/null || exit 1
 ENTRYPOINT ["tini", "--", "ruptime"]

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use ruptime_plugin::async_trait::async_trait;
 use ruptime_plugin::ruptime_core::Field;
 use ruptime_plugin::{CheckContext, CheckResult, MonitorType, TlsInfo};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 
 use crate::common::{self, cfg_str};
@@ -24,13 +24,18 @@ enum Security {
     Opportunistic,
 }
 
+/// Longest reply read, in bytes; without a limit a server that never ends its reply fills the memory.
+const MAX_REPLY: u64 = 64 * 1024;
+
 /// Read one (possibly multi-line) reply: (code, full text).
 async fn reply<S: AsyncRead + Unpin>(s: &mut BufReader<S>) -> anyhow::Result<(u16, String)> {
+    let mut s = s.take(MAX_REPLY);
     let mut text = String::new();
     loop {
         let mut line = String::new();
-        if s.read_line(&mut line).await? == 0 {
-            anyhow::bail!("Connection closed unexpectedly");
+        // at the limit `take` reports the end of the stream, which would pass off a cut line as a whole one
+        if s.read_line(&mut line).await? == 0 || (s.limit() == 0 && !line.ends_with('\n')) {
+            anyhow::bail!("Connection closed unexpectedly or reply too long");
         }
         text.push_str(&line);
         // "250-..." continues, "250 ..." ends the reply
@@ -177,7 +182,6 @@ impl MonitorType for Smtp {
 mod tests {
     use super::*;
     use crate::http::tests::ctx;
-    use tokio::io::AsyncReadExt;
 
     async fn fake_smtp(starttls: bool) -> u16 {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -223,6 +227,14 @@ mod tests {
         assert_eq!(r.msg, "SMTP connection verifies successfully");
         let port = fake_smtp(false).await;
         assert!(Smtp.check(&smtp_ctx(port, "")).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn endless_reply_is_an_error() {
+        for start in ["", "250 "] {
+            let mut s = BufReader::new(start.as_bytes().chain(tokio::io::repeat(b'-')));
+            assert!(reply(&mut s).await.is_err(), "{start:?}");
+        }
     }
 
     #[tokio::test]

@@ -74,6 +74,13 @@ impl MonitorType for Fake {
                 tls: Some(tls_info("AA:01", 5)),
             }
             .into()),
+            Some("hostile-text") => Err(ruptime_plugin::CheckFailure {
+                msg: format!("bad\0{}", "x".repeat(20_000)),
+                response: Some("a\0b".into()),
+                tls: None,
+            }
+            .into()),
+            Some("panic") => panic!("driver bug"),
             _ => anyhow::bail!("boom"),
         }
     }
@@ -118,6 +125,9 @@ impl Notifier for Recorder {
         "Recorder"
     }
     async fn send(&self, _config: &JsonMap, ctx: &NotifyContext) -> anyhow::Result<String> {
+        let url = ctx.monitor.as_ref().and_then(|m| m.url.as_deref());
+        let seen = format!("{} {} {url:?}", ctx.msg, ctx.details);
+        anyhow::ensure!(!seen.contains("SECRET"), "login of the monitor URL: {seen}");
         self.0
             .lock()
             .map_err(|e| anyhow::anyhow!("{e}"))?
@@ -839,6 +849,36 @@ async fn stored_response(db: &PgPool, id: i64) -> anyhow::Result<Option<String>>
 }
 
 #[tokio::test]
+async fn a_panicking_check_is_down() -> anyhow::Result<()> {
+    let (state, rec) = setup().await?;
+    let mut m = monitor(&state.db, "fake", 0, 0, false).await?;
+    set(&mut m, "panic");
+    beat_once(&state, &m, &mut LoopState::default()).await?;
+    assert_eq!(
+        sent(&rec),
+        ["[Site] [🔴 Down] The check crashed, see the server log"]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn nul_and_endless_text_from_a_target_still_alert() -> anyhow::Result<()> {
+    let (state, rec) = setup().await?;
+    let mut m = monitor(&state.db, "fake", 0, 0, false).await?;
+    set(&mut m, "hostile-text");
+    beat_once(&state, &m, &mut LoopState::default()).await?;
+    assert_eq!(
+        stored_response(&state.db, m.id).await?.as_deref(),
+        Some("a\u{FFFD}b")
+    );
+    let sends = sent(&rec);
+    assert_eq!(sends.len(), 1);
+    assert!(sends[0].starts_with("[Site] [🔴 Down] bad\u{FFFD}xxx"));
+    assert!(sends[0].chars().count() < 10_100, "cut before it is stored");
+    Ok(())
+}
+
+#[tokio::test]
 async fn responses_are_saved_truncated_and_reach_notifications() -> anyhow::Result<()> {
     let (state, rec) = setup().await?;
     let db = &state.db;
@@ -880,7 +920,7 @@ async fn failed_check_refreshes_tls_and_notifies_per_certificate() -> anyhow::Re
     let db = &state.db;
     let mut m = monitor(db, "fake", 0, 0, false).await?;
     m.expiry_notification = true;
-    m.url = Some("https://leaf.example".into());
+    m.url = Some("https://user:SECRET@leaf.example".into());
     ruptime_state::set_setting(db, "tlsExpiryNotifyDays", &json!([7, 14, 21])).await?;
     ruptime_state::set_setting(db, "primaryBaseURL", &json!("https://status.example")).await?;
     // Upstream never looks at `active` of a notification.
@@ -909,7 +949,7 @@ async fn failed_check_refreshes_tls_and_notifies_per_certificate() -> anyhow::Re
     assert_eq!(
         sent(&rec),
         vec![
-            "[Site][https://leaf.example] server certificate leaf.example will expire in 5 days"
+            "[Site][https://leaf.example/] server certificate leaf.example will expire in 5 days"
                 .to_string(),
             "[Site] [🔴 Down] 500 - Internal Server Error".to_string(),
         ]

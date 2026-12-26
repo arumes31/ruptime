@@ -18,13 +18,19 @@ All notable changes are recorded here. The format follows [Keep a Changelog](htt
 - Alerting: per-link delay and escalation, recoveries only to channels that got the DOWN alert, channel tag and active-hour rules, template preview, SMTP certificate expiry.
 
 ### Fixed
+- Remote browsers behind `wss://` or `https://` connect again; a dependency update had switched off TLS in the browser client.
+- The container health check uses HTTPS when `RUPTIME_SSL_KEY` and `RUPTIME_SSL_CERT` are set in the container environment (not only in a mounted `.env`); such containers were always reported unhealthy.
 - RADIUS monitors send a Message-Authenticator (RFC 3579): FreeRADIUS 3.2.5+ (BlastRADIUS fix) dropped every request without it, so checks timed out.
 - Real-browser monitors work in the container: the image ships Chromium (and fonts) and launches it without Chrome's own sandbox there.
 - Alert emails show the "Open target" button only for a real web address; push monitors that kept the bare `https://` from the form no longer get an empty button.
 - Push monitors no longer send a second DOWN alert when a DOWN push is followed by a timeout.
 - HTTP checks read at most 10 MB of a response body; `/api/heartbeats/latest` returns at most 100 beats per monitor; push messages are cut to 1000 characters.
 - Nightly data cleanup deletes per monitor and in batches instead of one huge statement; the shared HTTP client cache is bounded and no longer keys on the proxy password in plain text.
+- A monitor keeps its beat and its DOWN alert when the target answers with NUL characters, and is reported DOWN instead of silently stopping when its check crashes; beat messages are cut to 10000 characters and SMTP replies to 64 KiB.
 
 ### Security
 - Password and 2FA re-checks of signed-in users are rate limited, 2FA codes used to enable or disable 2FA cannot be replayed, enabling 2FA signs out other sessions, logout refuses cross-site requests, and API keys on the OpenAPI and docs pages go through the API rate limit and scope check.
 - SFTP host key pinning, no push tokens over MCP, password re-check and audit for backups, redacted monitor URLs, security headers, 2FA-safe `/metrics`.
+- MCP: secrets inside structured settings (imported Kafka SASL options, RabbitMQ node URLs) are masked, and a monitor cannot be pointed at another server, proxy or probe while it keeps masked secrets. A push monitor copied through MCP gets its own token; if one still has the push URL `/api/push/********`, reset its token.
+- The limits per address (login, 2FA at login, API keys, `/metrics`) and the account lockout count an IPv6 /64 network as one client; pause links from alert mails appear in the audit log and their pages are not cached; status pages no longer publish the login of a monitor URL.
+- Webhooks and templates no longer get the SASL secrets of Kafka monitors or RabbitMQ node URLs with a login, and notification providers get a monitor URL without its login and query (before, these contained the login: expiry notices, Mattermost, ntfy, 360messenger, FlashDuty, PagerDuty, Splunk and Trigv).

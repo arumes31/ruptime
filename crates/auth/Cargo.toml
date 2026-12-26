@@ -6,7 +6,6 @@ license.workspace = true
 
 [dependencies]
 ruptime-core = { workspace = true }
-ruptime-plugin = { workspace = true }
 ruptime-state = { workspace = true }
 anyhow = { workspace = true }
 axum = { workspace = true }
@@ -32,4 +31,5 @@ unicode-normalization = "0.1.26"
 hmac = { workspace = true }
 
 [dev-dependencies]
+ruptime-plugin = { workspace = true }
 tower = { workspace = true, features = ["util"] }

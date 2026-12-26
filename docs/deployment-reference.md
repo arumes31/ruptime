@@ -9,7 +9,6 @@
 
 <div align="center">
 
-[![Release][badge-release]][link-release]
 [![CI][badge-ci]][link-ci]
 [![Security audit][badge-audit]][link-audit]
 [![GHCR][badge-ghcr]][link-ghcr]
@@ -189,19 +188,20 @@ docker compose start ruptime
 | Variable | Default | Purpose |
 |---|---|---|
 | `DATABASE_URL` | – (required) | PostgreSQL connection string |
-| `RUPTIME_HOST` / `RUPTIME_PORT` | `0.0.0.0` / `3001` | Listen address (`HOST` / `PORT` are honoured as fallbacks) |
+| `RUPTIME_HOST` / `RUPTIME_PORT` | `0.0.0.0` / `3001` | Listen address (`HOST` / `PORT` are honoured as fallbacks, except in the image, which sets both) |
 | `RUPTIME_DATA_DIR` | `./data` | Screenshots, Docker client certificates (`docker-tls/<host>/`) |
 | `RUPTIME_WEB_DIR` | `./web` | Built UI (`crates/web/dist`) |
 | `RUPTIME_SSL_KEY` / `RUPTIME_SSL_CERT` | – | PEM files; serve HTTPS directly |
-| `RUPTIME_COOKIE_SECURE` | auto | Force `Secure` session cookies (detected automatically over HTTPS) |
+| `RUPTIME_COOKIE_SECURE` | auto | `true` forces `Secure` session cookies (detected automatically over HTTPS) |
 | `RUPTIME_INITIAL_ADMIN_USERNAME` / `_PASSWORD` | – | Create the first user at startup |
 | `RUPTIME_DB_POOL_MAX_CONNECTIONS` | `50` | Database pool size |
-| `RUPTIME_DISABLE_FRAME_SAMEORIGIN` | – | Allow embedding the UI in frames on other sites |
+| `RUPTIME_DISABLE_FRAME_SAMEORIGIN` | – | `1` allows embedding the UI in frames on other sites |
 | `RUPTIME_WS_ORIGIN_CHECK` | – | `bypass` disables the WebSocket Origin check |
-| `RUPTIME_DISABLE_LEAK_PWD_CHECK` | – | Skip the Have I Been Pwned password check |
-| `RUPTIME_ALLOW_ALL_CHROME_EXEC` | – | Allow any Chrome executable path for real-browser monitors |
+| `RUPTIME_DISABLE_LEAK_PWD_CHECK` | – | `1` skips the Have I Been Pwned password check |
+| `RUPTIME_ALLOW_ALL_CHROME_EXEC` | – | `1` allows any Chrome executable path for real-browser monitors |
+| `RUPTIME_CONTAINER` | set in the image | Marks a container: Chromium runs without its own sandbox |
 | `DOCKER_TLS_DIR_PATH` | `<data>/docker-tls` | Client certificates for TCP Docker hosts |
-| `RUPTIME_CLOUDFLARED_TOKEN` | – | Start a Cloudflare Tunnel with this token at boot |
+| `RUPTIME_CLOUDFLARED_TOKEN` | – | Start a Cloudflare Tunnel with this token at boot (`UPTIME_KUMA_CLOUDFLARED_TOKEN` is honoured as a fallback) |
 | `NOTIFICATION_PROXY` | – | Proxy for outgoing notifications |
 | `TZ` | – | Server timezone; overrides the setting in the UI |
 | `RUST_LOG` | `info` | Log filter |
@@ -216,6 +216,8 @@ ruptime reset-password --new-password '…'    # [--username NAME], signs out ev
 ruptime remove-2fa                           # [--username NAME]
 ruptime import-upstream <kuma.db|mysql://…>  # [--auth-secret S], into an empty database
 ```
+
+`--auth-secret` decrypts upstream 2FA secrets. Without it the importer uses the `UPTIME_KUMA_AUTH_SECRET` variable, then `authSecret` in `db-config.json`.
 
 ### Behind a reverse proxy
 
@@ -305,7 +307,7 @@ HTTP monitors support basic, bearer, OAuth2 client credentials, NTLM and mTLS au
 - **Maintenance windows** pause alerting: manual, single window, cron, every N days, weekdays or days of the month, each in its own timezone.
 - **Badges and metrics**: SVG badges (`/api/badge/:id/status`, uptime, ping, certificate expiry, …) and a Prometheus endpoint at `/metrics`.
 - **API**: with "API" enabled in Settings → General (off by default), API keys read `/api/info`, `/api/monitors` and `/api/uptime` (every monitor with the host it checks, its last status, ping and 24 h/30 d uptime, for dashboards such as [rdash](https://github.com/arumes31/rdash)); both lists take `limit`, `offset`, `tag`, `type` and `active` (and `status` for `/api/uptime`) and return `total`. The reference is at `/api/docs`.
-- **MCP**: AI assistants connect to the MCP server at `/mcp` (Streamable HTTP, `Authorization: Bearer <API key>`). It has its own switch in Settings → MCP, on by default and independent of the API switch; every request still needs an API key. Each key has its own permissions (REST API read, MCP read, MCP changes; new keys are read-only and expire after 90 days unless you choose otherwise). They can read monitors, their configuration, check results and uptime, and look up monitor types and notification channels. They can also read maintenance windows, status pages and incidents, read monitors and status pages as MCP resources (`ruptime://monitor/{id}`, `ruptime://status-page/{slug}`, …), and use two prompts (`triage_down_monitors`, `uptime_report`). With **Allow changes** switched on as well, they can create, change, pause, resume and delete monitors and maintenance windows, and post and resolve incidents. The tools mask password fields, secret-like keys and credentials in URLs and connection strings. Other free text, such as request bodies, headers or scripts, is returned as stored, so keep secrets out of it when you connect an assistant.
+- **MCP**: AI assistants connect to the MCP server at `/mcp` (Streamable HTTP, `Authorization: Bearer <API key>`). It has its own switch in Settings → MCP, on by default and independent of the API switch; every request still needs an API key. Each key has its own permissions (REST API read, MCP read, MCP changes; new keys are read-only and expire after 90 days unless you choose otherwise). They can read monitors, their configuration, check results and uptime, and look up monitor types and notification channels. They can also read maintenance windows, status pages and incidents, read monitors and status pages as MCP resources (`ruptime://monitor/{id}`, `ruptime://status-page/{slug}`, …), and use two prompts (`triage_down_monitors`, `uptime_report`). With **Allow changes** switched on as well, they can create, change, pause, resume and delete monitors and maintenance windows, and post and resolve incidents. The tools mask password fields, secret-like keys and credentials in URLs and connection strings, and refuse to point a monitor at another server while it keeps masked secrets. Other free text, such as request bodies, headers or scripts, is returned as stored, so keep secrets out of it when you connect an assistant.
 - **Single sign-on**: optional Microsoft Entra ID sign-in gated by an App Role (see [Microsoft Entra ID sign-in](#microsoft-entra-id-sign-in)).
 - **Security**: backup export and import (Settings → Backup) ask for your password again and are audited; push tokens are never shown to MCP clients; monitor URLs in notifications and `/metrics` drop credentials and query strings; `/metrics` refuses password logins for accounts with 2FA (use an API key). Also: account lockout after 10 failed logins for one username from one IP (15 minutes), a list of your signed-in devices with "log out", and an audit log (Settings → Audit log) of logins, settings changes, API keys, sessions and changes made through MCP, kept for a year.
 - **Cloudflare Tunnel**: paste a tunnel token in Settings → Reverse Proxy (needs `cloudflared` on the server) to publish ruptime without opening ports.
@@ -367,7 +369,7 @@ The image is built from the [`Dockerfile`](../Dockerfile): `docker build -t rupt
 
 ```sh
 docker run -d --name ruptime-pg -e POSTGRES_PASSWORD=ruptime -p 55432:5432 postgres:18 -c max_connections=300
-for db in agent_api agent_auth agent_domexp agent_engine agent_engine_run agent_monsvc agent_public; do
+for db in agent_api agent_auth agent_domexp agent_engine agent_engine_run agent_import agent_monsvc agent_public; do
   docker exec ruptime-pg psql -U postgres -c "CREATE DATABASE $db"; done
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
@@ -377,8 +379,11 @@ cargo deny check
 ```
 
 - Unit tests sit next to the code (`#[cfg(test)]`); integration tests in each crate's `tests/` run against a real PostgreSQL database, one database per suite.
-- Per-suite overrides: `DATABASE_URL` (api, public), `AUTH_TEST_DATABASE_URL`, `TEST_DATABASE_BASE` (engine), `RUPTIME_TEST_PG` (monitors-svc).
-- Tests marked `#[ignore]` in `monitors-svc` need real Redis, MariaDB, Mosquitto and SFTP servers (see `crates/monitors-svc/tests/services.rs`).
+- Per-suite overrides: `DATABASE_URL` (api, public), `AUTH_TEST_DATABASE_URL`, `TEST_DATABASE_BASE` (engine), `TEST_DATABASE_URL` (import), `RUPTIME_TEST_PG` (monitors-svc).
+- Tests marked `#[ignore]` need real services (see the comments in the tests):
+  - `monitors-svc`: PostgreSQL, Redis, MariaDB (`RUPTIME_TEST_MYSQL`), Mosquitto, SFTP, Docker (`RUPTIME_TEST_DIND_CERTS` for the TLS test) and Chrome.
+  - `import`: MariaDB (`TEST_MYSQL_URL`).
+  - `monitors-net`: the NTLM server in `crates/monitors-net/tests/ntlm_server.py` (`RUPTIME_TEST_NTLM`).
 - Upstream compatibility was checked by replaying 109 requests against upstream ([`port/research/compat-replay.md`](../port/research/compat-replay.md)).
 
 ## Contributing
@@ -404,8 +409,6 @@ Ask questions and report bugs in [issues](https://github.com/arumes31/ruptime/is
 
 MIT, see [`LICENSE`](../LICENSE). Contains code and translations derived from MIT-licensed work, Copyright (c) 2021 Louis Lam; see [`LICENSE-THIRD-PARTY`](../LICENSE-THIRD-PARTY).
 
-[badge-release]: https://img.shields.io/github/v/release/arumes31/ruptime?style=flat-square&labelColor=black&logo=github
-[link-release]: https://github.com/arumes31/ruptime/releases
 [badge-ci]: https://img.shields.io/github/actions/workflow/status/arumes31/ruptime/ci.yml?branch=main&style=flat-square&labelColor=black&logo=githubactions&label=CI
 [link-ci]: https://github.com/arumes31/ruptime/actions/workflows/ci.yml
 [badge-audit]: https://img.shields.io/github/actions/workflow/status/arumes31/ruptime/audit.yml?branch=main&style=flat-square&labelColor=black&logo=rust&label=audit
@@ -415,4 +418,4 @@ MIT, see [`LICENSE`](../LICENSE). Contains code and translations derived from MI
 [badge-license]: https://img.shields.io/badge/license-MIT-blue?style=flat-square&labelColor=black
 [link-license]: ../LICENSE
 [badge-stars]: https://img.shields.io/github/stars/arumes31/ruptime?style=flat-square&labelColor=black&logo=github
-[link-stars]: https://github.com/arumes31/ruptime/stargazers
+[link-stars]: https://github.com/arumes31/ruptime

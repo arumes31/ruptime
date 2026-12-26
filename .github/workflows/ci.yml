@@ -23,13 +23,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Toolchain
         # Installs the rust-toolchain.toml channel with its components and targets (no-op when present).
         run: |
           rustup toolchain install
           rustup show active-toolchain
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # Readiness over TCP: during first start the image runs a socket-only temporary server.
       - name: Postgres for integration tests
         run: |
@@ -49,10 +49,13 @@ jobs:
         run: cargo test --workspace --locked --no-fail-fast
       - name: UI release build (trunk)
         env:
-          TRUNK_VERSION: "0.22.2"
+          TRUNK_VERSION: "0.22.3"
+          TRUNK_SHA256: 755255661b7742c87dcf7f966d71c5b0b36cc45ab937305f3a5d297c46f5e797
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
-          curl -fsSL "https://github.com/trunk-rs/trunk/releases/download/v${TRUNK_VERSION}/trunk-x86_64-unknown-linux-gnu.tar.gz" | tar -xz -C "$RUNNER_TEMP/bin" trunk
+          curl -fsSL -o "$RUNNER_TEMP/trunk.tgz" "https://github.com/trunk-rs/trunk/releases/download/v${TRUNK_VERSION}/trunk-x86_64-unknown-linux-gnu.tar.gz"
+          printf '%s  %s\n' "$TRUNK_SHA256" "$RUNNER_TEMP/trunk.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/trunk.tgz" -C "$RUNNER_TEMP/bin" trunk
           cd crates/web && "$RUNNER_TEMP/bin/trunk" build --release --locked
       - name: Stop Postgres
         if: always()

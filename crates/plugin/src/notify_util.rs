@@ -29,13 +29,29 @@ pub fn extract_address(monitor: Option<&Monitor>) -> String {
         .unwrap_or_default()
 }
 
+/// A monitor URL fit for a public page: as written, but without the login (`user:password@`). Empty
+/// when it is no valid URL and may hold a login.
+pub fn strip_login(u: &str) -> String {
+    match reqwest::Url::parse(u) {
+        Ok(mut url) if !url.username().is_empty() || url.password().is_some() => {
+            let _ = url.set_username("");
+            let _ = url.set_password(None);
+            url.to_string()
+        }
+        Ok(url) if url.has_host() => u.to_string(),
+        _ if u.contains('@') => String::new(),
+        _ => u.to_string(),
+    }
+}
+
 /// A monitor URL fit for notifications and metrics: without userinfo, query or fragment, which may
-/// carry credentials. A value that does not parse as a URL is returned as it is.
+/// carry credentials. A value that is no valid URL is returned as it is, or empty if it may hold a login.
 pub fn redact_url(u: &str) -> String {
     match reqwest::Url::parse(u) {
         // Nothing to strip: keep the text as written (parsing would add a trailing "/").
         Ok(url)
-            if url.username().is_empty()
+            if url.has_host()
+                && url.username().is_empty()
                 && url.password().is_none()
                 && url.query().is_none()
                 && url.fragment().is_none() =>
@@ -49,6 +65,7 @@ pub fn redact_url(u: &str) -> String {
             url.set_fragment(None);
             url.to_string()
         }
+        _ if u.contains('@') => String::new(),
         _ => u.to_string(),
     }
 }
@@ -117,6 +134,11 @@ pub const SENSITIVE_MONITOR_KEYS: &[&str] = &[
     "tlsCert",
     "tlsKey",
     "kafkaProducerSaslOptions",
+    "kafkaProducerSaslUsername",
+    "kafkaProducerSaslPassword",
+    "kafkaProducerSaslAccessKeyId",
+    "kafkaProducerSaslSecretAccessKey",
+    "kafkaProducerSaslSessionToken",
     "rabbitmqUsername",
     "rabbitmqPassword",
     "sshUsername",
@@ -186,6 +208,12 @@ pub fn monitor_json(m: &Monitor) -> Value {
     }
     for k in SENSITIVE_MONITOR_KEYS {
         o.remove(*k);
+    }
+    // node URLs may carry a login; upstream sends them, so they only go when one does
+    if o.get("rabbitmqNodes")
+        .is_some_and(|n| n.to_string().contains('@'))
+    {
+        o.remove("rabbitmqNodes");
     }
     Value::Object(o)
 }
@@ -492,6 +520,24 @@ mod tests {
         assert_eq!(redact_url("https://"), "https://");
         assert_eq!(redact_url("https://example.com"), "https://example.com");
         assert_eq!(redact_url(""), "");
+        for invalid in ["https://user:pw@h.example:99999/x", "user:pw@h.example"] {
+            assert_eq!(redact_url(invalid), "");
+        }
+    }
+
+    #[test]
+    fn strip_login_keeps_the_rest() {
+        assert_eq!(
+            strip_login("https://user:pw@h.example:8443/a?b=c#d"),
+            "https://h.example:8443/a?b=c#d"
+        );
+        assert_eq!(strip_login("https://user@h.example/"), "https://h.example/");
+        for same in ["https://h.example", "https://", ""] {
+            assert_eq!(strip_login(same), same);
+        }
+        for invalid in ["https://user:pw@h.example:99999/x", "user:pw@h.example"] {
+            assert_eq!(strip_login(invalid), "");
+        }
     }
 
     #[test]
@@ -685,6 +731,8 @@ mod tests {
             m.config.insert((*k).into(), json!(format!("SECRET-{k}")));
         }
         m.config.insert("keyword".into(), json!("visible"));
+        m.config
+            .insert("rabbitmqNodes".into(), json!(["https://u:SECRET@mq"]));
         let v = monitor_json(&m);
         assert!(!v.to_string().contains("SECRET"), "{v}");
         assert_eq!(v["includeSensitiveData"], false);

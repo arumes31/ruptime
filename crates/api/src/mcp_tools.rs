@@ -162,7 +162,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     (
         "update_monitor",
-        "Change a monitor: `changes` holds only the fields to change; `config` keys are merged one by one. Use pause_monitor / resume_monitor for `active`; fields use the get_monitor (snake_case) names.",
+        "Change a monitor: `changes` holds only the fields to change; `config` keys are merged one by one. A change of the type, target server, Host header, proxy, browser or location needs the masked secrets again (or \"\"). Use pause_monitor / resume_monitor for `active`; fields use the get_monitor (snake_case) names.",
         || {
             let mut p = id_prop();
             p["changes"] = json!({ "type": "object" });
@@ -322,14 +322,20 @@ async fn run(s: &AppState, tool: &Tool, args: &Value) -> anyhow::Result<Value> {
             // Read-merge-write: serialized so two concurrent patches cannot drop each other's fields.
             static UPDATES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
             let _guard = UPDATES.lock().await;
-            let old = monitors::get_one(&s.db, id).await.map_err(err)?;
-            let mut base = serde_json::to_value(old)?;
-            merge(
-                &password_keys(s),
-                &mut base,
-                args.get("changes")
-                    .ok_or_else(|| anyhow!("`changes` is required"))?,
-            )?;
+            let old = serde_json::to_value(monitors::get_one(&s.db, id).await.map_err(err)?)?;
+            let changes = args
+                .get("changes")
+                .ok_or_else(|| anyhow!("`changes` is required"))?;
+            let secrets = password_keys(s);
+            let mut base = old.clone();
+            merge(&secrets, &mut base, changes)?;
+            let carried = carried_secrets(&secrets, &old, &base, changes);
+            if !carried.is_empty() {
+                bail!(
+                    "This change could send the monitor's stored secrets to another server. Send these values again, or \"\" for a login the monitor no longer needs: {}",
+                    carried.join(", ")
+                );
+            }
             // `active` in changes is ignored: monitors::save never writes it on update.
             let m: Monitor = serde_json::from_value(base)?;
             masked(s, monitors::update(s, id, m).await.map_err(err)?)?
@@ -619,6 +625,8 @@ fn merge(secrets: &[String], base: &mut Value, changes: &Value) -> anyhow::Resul
     for (k, v) in changes {
         match (k.as_str(), base.get_mut(k), v) {
             ("id" | "path_name" | "created_at", _, _) => {}
+            // Copied from get_monitor into a new monitor: stored as is, anyone could guess the push URL.
+            ("push_token", _, v) if v == MASK => {}
             ("config", Some(Value::Object(cfg)), Value::Object(new)) => {
                 for (ck, cv) in new {
                     if !keep(ck, cfg.get(ck), cv) {
@@ -633,6 +641,77 @@ fn merge(secrets: &[String], base: &mut Value, changes: &Value) -> anyhow::Resul
         }
     }
     Ok(())
+}
+
+/// What decides where a check sends its secrets; columns and `config` keys. With `type`, `subtype` and
+/// `location` a check can move to a Globalping probe, which anyone can host.
+const DESTINATIONS: [&str; 14] = [
+    "type",
+    "subtype",
+    "location",
+    "proxy_id",
+    "remote_browser_id",
+    "url",
+    "hostname",
+    "port",
+    "dns_resolve_server",
+    "oauth_token_url",
+    "grpcUrl",
+    "databaseConnectionString",
+    "kafkaProducerBrokers",
+    "rabbitmqNodes",
+];
+
+/// The part of a destination that decides who gets the request: another path of the same server gets the
+/// same secrets anyway. Broker and node lists may be stored as JSON text.
+fn server(v: &Value) -> Value {
+    match v {
+        Value::Array(list) => list.iter().map(server).collect(),
+        Value::String(s) if s.is_empty() => Value::Null,
+        Value::String(s) => match url::Url::parse(s) {
+            Ok(u) if u.origin().is_tuple() => u.origin().ascii_serialization().into(),
+            _ => serde_json::from_str(s)
+                .ok()
+                .filter(Value::is_array)
+                .map_or_else(|| v.clone(), |list| server(&list)),
+        },
+        _ => v.clone(),
+    }
+}
+
+/// Stored secrets an update leaves in place while it changes a destination. The caller only ever saw
+/// them masked, so it must not be able to have them sent to a server of its choice.
+fn carried_secrets(secrets: &[String], old: &Value, new: &Value, changes: &Value) -> Vec<String> {
+    // Behind a shared proxy or CDN the Host header picks the site that gets the request.
+    let hosts = |v: &Value| -> Vec<Value> {
+        let headers = v["config"]["headers"].as_str().unwrap_or_default();
+        serde_json::from_str::<serde_json::Map<String, Value>>(headers)
+            .into_iter()
+            .flatten()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("host"))
+            .map(|(_, v)| v)
+            .collect()
+    };
+    let moved = hosts(old) != hosts(new)
+        || DESTINATIONS.iter().any(|k| {
+            server(&old[k]) != server(&new[k])
+                || server(&old["config"][k]) != server(&new["config"][k])
+        });
+    if !moved {
+        return Vec::new();
+    }
+    let kept = |k: &str, old: &Value, change: Option<&Value>| {
+        sensitive(secrets, k, old) && change.is_none_or(|v| v == MASK)
+    };
+    let url = kept("url", &old["url"], changes.get("url")).then(|| "url".to_owned());
+    old["config"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(k, v)| kept(k, v, changes["config"].get(k.as_str())))
+        .map(|(k, _)| format!("config.{k}"))
+        .chain(url)
+        .collect()
 }
 
 /// Every config key any monitor type declares as a password: after a type change the old type's secret
@@ -659,10 +738,14 @@ const SECRET_WORDS: [&str; 9] = [
 ];
 
 /// A non-empty string that is a password field, has a secret-like key, or carries credentials
-/// (URL userinfo, `password=` / `token=` parameters, Authorization or API-key headers, PEM keys).
+/// (URL userinfo, `password=` / `token=` parameters, Authorization or API-key headers, PEM keys); an
+/// object or list that holds one counts as a whole.
 fn sensitive(secrets: &[String], key: &str, value: &Value) -> bool {
-    let Some(v) = value.as_str().filter(|v| !v.is_empty()) else {
-        return false;
+    let v = match value {
+        Value::Object(o) => return o.iter().any(|(k, v)| sensitive(secrets, k, v)),
+        Value::Array(a) => return a.iter().any(|v| sensitive(secrets, key, v)),
+        Value::String(v) if !v.is_empty() => v,
+        _ => return false,
     };
     let k = key.to_ascii_lowercase();
     let lower = v.to_ascii_lowercase();
@@ -670,6 +753,8 @@ fn sensitive(secrets: &[String], key: &str, value: &Value) -> bool {
     // with a query, fragment or userinfo it stays masked: encoded names and colon-less userinfo escape the value checks.
     let url_key = k.ends_with("url") && !v.contains(['?', '#', '@']);
     secrets.iter().any(|s| s == key)
+        // no form field, but older monitors keep the SASL password in it as JSON text
+        || key == "kafkaProducerSaslOptions"
         || (!url_key && SECRET_WORDS.iter().any(|w| k.contains(w)))
         || SECRET_WORDS
             .iter()
@@ -734,10 +819,94 @@ mod tests {
     }
 
     #[test]
+    fn a_new_target_never_gets_the_masked_secrets() {
+        let secrets = ["basic_auth_pass".to_owned()];
+        let old = json!({ "url": "https://a.example/x", "hostname": null, "config": {
+            "basic_auth_pass": "s3cret", "basic_auth_user": "u" } });
+        let carried = |changes: Value| {
+            let mut new = old.clone();
+            merge(&secrets, &mut new, &changes).unwrap();
+            carried_secrets(&secrets, &old, &new, &changes)
+        };
+        for changes in [
+            json!({ "url": "https://evil.example/x" }),
+            json!({ "url": "http://a.example/x" }),
+            json!({ "hostname": "evil.example" }),
+            json!({ "url": "https://evil.example", "config": { "basic_auth_pass": MASK } }),
+            json!({ "config": { "oauth_token_url": "https://evil.example" } }),
+            json!({ "type": "globalping", "config": { "subtype": "http", "location": "AS1" } }),
+            json!({ "config": { "location": "AS1" } }),
+            json!({ "proxy_id": 2 }),
+            json!({ "config": { "headers": "{\"host\": \"evil.example\"}" } }),
+        ] {
+            assert_eq!(
+                carried(changes.clone()),
+                ["config.basic_auth_pass"],
+                "{changes}"
+            );
+        }
+        for changes in [
+            json!({ "name": "b", "config": { "basic_auth_pass": MASK } }),
+            json!({ "url": "https://a.example/other?x=1", "hostname": "" }),
+            json!({ "config": { "headers": "{\"Accept\": \"text/plain\"}" } }),
+            json!({ "url": "https://b.example", "config": { "basic_auth_pass": "s3cret" } }),
+            json!({ "url": "https://b.example", "config": { "basic_auth_pass": "" } }),
+        ] {
+            assert!(carried(changes.clone()).is_empty(), "{changes}");
+        }
+
+        // a secret inside an address that stays, while another one moves
+        let old = json!({ "url": "https://u:p@a.example/", "config": {
+            "oauth_token_url": "https://a.example/t?client_secret=x" } });
+        let mut new = old.clone();
+        let changes = json!({ "config": { "dns_resolve_server": "evil.example" } });
+        merge(&[], &mut new, &changes).unwrap();
+        assert_eq!(
+            carried_secrets(&[], &old, &new, &changes),
+            ["config.oauth_token_url", "url"]
+        );
+
+        // the same list written in another way
+        for (key, a, b, moved) in [
+            (
+                "kafkaProducerBrokers",
+                json!("[\"b:9092\"]"),
+                json!(["b:9092"]),
+                false,
+            ),
+            (
+                "rabbitmqNodes",
+                json!("[\"https://mq\"]"),
+                json!(["https://mq/"]),
+                false,
+            ),
+            (
+                "rabbitmqNodes",
+                json!(["https://mq"]),
+                json!(["https://evil"]),
+                true,
+            ),
+        ] {
+            let old = json!({ "config": { key: a, "tlsKey": "k" } });
+            let mut new = old.clone();
+            let changes = json!({ "config": { key: b } });
+            merge(&[], &mut new, &changes).unwrap();
+            assert_eq!(
+                !carried_secrets(&[], &old, &new, &changes).is_empty(),
+                moved,
+                "{changes}"
+            );
+        }
+    }
+
+    #[test]
     fn push_token_is_masked_and_kept_on_update() {
         let mut base = json!({ "push_token": "abc123" });
         merge(&[], &mut base, &json!({ "push_token": MASK })).unwrap();
         assert_eq!(base["push_token"], "abc123");
+        let mut new = json!({ "push_token": null });
+        merge(&[], &mut new, &json!({ "push_token": MASK })).unwrap();
+        assert_eq!(new["push_token"], Value::Null, "a token is generated");
         assert!(sensitive(&[], "push_token", &json!("abc123")));
     }
 
@@ -778,6 +947,13 @@ abc"
         assert!(!yes("url", "https://example.com/a@b:c"));
         assert!(!yes("basic_auth_user", "u") && !yes("basic_auth_pass", ""));
         assert!(!sensitive(&secrets, "basic_auth_pass", &json!(5)));
+        // structured values, e.g. the SASL options of an imported Kafka monitor
+        let nested = |k: &str, v: Value| sensitive(&secrets, k, &v);
+        let sasl = json!({"mechanism": "plain", "username": "u", "password": "p"});
+        assert!(yes("kafkaProducerSaslOptions", &sasl.to_string()));
+        assert!(nested("kafkaProducerSaslOptions", sasl));
+        assert!(nested("rabbitmqNodes", json!(["https://u:p@mq.example"])));
+        assert!(!nested("rabbitmqNodes", json!(["https://mq.example"])));
     }
 
     #[test]

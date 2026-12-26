@@ -390,7 +390,7 @@ dialog.modal::backdrop { background: rgba(0, 0, 0, .5); }
 .py-1 { padding-top: .25rem; padding-bottom: .25rem; } .py-2 { padding-top: .5rem; padding-bottom: .5rem; }
 .mb-0 { margin-bottom: 0; } .mb-1 { margin-bottom: .25rem; } .mb-5 { margin-bottom: 3rem; }
 .mt-1 { margin-top: .25rem; } .mt-5 { margin-top: 3rem; }
-.ms-1 { margin-left: .25rem; } .ms-4 { margin-left: 1.5rem; } .me-1 { margin-right: .25rem; } .me-2 { margin-right: .5rem; }
+.ms-4 { margin-left: 1.5rem; } .me-1 { margin-right: .25rem; } .me-2 { margin-right: .5rem; }
 .mx-3 { margin-left: 1rem; margin-right: 1rem; }
 .my-2 { margin-top: .5rem; margin-bottom: .5rem; } .my-3 { margin-top: 1rem; margin-bottom: 1rem; } .my-4 { margin-top: 1.5rem; margin-bottom: 1.5rem; }
 .text-dark { color: #212529; } .bg-light { background: #f8f9fa; color: #212529; }
@@ -424,8 +424,6 @@ h5.settings-subheading { margin-top: 0; padding-top: 1.5rem; border-top: 1px sol
 .list-group-item:last-child { border-bottom: 0; }
 .list-group-item:hover { background: var(--hover); }
 .btn-ghost { background: transparent; border-color: transparent; color: var(--primary-fg); }
-:root[data-theme="dark"] .btn-ghost { color: var(--primary-fg); }
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .btn-ghost { color: var(--primary-fg); } }
 .btn-ghost:hover { background: var(--hover); }
 
 /* status page list (/manage-status-page): compact rows, letter icon, slug pill */
@@ -498,7 +496,6 @@ h5.settings-subheading { margin-top: 0; padding-top: 1.5rem; border-top: 1px sol
 .ping-plot .zoom-select { position: absolute; top: 0; bottom: 0; background: color-mix(in srgb, var(--primary) 18%, transparent); border-inline: 1px solid var(--primary); pointer-events: none; }
 .compare-toggle { font-size: .85rem; color: var(--muted); display: inline-flex; align-items: center; gap: .25rem; cursor: pointer; }
 .compare-toggle.disabled { opacity: .5; cursor: default; }
-.chart-head { flex-wrap: wrap; gap: .5rem; }
 
 /* beat card and certificate path */
 .hp-bar:not(.hp-small) .beat { cursor: pointer; }
@@ -546,7 +543,6 @@ h5.settings-subheading { margin-top: 0; padding-top: 1.5rem; border-top: 1px sol
 .status-pill.st-down { color: var(--down-fg); }
 .status-pill.st-pending, .status-pill.st-maintenance { color: var(--maintenance-fg); }
 .status-pill.st-paused, .status-pill.st-unknown { color: var(--muted); }
-.monitor-item.pinned .monitor-name { font-weight: 600; }
 .pin-mark { color: var(--warning); display: inline-flex; }
 .pin-mark svg { width: 12px; height: 12px; fill: currentColor; }
 .row-actions { position: absolute; top: 4px; right: 6px; display: none; gap: 2px; padding: 2px; background: var(--box); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow); }

@@ -979,10 +979,7 @@ mod tests {
         let (plain, plain_seen) =
             relay(false, vec![list(&recipients[0], 200, &inbox), forged]).await;
         let (authed, authed_seen) = relay(true, vec![list(&recipients[0], 100, &stale)]).await;
-        let dead = {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            format!("ws://{}/", l.local_addr().unwrap())
-        };
+        let dead = "ws://127.0.0.1:1/";
         let c = cfg(json!({
             "relays": format!("{plain}\r\n{authed}\n{dead}\n"),
             "sender": "nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5",
@@ -1008,11 +1005,6 @@ mod tests {
         let c = cfg(json!({"relays": dead, "sender": c["sender"], "recipients": c["recipients"]}));
         let e = Nostr.send(&c, &test_ctx()).await.unwrap_err();
         assert_eq!(e.to_string(), "Failed to connect to any relays.");
-    }
-
-    fn dead_url() -> String {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        format!("ws://{}/", l.local_addr().unwrap())
     }
 
     /// Config for one recipient whose kind-10050 list (served by the configured relay) names `inbox`.
@@ -1048,7 +1040,9 @@ mod tests {
     async fn inbox_relays_are_capped_and_fall_back() {
         let (inbox, inbox_seen) = relay(false, vec![]).await;
         // only the first three entries count, and all three fail: back to the configured relay
-        let urls = [dead_url(), dead_url(), dead_url(), inbox];
+        // (fixed low ports: a port from the system could be handed to another test's relay meanwhile)
+        let dead = |port: u16| format!("ws://127.0.0.1:{port}/");
+        let urls = [dead(1), dead(2), dead(3), inbox];
         let (c, _, plain_seen) = one_recipient(&urls).await;
         assert_eq!(
             send_with(&c, &test_ctx(), |_| true).await.unwrap(),

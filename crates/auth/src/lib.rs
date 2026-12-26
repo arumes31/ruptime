@@ -35,7 +35,8 @@ pub use api_keys::{
     BETTER_AUTH_KEY_PREFIX, KeyAuth, SCOPES, better_auth_key_hash, verify_api_key, verify_key,
 };
 pub use rate_limit::{
-    MESSAGE as RATE_LIMIT_MESSAGE, api_ip_pass, api_key_failed, api_pass, docs_pass,
+    MESSAGE as RATE_LIMIT_MESSAGE, api_ip_pass, api_key_failed, api_pass, client as limit_key,
+    docs_pass,
 };
 
 /// Switches for integration tests (the leak-check mock and the setup window). Not part of the API.

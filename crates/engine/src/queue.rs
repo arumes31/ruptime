@@ -32,7 +32,7 @@ pub(crate) async fn enqueue(
     .bind(monitor_id)
     .bind(beat.id)
     .bind(msg)
-    .bind(format!("{err:#}"))
+    .bind(crate::beat::storable(&format!("{err:#}")))
     .bind(Utc::now() + backoff(1))
     .bind(&beat.msg)
     .bind(beat.notice)
@@ -186,7 +186,7 @@ async fn retry_due(state: &AppState) -> anyhow::Result<()> {
                     "UPDATE notification_queue SET attempts = attempts + 1, last_error = $2, next_try = $3 WHERE id = $1",
                 )
                 .bind(id)
-                .bind(format!("{e:#}"))
+                .bind(crate::beat::storable(&format!("{e:#}")))
                 .bind(Utc::now() + backoff(attempts + 1))
                 .execute(&state.db)
                 .await?;

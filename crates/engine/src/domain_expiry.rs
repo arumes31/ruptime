@@ -383,7 +383,7 @@ async fn send_notifications(
             "expiresOn": expiry,
             "monitorId": monitor.id,
             "monitorName": monitor.name,
-            "monitorTarget": monitor.url.clone().or_else(|| monitor.hostname.clone()),
+            "monitorTarget": monitor.url.as_deref().map(ruptime_plugin::notify_util::redact_url).or_else(|| monitor.hostname.clone()),
         });
         if crate::tls::send_all(state, &notifications, &msg, details).await {
             crate::tls::mark_sent(&state.db, KIND, monitor.id, target).await?;

@@ -1892,6 +1892,8 @@
     "audit-password.change": "Passwort geändert",
     "audit-2fa.enable": "2FA aktiviert",
     "audit-2fa.disable": "2FA deaktiviert",
+    "audit-alert_link.pause": "Monitor aus einer Meldung pausiert",
+    "audit-alert_link.silence": "Monitor aus einer Meldung stummgeschaltet",
     "backupPasswordHint": "Backups enthalten alle gespeicherten Passwörter und Tokens, deshalb fragen Export und Import erneut nach deinem Passwort.",
     "Cannot create file": "Datei kann nicht erstellt werden",
     "Host key fingerprint": "Fingerabdruck des Host-Schlüssels",

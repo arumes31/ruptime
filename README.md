@@ -9,10 +9,10 @@
 
 <div align="center">
 
-[![Release][badge-release]][link-release]
 [![CI][badge-ci]][link-ci]
 [![Security audit][badge-audit]][link-audit]
 [![GHCR][badge-ghcr]][link-ghcr]
+[![Rust 1.100][badge-rust]][link-rust]
 [![License: MIT][badge-license]][link-license]
 [![Stars][badge-stars]][link-stars]
 
@@ -86,7 +86,7 @@ HTTP monitors support basic, bearer, OAuth2 client credentials, NTLM and mTLS au
 - **Maintenance windows** pause alerting: manual, single window, cron, every N days, weekdays or days of the month, each in its own timezone.
 - **Badges and metrics**: SVG badges (`/api/badge/:id/status`, uptime, ping, certificate expiry, …) and a Prometheus endpoint at `/metrics`.
 - **API**: with "API" enabled in Settings → General (off by default), API keys read `/api/info`, `/api/monitors` and `/api/uptime` (every monitor with the host it checks, its last status, ping and 24 h/30 d uptime, for dashboards such as [rdash](https://github.com/arumes31/rdash)); both lists take `limit`, `offset`, `tag`, `type` and `active` (and `status` for `/api/uptime`) and return `total`. The reference is at `/api/docs`.
-- **MCP**: AI assistants connect to the MCP server at `/mcp` (Streamable HTTP, `Authorization: Bearer <API key>`). It has its own switch in Settings → MCP, on by default and independent of the API switch; every request still needs an API key. Each key has its own permissions (REST API read, MCP read, MCP changes; new keys are read-only and expire after 90 days unless you choose otherwise). They can read monitors, their configuration, check results and uptime, and look up monitor types and notification channels. They can also read maintenance windows, status pages and incidents, read monitors and status pages as MCP resources (`ruptime://monitor/{id}`, `ruptime://status-page/{slug}`, …), and use two prompts (`triage_down_monitors`, `uptime_report`). With **Allow changes** switched on as well, they can create, change, pause, resume and delete monitors and maintenance windows, and post and resolve incidents. The tools mask password fields, secret-like keys and credentials in URLs and connection strings. Other free text, such as request bodies, headers or scripts, is returned as stored, so keep secrets out of it when you connect an assistant.
+- **MCP**: AI assistants connect to the MCP server at `/mcp` (Streamable HTTP, `Authorization: Bearer <API key>`). It has its own switch in Settings → MCP, on by default and independent of the API switch; every request still needs an API key. Each key has its own permissions (REST API read, MCP read, MCP changes; new keys are read-only and expire after 90 days unless you choose otherwise). They can read monitors, their configuration, check results and uptime, and look up monitor types and notification channels. They can also read maintenance windows, status pages and incidents, read monitors and status pages as MCP resources (`ruptime://monitor/{id}`, `ruptime://status-page/{slug}`, …), and use two prompts (`triage_down_monitors`, `uptime_report`). With **Allow changes** switched on as well, they can create, change, pause, resume and delete monitors and maintenance windows, and post and resolve incidents. The tools mask password fields, secret-like keys and credentials in URLs and connection strings, and refuse to point a monitor at another server while it keeps masked secrets. Other free text, such as request bodies, headers or scripts, is returned as stored, so keep secrets out of it when you connect an assistant.
 - **Single sign-on**: optional Microsoft Entra ID sign-in gated by an App Role (see [Microsoft Entra ID sign-in](docs/deployment-reference.md#microsoft-entra-id-sign-in)).
 - **Security**: backup export and import (Settings → Backup) ask for your password again and are audited; push tokens are never shown to MCP clients; monitor URLs in notifications and `/metrics` drop credentials and query strings; `/metrics` refuses password logins for accounts with 2FA (use an API key). Also: account lockout after 10 failed logins for one username from one IP (15 minutes), a list of your signed-in devices with "log out", and an audit log (Settings → Audit log) of logins, settings changes, API keys, sessions and changes made through MCP, kept for a year.
 - **Cloudflare Tunnel**: paste a tunnel token in Settings → Reverse Proxy (needs `cloudflared` on the server) to publish ruptime without opening ports.
@@ -136,15 +136,15 @@ Ask questions and report bugs in [issues](https://github.com/arumes31/ruptime/is
 
 MIT, see [`LICENSE`](LICENSE). Contains code and translations derived from MIT-licensed work, Copyright (c) 2021 Louis Lam; see [`LICENSE-THIRD-PARTY`](LICENSE-THIRD-PARTY).
 
-[badge-release]: https://img.shields.io/github/v/release/arumes31/ruptime?style=flat-square&labelColor=black&logo=github
-[link-release]: https://github.com/arumes31/ruptime/releases
 [badge-ci]: https://img.shields.io/github/actions/workflow/status/arumes31/ruptime/ci.yml?branch=main&style=flat-square&labelColor=black&logo=githubactions&label=CI
 [link-ci]: https://github.com/arumes31/ruptime/actions/workflows/ci.yml
 [badge-audit]: https://img.shields.io/github/actions/workflow/status/arumes31/ruptime/audit.yml?branch=main&style=flat-square&labelColor=black&logo=rust&label=audit
 [link-audit]: https://github.com/arumes31/ruptime/actions/workflows/audit.yml
 [badge-ghcr]: https://img.shields.io/badge/ghcr.io-arumes31%2Fruptime-blue?style=flat-square&labelColor=black&logo=docker
 [link-ghcr]: https://github.com/arumes31/ruptime/pkgs/container/ruptime
+[badge-rust]: https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Farumes31%2Fruptime%2Fmain%2Frust-toolchain.toml&query=%24.toolchain.channel&label=Rust&color=orange&style=flat-square&labelColor=black&logo=rust
+[link-rust]: rust-toolchain.toml
 [badge-license]: https://img.shields.io/badge/license-MIT-blue?style=flat-square&labelColor=black
 [link-license]: LICENSE
 [badge-stars]: https://img.shields.io/github/stars/arumes31/ruptime?style=flat-square&labelColor=black&logo=github
-[link-stars]: https://github.com/arumes31/ruptime/stargazers
+[link-stars]: https://github.com/arumes31/ruptime

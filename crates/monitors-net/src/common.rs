@@ -367,7 +367,8 @@ pub async fn oauth_token(
     let expires_at = body
         .get("expires_in")
         .and_then(Value::as_i64)
-        .map(|s| Utc::now() + chrono::Duration::seconds(s));
+        // the server picks this number, and chrono panics when it is out of range
+        .map(|s| Utc::now() + chrono::Duration::seconds(s.clamp(0, 365 * 86_400)));
     let header = format!("{token_type} {token}");
     if let Ok(mut cache) = TOKENS.lock() {
         cache.insert(
@@ -749,6 +750,21 @@ mod tests {
         assert!(!check_status_code(200, &[]));
         assert!(!check_status_code(1000, &codes(&[""])));
         assert!(!check_status_code(200, &codes(&["1-2-3"])));
+    }
+
+    #[tokio::test]
+    async fn oauth_lifetime_out_of_range_does_not_panic() {
+        use crate::http::tests::{ctx, response, serve};
+        let url = serve(|_| {
+            response(
+                "200 OK",
+                r#"{"access_token":"t","expires_in":9223372036854775807}"#,
+            )
+        })
+        .await;
+        let c = ctx("http", "", serde_json::json!({"oauth_token_url": url}));
+        let header = oauth_token(&c.http, &c.monitor, false).await.unwrap();
+        assert_eq!(header, "Bearer t");
     }
 
     #[test]
