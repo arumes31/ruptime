@@ -127,20 +127,7 @@ volumes: { db: {}, data: {} }
 
 Open <http://localhost:3001> and create the first user within 10 minutes of the server start; whoever reaches the setup page first becomes the admin, so do not expose a fresh install. If you miss that window, restart the container. You can also provision the admin up front with `RUPTIME_INITIAL_ADMIN_USERNAME` / `RUPTIME_INITIAL_ADMIN_PASSWORD`, which skips the setup page entirely.
 
-<details>
-<summary>docker run instead of compose</summary>
-
-```sh
-DB_PASSWORD=$(openssl rand -hex 24)
-docker network create ruptime
-docker run -d --name ruptime-db --network ruptime --restart unless-stopped \
-  -e POSTGRES_USER=ruptime -e POSTGRES_DB=ruptime -e POSTGRES_PASSWORD=$DB_PASSWORD \
-  -v ruptime-db:/var/lib/postgresql postgres:18
-docker run -d --name ruptime --network ruptime --restart unless-stopped -p 127.0.0.1:3001:3001 \
-  -e DATABASE_URL=postgres://ruptime:$DB_PASSWORD@ruptime-db:5432/ruptime \
-  -v ruptime-data:/app/data ghcr.io/arumes31/ruptime:latest
-```
-</details>
+For `docker run` instead of Compose, see the [quick start](../README.md#run-the-published-image).
 
 | Tag | Built from |
 |---|---|
