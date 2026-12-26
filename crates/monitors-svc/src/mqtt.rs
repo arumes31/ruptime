@@ -1,9 +1,17 @@
 //! Monitor type `mqtt`. Upstream: server/monitor-types/mqtt.js.
-use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS, SubscribeReasonCode, Transport};
+use futures::future::ready;
+use futures::{SinkExt, StreamExt, TryStreamExt};
+use rumqttc::{
+    AsyncClient, Broker, Event, MqttOptions, Packet, QoS, SubscribeReasonCode, TlsConfiguration,
+    Transport,
+};
 use ruptime_plugin::async_trait::async_trait;
 use ruptime_plugin::ruptime_core::{ConditionVariable, Field, JsonMap, Monitor};
 use ruptime_plugin::{CheckContext, CheckResult, MonitorType};
 use serde_json::Value;
+use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+use tokio_tungstenite::{Connector, connect_async_tls_with_config};
+use tokio_util::io::{CopyToBytes, SinkWriter, StreamReader};
 
 use crate::util::{
     cfg_str, has_conditions, interval_deadline, js_string, jsonata, string_number_var, string_var,
@@ -48,6 +56,34 @@ fn broker(hostname: &str, port: u16, ws_path: &str) -> (Scheme, String) {
     }
 }
 
+/// The MQTT bytes of a WebSocket connection. rumqttc's own WebSocket support takes the pings of a broker or proxy
+/// for MQTT data and then reports a closed connection.
+async fn websocket(
+    url: String,
+    tls: Option<Connector>,
+) -> std::io::Result<impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Sync + Unpin> {
+    let connect = async {
+        let mut request = url.into_client_request()?;
+        let protocol = tokio_tungstenite::tungstenite::http::HeaderValue::from_static("mqtt");
+        request
+            .headers_mut()
+            .insert("sec-websocket-protocol", protocol);
+        connect_async_tls_with_config(request, None, true, tls).await
+    };
+    let (ws, _) = connect.await.map_err(std::io::Error::other)?;
+    let (sink, stream) = ws.split();
+    let data = stream
+        .map_err(std::io::Error::other)
+        .try_filter_map(|m| ready(Ok(matches!(m, Message::Binary(_)).then(|| m.into_data()))));
+    let sink = sink
+        .sink_map_err(std::io::Error::other)
+        .with(|b| ready(Ok::<_, std::io::Error>(Message::Binary(b))));
+    Ok(tokio::io::join(
+        StreamReader::new(data),
+        SinkWriter::new(CopyToBytes::new(sink)),
+    ))
+}
+
 /// Connect, subscribe and wait for the first message: (topic, payload).
 async fn receive(m: &Monitor, topic: &str) -> anyhow::Result<(String, String)> {
     let port = m
@@ -60,24 +96,31 @@ async fn receive(m: &Monitor, topic: &str) -> anyhow::Result<(String, String)> {
         &cfg_str(m, "mqttWebsocketPath"),
     );
     let client_id = format!("ruptime_{:08x}", rand::random::<u32>());
-    let mut opts = MqttOptions::new(client_id, addr, port);
-    let (user, pass) = (cfg_str(m, "mqttUsername"), cfg_str(m, "mqttPassword"));
-    if !user.is_empty() || !pass.is_empty() {
-        opts.set_credentials(user, pass);
-    }
+    let mut opts = MqttOptions::new(client_id, Broker::tcp(addr.clone(), port));
     match scheme {
         Scheme::Tcp => {}
         Scheme::Tls => {
-            opts.set_transport(Transport::tls_with_default_config());
+            opts.set_transport(Transport::try_tls_with_default_config()?);
         }
-        Scheme::Ws => {
-            opts.set_transport(Transport::ws());
-        }
-        Scheme::Wss => {
-            opts.set_transport(Transport::wss_with_default_config());
+        Scheme::Ws | Scheme::Wss => {
+            let tls = if scheme == Scheme::Wss
+                && let TlsConfiguration::Rustls(tls) = TlsConfiguration::try_default_rustls()?
+            {
+                Some(Connector::Rustls(tls))
+            } else {
+                None
+            };
+            opts.set_socket_connector(move |_, _| websocket(addr.clone(), tls.clone()));
         }
     }
-    let (client, mut events) = AsyncClient::new(opts, 10);
+    let (user, pass) = (cfg_str(m, "mqttUsername"), cfg_str(m, "mqttPassword"));
+    // A token as the user name has no password; an empty one is something else to the broker.
+    if !pass.is_empty() {
+        opts.set_credentials(user, pass);
+    } else if !user.is_empty() {
+        opts.set_username(user);
+    }
+    let (client, mut events) = AsyncClient::builder(opts).capacity(10).build();
     let wait = async {
         loop {
             match events.poll().await? {
@@ -97,7 +140,7 @@ async fn receive(m: &Monitor, topic: &str) -> anyhow::Result<(String, String)> {
                 }
                 Event::Incoming(Packet::Publish(p)) => {
                     return Ok::<_, anyhow::Error>((
-                        p.topic.clone(),
+                        String::from_utf8_lossy(&p.topic).into_owned(),
                         String::from_utf8_lossy(&p.payload).into_owned(),
                     ));
                 }

@@ -167,15 +167,16 @@ async fn redis_ping() {
 
 /// Publish a retained message so the monitor receives it right after subscribing.
 async fn publish_retained(topic: &str, payload: &str) {
-    let opts =
-        rumqttc::MqttOptions::new(format!("pub-{}", rand::random::<u32>()), "127.0.0.1", 51883);
-    let (client, mut ev) = rumqttc::AsyncClient::new(opts, 10);
+    let opts = rumqttc::MqttOptions::new(
+        format!("pub-{}", rand::random::<u32>()),
+        rumqttc::Broker::tcp("127.0.0.1", 51883),
+    );
+    let (client, mut ev) = rumqttc::AsyncClient::builder(opts).build();
     client
         .publish(
             topic,
-            rumqttc::QoS::AtLeastOnce,
-            true,
             payload.as_bytes().to_vec(),
+            rumqttc::PublishOptions::at_least_once().retained(),
         )
         .await
         .unwrap();
@@ -310,6 +311,57 @@ async fn tls_paths_error_instead_of_panicking() {
             .await
             .is_err()
     );
+}
+
+/// A broker behind a proxy that keeps the WebSocket alive with pings: they are no MQTT data.
+#[tokio::test]
+async fn mqtt_over_websocket_ignores_pings() {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{Message, handshake::server};
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let broker = tokio::spawn(async move {
+        let (s, _) = l.accept().await.unwrap();
+        let mqtt = |r: &server::Request, mut res: server::Response| {
+            assert_eq!(r.uri().path(), "/mqtt");
+            let name = "sec-websocket-protocol";
+            res.headers_mut().insert(name, r.headers()[name].clone());
+            Ok(res)
+        };
+        let mut ws = tokio_tungstenite::accept_hdr_async(s, mqtt).await.unwrap();
+        let connect = ws.next().await.unwrap().unwrap().into_data();
+        // Flags of the CONNECT packet: clean session and a user name, no password.
+        assert_eq!(connect[9], 0b1000_0010);
+        ws.send(Message::Ping(Default::default())).await.unwrap();
+        ws.send(Message::binary(vec![0x20, 2, 0, 0])).await.unwrap();
+        let subscribe = loop {
+            if let Message::Binary(b) = ws.next().await.unwrap().unwrap() {
+                break b;
+            }
+        };
+        ws.send(Message::Ping("alive".into())).await.unwrap();
+        ws.send(Message::binary(vec![
+            0x90,
+            3,
+            subscribe[2],
+            subscribe[3],
+            0,
+        ]))
+        .await
+        .unwrap();
+        ws.send(Message::Ping(Default::default())).await.unwrap();
+        ws.send(Message::binary(b"\x30\x05\x00\x01tup".to_vec()))
+            .await
+            .unwrap();
+        while ws.next().await.is_some_and(|m| m.is_ok()) {}
+    });
+    let config = json!({"mqttTopic": "t", "mqttWebsocketPath": "mqtt", "mqttUsername": "token"});
+    let mut c = ctx("mqtt", config, json!([]));
+    c.monitor.hostname = Some("ws://127.0.0.1".into());
+    c.monitor.port = Some(i32::from(port));
+    let r = Mqtt.check(&c).await.unwrap();
+    assert_eq!(r.msg, "Topic: t; Message: up");
+    broker.abort();
 }
 
 fn docker_ctx(container: &str) -> CheckContext {

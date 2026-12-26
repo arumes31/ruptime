@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use ruptime_plugin::Notifier;
 
+mod dkim;
 pub mod mail;
 pub mod openwa;
 pub mod opsgenie;

@@ -16,11 +16,13 @@ url = { workspace = true }
 tracing = { workspace = true }
 sqlx = { workspace = true, features = ["mysql"] }
 tiberius = { version = "0.13.0", default-features = false, features = ["rustls", "tds73", "chrono"] }
-tokio-util = { version = "0.7.20", features = ["compat"] }
+tokio-util = { version = "0.7.20", features = ["compat", "io"] }
 mongodb = "3.11.0"
 jsonata-core = { workspace = true }
 redis = { version = "1.8.5", default-features = false, features = ["tokio-comp", "tokio-rustls-comp", "tls-rustls-insecure"] }
-rumqttc = { version = "0.25.1", features = ["websocket"] }
+# The maintained fork of rumqttc: upstream's last release pins a rustls-webpki with known vulnerabilities.
+rumqttc = { package = "rumqttc-v4-next", version = "0.35.0" }
+tokio-tungstenite = { workspace = true }
 md-5 = "0.11.0"
 rand = { workspace = true }
 futures = { workspace = true }
@@ -40,9 +42,6 @@ chromiumoxide = "0.9.1"
 # Has to be the 0.x version chromiumoxide uses, or the feature lands on a second, unused copy.
 async-tungstenite = { version = "0.32", default-features = false, features = ["tokio-rustls-webpki-roots"] }
 oracle = { version = "0.6.3", optional = true }
-
-[dev-dependencies]
-tokio-tungstenite = { workspace = true }
 
 [features]
 oracle = ["dep:oracle"]
