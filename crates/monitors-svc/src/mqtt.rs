@@ -1,5 +1,7 @@
 //! Monitor type `mqtt`. Upstream: server/monitor-types/mqtt.js.
-use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS, SubscribeReasonCode, Transport};
+use rumqttc::{
+    AsyncClient, Broker, Event, MqttOptions, Packet, QoS, SubscribeReasonCode, Transport,
+};
 use ruptime_plugin::async_trait::async_trait;
 use ruptime_plugin::ruptime_core::{ConditionVariable, Field, JsonMap, Monitor};
 use ruptime_plugin::{CheckContext, CheckResult, MonitorType};
@@ -60,24 +62,21 @@ async fn receive(m: &Monitor, topic: &str) -> anyhow::Result<(String, String)> {
         &cfg_str(m, "mqttWebsocketPath"),
     );
     let client_id = format!("ruptime_{:08x}", rand::random::<u32>());
-    let mut opts = MqttOptions::new(client_id, addr, port);
+    let mut opts = match scheme {
+        Scheme::Tcp => MqttOptions::new(client_id, Broker::tcp(addr, port)),
+        Scheme::Tls => {
+            let mut opts = MqttOptions::new(client_id, Broker::tcp(addr, port));
+            opts.set_transport(Transport::try_tls_with_default_config()?);
+            opts
+        }
+        Scheme::Ws => MqttOptions::new(client_id, Broker::websocket(addr)?),
+        Scheme::Wss => MqttOptions::try_websocket_with_default_tls(client_id, addr)?,
+    };
     let (user, pass) = (cfg_str(m, "mqttUsername"), cfg_str(m, "mqttPassword"));
     if !user.is_empty() || !pass.is_empty() {
         opts.set_credentials(user, pass);
     }
-    match scheme {
-        Scheme::Tcp => {}
-        Scheme::Tls => {
-            opts.set_transport(Transport::tls_with_default_config());
-        }
-        Scheme::Ws => {
-            opts.set_transport(Transport::ws());
-        }
-        Scheme::Wss => {
-            opts.set_transport(Transport::wss_with_default_config());
-        }
-    }
-    let (client, mut events) = AsyncClient::new(opts, 10);
+    let (client, mut events) = AsyncClient::builder(opts).capacity(10).build();
     let wait = async {
         loop {
             match events.poll().await? {
@@ -97,7 +96,7 @@ async fn receive(m: &Monitor, topic: &str) -> anyhow::Result<(String, String)> {
                 }
                 Event::Incoming(Packet::Publish(p)) => {
                     return Ok::<_, anyhow::Error>((
-                        p.topic.clone(),
+                        String::from_utf8_lossy(&p.topic).into_owned(),
                         String::from_utf8_lossy(&p.payload).into_owned(),
                     ));
                 }

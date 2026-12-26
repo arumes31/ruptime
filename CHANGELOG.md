@@ -29,6 +29,7 @@ All notable changes are recorded here. The format follows [Keep a Changelog](htt
 - A monitor keeps its beat and its DOWN alert when the target answers with NUL characters, and is reported DOWN instead of silently stopping when its check crashes; beat messages are cut to 10000 characters and SMTP replies to 64 KiB.
 
 ### Security
+- Known vulnerabilities in dependencies are gone: MQTT monitors use the maintained `rumqttc-v4-next` instead of `rumqttc` (rustls-webpki 0.102), and DKIM signatures of the SMTP notification no longer need `rsa` 0.9 (Marvin attack, RUSTSEC-2023-0071).
 - Password and 2FA re-checks of signed-in users are rate limited, 2FA codes used to enable or disable 2FA cannot be replayed, enabling 2FA signs out other sessions, logout refuses cross-site requests, and API keys on the OpenAPI and docs pages go through the API rate limit and scope check.
 - SFTP host key pinning, no push tokens over MCP, password re-check and audit for backups, redacted monitor URLs, security headers, 2FA-safe `/metrics`.
 - MCP: secrets inside structured settings (imported Kafka SASL options, RabbitMQ node URLs) are masked, and a monitor cannot be pointed at another server, proxy or probe while it keeps masked secrets. A push monitor copied through MCP gets its own token; if one still has the push URL `/api/push/********`, reset its token.

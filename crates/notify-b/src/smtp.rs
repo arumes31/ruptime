@@ -1,10 +1,6 @@
 //! Notification provider `smtp`. Upstream: server/notification-providers/smtp.js (nodemailer).
 //! lettre over rustls: `smtpSecure` = implicit TLS, otherwise opportunistic STARTTLS, or plaintext
-//! when `smtpIgnoreSTARTTLS` is set. DKIM signing via lettre (RSA, sha256, relaxed/relaxed).
-use lettre::message::dkim::{
-    DkimCanonicalization, DkimCanonicalizationType, DkimConfig, DkimSigningAlgorithm,
-    DkimSigningKey,
-};
+//! when `smtpIgnoreSTARTTLS` is set. DKIM signing in `dkim.rs` (RSA, sha256, relaxed/relaxed).
 use lettre::message::header::{self, ContentType, HeaderName, HeaderValue};
 use lettre::message::{Attachment, Mailbox, Mailboxes, MultiPart, SinglePart};
 use lettre::transport::smtp::authentication::Credentials;
@@ -15,6 +11,8 @@ use ruptime_plugin::notify_util::{SENT, cfg_bool, cfg_opt, cfg_str, render_templ
 use ruptime_plugin::ruptime_core::{Field, JsonMap};
 use ruptime_plugin::{Notifier, NotifyContext};
 use serde_json::Value;
+
+use crate::dkim::{self, Dkim};
 
 pub struct Smtp;
 
@@ -38,22 +36,16 @@ fn mailboxes(raw: &str, what: &str) -> anyhow::Result<Option<Mailboxes>> {
         .map_err(|e| anyhow::anyhow!("Invalid {what} address: {e}"))
 }
 
-/// nodemailer accepts PKCS#8 (`BEGIN PRIVATE KEY`) and PKCS#1 (`BEGIN RSA PRIVATE KEY`); lettre only PKCS#1.
-fn dkim_key(pem: &str) -> anyhow::Result<DkimSigningKey> {
-    use rsa::pkcs1::EncodeRsaPrivateKey;
+/// nodemailer accepts PKCS#8 (`BEGIN PRIVATE KEY`) and PKCS#1 (`BEGIN RSA PRIVATE KEY`).
+fn dkim_key(pem: &str) -> anyhow::Result<rsa::PrivateKey> {
+    use rsa::pkcs1::DecodeRsaPrivateKey;
     use rsa::pkcs8::DecodePrivateKey;
-    let pkcs1 = match rsa::PrivateKey::from_pkcs8_pem(pem.trim()) {
-        Ok(k) => k
-            .to_pkcs1_pem(rsa::pkcs8::LineEnding::LF)
-            .map_err(|e| anyhow::anyhow!("DKIM private key: {e}"))?
-            .to_string(),
-        Err(_) => pem.trim().to_string(),
-    };
-    DkimSigningKey::new(&pkcs1, DkimSigningAlgorithm::Rsa)
+    rsa::PrivateKey::from_pkcs8_pem(pem.trim())
+        .or_else(|_| rsa::PrivateKey::from_pkcs1_pem(pem.trim()))
         .map_err(|e| anyhow::anyhow!("DKIM private key: {e}"))
 }
 
-fn dkim_config(config: &JsonMap, domain: String) -> anyhow::Result<DkimConfig> {
+fn dkim_config(config: &JsonMap, domain: String) -> anyhow::Result<Dkim> {
     let names =
         cfg_opt(config, "smtpDkimheaderFieldNames").unwrap_or_else(|| DKIM_DEFAULT_HEADERS.into());
     let skip: Vec<String> = cfg_str(config, "smtpDkimskipFields")
@@ -67,25 +59,22 @@ fn dkim_config(config: &JsonMap, domain: String) -> anyhow::Result<DkimConfig> {
         .filter(|n| !n.is_empty() && !skip.contains(&n.to_lowercase()))
         .map(|n| {
             HeaderName::new_from_ascii(n.to_string())
+                .map(|_| n.to_ascii_lowercase())
                 .map_err(|e| anyhow::anyhow!("DKIM header {n}: {e}"))
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
-    // lettre signs with sha256 only (rsa-sha256); nodemailer's other `hashAlgo` values fall back to it
+    // Only rsa-sha256 is supported; nodemailer's other `hashAlgo` values fall back to it
     if let Some(algo) = cfg_opt(config, "smtpDkimHashAlgo")
         && !algo.eq_ignore_ascii_case("sha256")
     {
         tracing::warn!("DKIM hash algorithm {algo} is not supported, signing with sha256");
     }
-    Ok(DkimConfig::new(
-        cfg_str(config, "smtpDkimKeySelector"),
+    Ok(Dkim {
+        selector: cfg_str(config, "smtpDkimKeySelector"),
         domain,
-        dkim_key(&cfg_str(config, "smtpDkimPrivateKey"))?,
+        key: dkim_key(&cfg_str(config, "smtpDkimPrivateKey"))?,
         headers,
-        DkimCanonicalization {
-            header: DkimCanonicalizationType::Relaxed,
-            body: DkimCanonicalizationType::Relaxed,
-        },
-    ))
+    })
 }
 
 #[async_trait]
@@ -257,7 +246,8 @@ impl Notifier for Smtp {
         };
 
         if let Some(domain) = cfg_opt(config, "smtpDkimDomain") {
-            message.sign(&dkim_config(config, domain)?);
+            let now = chrono::Utc::now().timestamp();
+            dkim::sign(&mut message, &dkim_config(config, domain)?, now)?;
         }
 
         let port = match config.get("smtpPort") {
@@ -512,6 +502,32 @@ iKsHud4CVUxQea4HhIm19KAcKcHktDZSAMqSt4LzZi18o1kApTQbELraIojg542J
             .to_string();
         assert!(dkim_key(&pkcs1).is_ok());
         assert!(dkim_key("garbage").is_err());
+    }
+
+    /// Signed by lettre 0.11.26 (feature `dkim`) with the same key, message and time.
+    #[test]
+    fn dkim_signature_matches_a_known_answer() {
+        let mut m = Message::builder()
+            .from("ruptime <ruptime@example.com>".parse().unwrap())
+            .to("user@example.com".parse().unwrap())
+            .date(std::time::UNIX_EPOCH)
+            .subject("[web]  \u{1F534} Down: a subject that is long enough to be folded over more than one line")
+            .body("first   line \t \r\n\r\n second\tline  \r\n\r\n\r\n".to_string())
+            .unwrap();
+        let config = cfg(
+            json!({"smtpDkimKeySelector": "2017", "smtpDkimPrivateKey": TEST_KEY,
+            "smtpDkimheaderFieldNames": "From:Sender:Subject:Date:To"}),
+        );
+        let dkim = dkim_config(&config, "example.com".into()).unwrap();
+        dkim::sign(&mut m, &dkim, 1_798_269_662).unwrap();
+        assert_eq!(
+            m.headers().get_raw("DKIM-Signature"),
+            Some(
+                "v=1; a=rsa-sha256; d=example.com; s=2017; c=relaxed/relaxed; q=dns/txt; t=1798269662; \
+                 h=from:sender:subject:date:to; bh=as/aqbVk6Eb6wXIhKrKcvCFcYnK0SbfgHaTDk4QM8Xk=; \
+                 b=GxNFSBxgbkRQkZE9j8rU0vBA9pZ47EKUyiM/Lcy6Ex9hl+4AJv5bnp0Q4SSWOHbGpXE42yZVax7eULBsji8idMnd1ZACONILlTccB0z6477Sryaa5ny0E/frGIa/BpepmUdvH31iF/cCD8yl5qwH84DYZmNO7pqHHEKuwB5aRs0="
+            )
+        );
     }
 
     #[tokio::test]

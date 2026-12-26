@@ -167,15 +167,16 @@ async fn redis_ping() {
 
 /// Publish a retained message so the monitor receives it right after subscribing.
 async fn publish_retained(topic: &str, payload: &str) {
-    let opts =
-        rumqttc::MqttOptions::new(format!("pub-{}", rand::random::<u32>()), "127.0.0.1", 51883);
-    let (client, mut ev) = rumqttc::AsyncClient::new(opts, 10);
+    let opts = rumqttc::MqttOptions::new(
+        format!("pub-{}", rand::random::<u32>()),
+        rumqttc::Broker::tcp("127.0.0.1", 51883),
+    );
+    let (client, mut ev) = rumqttc::AsyncClient::builder(opts).build();
     client
         .publish(
             topic,
-            rumqttc::QoS::AtLeastOnce,
-            true,
             payload.as_bytes().to_vec(),
+            rumqttc::PublishOptions::at_least_once().retained(),
         )
         .await
         .unwrap();

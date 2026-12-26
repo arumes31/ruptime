@@ -21,9 +21,10 @@
 </head>
 <body>
 <main id="app"></main>
+<script type="application/json" id="openapi">/*OPENAPI*/null</script>
 <script>
 (function () {
-  var doc = /*OPENAPI*/null;
+  var doc = JSON.parse(document.getElementById("openapi").textContent);
   if (!doc || !doc.info || !doc.paths) return;
   var app = document.getElementById("app");
   function el(tag, text, cls) {
