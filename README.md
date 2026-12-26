@@ -46,16 +46,37 @@ ruptime watches your websites, services and servers, tells you when something go
 - Docker (or Rust 1.100 with the `wasm32-unknown-unknown` target and trunk to build from source)
 - PostgreSQL 18 (the examples start one)
 
-### Run with Docker
+### Run the published image
 
-The image is `ghcr.io/arumes31/ruptime` (multi-arch: `linux/amd64` and `linux/arm64`). Download [`docker-compose.yml`](docker-compose.yml) and [`.env.example`](.env.example), then:
+`ghcr.io/arumes31/ruptime` is public and multi-arch (`linux/amd64` and `linux/arm64`). Start it with a PostgreSQL container, in a Linux or macOS terminal, WSL or Git Bash (not PowerShell):
 
 ```sh
-cp .env.example .env && sed -i.bak "s/^DB_PASSWORD=.*/DB_PASSWORD=$(openssl rand -hex 24)/" .env && rm .env.bak
-docker compose up -d
+DB_PASSWORD=$(openssl rand -hex 24)
+docker network create ruptime
+docker run -d --name ruptime-db --network ruptime --restart unless-stopped \
+  -e POSTGRES_USER=ruptime -e POSTGRES_DB=ruptime -e POSTGRES_PASSWORD=$DB_PASSWORD \
+  -v ruptime-db:/var/lib/postgresql postgres:18
+docker run -d --name ruptime --network ruptime --restart unless-stopped -p 127.0.0.1:3001:3001 \
+  -e DATABASE_URL=postgres://ruptime:$DB_PASSWORD@ruptime-db:5432/ruptime \
+  -v ruptime-data:/app/data ghcr.io/arumes31/ruptime:latest
 ```
 
-Open <http://localhost:3001> and create the first user within ten minutes of server start. Keep a fresh instance bound to localhost until the first administrator exists, or set both initial-administrator variables before starting. See [the full Docker setup](docs/deployment-reference.md#run-with-docker).
+### Or with Docker Compose
+
+Better for a permanent installation: the database password stays in `.env`, and `docker compose pull && docker compose up -d` updates ruptime ([back up the database](docs/deployment-reference.md#run-with-docker) first). If you ran the commands above, remove those containers with `docker rm -f ruptime ruptime-db`; monitors you created there are not carried over.
+
+This downloads [`docker-compose.yml`](docker-compose.yml), which uses the same image:
+
+```sh
+mkdir ruptime && cd ruptime \
+  && curl -fsSLO https://raw.githubusercontent.com/arumes31/ruptime/main/docker-compose.yml \
+  && echo "DB_PASSWORD=$(openssl rand -hex 24)" > .env \
+  && docker compose up -d
+```
+
+### First login
+
+Open <http://localhost:3001> and create the first user within ten minutes of server start. Keep a fresh instance bound to localhost until the first administrator exists. To skip the setup page, set `RUPTIME_INITIAL_ADMIN_USERNAME` and `RUPTIME_INITIAL_ADMIN_PASSWORD` before the first start (with Compose in `.env`). See [the full Docker setup](docs/deployment-reference.md#run-with-docker).
 
 ## Key features
 
@@ -108,7 +129,7 @@ Monitor tasks check your endpoints and record heartbeats in PostgreSQL. The engi
 
 ## Installation and operations
 
-- [Inline Compose example](docs/deployment-reference.md#run-with-docker) and [standalone Docker on the same network](docs/deployment-reference.md#run-with-docker).
+- [Inline Compose example, image tags and updates](docs/deployment-reference.md#run-with-docker).
 - [Configuration, reverse proxy, and migration from upstream](docs/deployment-reference.md#configuration).
 - [Backup and restore](docs/deployment-reference.md#run-with-docker): back up the database before pulling an update. The Settings export covers configuration, not monitor history.
 - [Project architecture](docs/deployment-reference.md#project-architecture), [development and tests](docs/deployment-reference.md#development-workflow), and [documentation index](docs/README.md).

@@ -81,12 +81,7 @@ ruptime watches your websites, services and servers, tells you when something go
 
 ### Run with Docker
 
-The image is `ghcr.io/arumes31/ruptime` (multi-arch: `linux/amd64` and `linux/arm64`). Download [`docker-compose.yml`](../docker-compose.yml) and [`.env.example`](../.env.example), then:
-
-```sh
-cp .env.example .env && sed -i.bak "s/^DB_PASSWORD=.*/DB_PASSWORD=$(openssl rand -hex 24)/" .env && rm .env.bak
-docker compose up -d
-```
+The image is `ghcr.io/arumes31/ruptime` (multi-arch: `linux/amd64` and `linux/arm64`). The [quick start](../README.md#quick-start) has the commands for `docker run` and Docker Compose. The Compose file reads its settings from `.env`; [`.env.example`](../.env.example) lists them. Do not change `DB_PASSWORD` after the first start: the database keeps the old one.
 
 <details>
 <summary>docker-compose.yml</summary>
@@ -126,21 +121,6 @@ volumes: { db: {}, data: {} }
 </details>
 
 Open <http://localhost:3001> and create the first user within 10 minutes of the server start; whoever reaches the setup page first becomes the admin, so do not expose a fresh install. If you miss that window, restart the container. You can also provision the admin up front with `RUPTIME_INITIAL_ADMIN_USERNAME` / `RUPTIME_INITIAL_ADMIN_PASSWORD`, which skips the setup page entirely.
-
-<details>
-<summary>docker run instead of compose</summary>
-
-```sh
-DB_PASSWORD=$(openssl rand -hex 24)
-docker network create ruptime
-docker run -d --name ruptime-db --network ruptime --restart unless-stopped \
-  -e POSTGRES_USER=ruptime -e POSTGRES_DB=ruptime -e POSTGRES_PASSWORD=$DB_PASSWORD \
-  -v ruptime-db:/var/lib/postgresql postgres:18
-docker run -d --name ruptime --network ruptime --restart unless-stopped -p 127.0.0.1:3001:3001 \
-  -e DATABASE_URL=postgres://ruptime:$DB_PASSWORD@ruptime-db:5432/ruptime \
-  -v ruptime-data:/app/data ghcr.io/arumes31/ruptime:latest
-```
-</details>
 
 | Tag | Built from |
 |---|---|
