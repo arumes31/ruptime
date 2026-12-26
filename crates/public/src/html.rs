@@ -309,7 +309,7 @@ fn analytics_policy(index: &str, cfg: &StatusPage) -> String {
     let json = |v: serde_json::Value| script_safe(&v.to_string());
     format!(
         r#"<script>(function () {{
-var slug = (/^\/status\/([\w-]+)/.exec(location.pathname) || [0, {slug}])[1], page = '/api/status-page/';
+var slug = (/^\/status\/([\w-]+)/.exec(unescape(location.pathname)) || [0, {slug}])[1], page = '/api/status-page/';
 var own = {wasm}.concat('/api/auth/status', '/api/entry-page', page + slug, page + 'heartbeat/' + slug, page + slug + '/incident-history');
 var stored;
 try {{ stored = localStorage.getItem('locale'); }} catch (e) {{}}

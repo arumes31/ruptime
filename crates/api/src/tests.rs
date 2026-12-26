@@ -1947,13 +1947,18 @@ async fn revision3_monitor_routes() {
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(res.headers()["content-type"], "image/png");
     assert_eq!(res.headers()["cache-control"], "no-store");
-    let img = Request::builder()
-        .uri(&uri)
-        .header("sec-fetch-dest", "image")
-        .body(Body::empty())
-        .expect("req");
-    let res = app.clone().oneshot(img).await.expect("res");
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    for (name, value) in [
+        ("sec-fetch-dest", "image"),
+        ("accept", "image/avif,image/webp,*/*;q=0.8"),
+    ] {
+        let img = Request::builder()
+            .uri(&uri)
+            .header(name, value)
+            .body(Body::empty())
+            .expect("req");
+        let res = app.clone().oneshot(img).await.expect("res");
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    }
     let _ = std::fs::remove_dir_all(&dir);
 
     // Tags: assign to exactly these monitors; existing values stay.

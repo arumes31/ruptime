@@ -479,20 +479,12 @@ fn Details(id: i64) -> impl IntoView {
         let time = last.get().map(|b| b.time.timestamp_millis()).unwrap_or(0);
         Some(format!("/api/monitors/{id}/screenshot?time={time}"))
     });
-    let screenshot_url = LocalResource::new(move || {
+    let screenshot_image = LocalResource::new(move || {
         let path = screenshot_path.get();
-        async move { api::image_url(&path?).await }
+        async move { api::image(&path?).await }
     });
-    let screenshot = move || screenshot_url.get().flatten();
-    let revoke = |url: Option<String>| url.map(|u| web_sys::Url::revoke_object_url(&u));
-    Effect::new(move |old: Option<Option<String>>| {
-        let new = screenshot();
-        revoke(old.flatten().filter(|u| new.as_ref() != Some(u)));
-        new
-    });
-    on_cleanup(move || {
-        revoke(screenshot_url.try_get_untracked().flatten().flatten());
-    });
+    let screenshot =
+        move || screenshot_image.with(|i| i.as_ref()?.as_ref().map(|image| image.0.clone()));
     // Latest saved response body (monitor option "save response"): newest live beat first, then the events page.
     let saved_response = move || {
         beats

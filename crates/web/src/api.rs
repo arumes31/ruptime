@@ -41,12 +41,22 @@ pub async fn get<T: DeserializeOwned>(path: &str) -> Result<T, String> {
     finish(Request::get(path).send().await).await
 }
 
-/// An image as an object URL, `None` when it cannot be loaded. The caller revokes the URL.
-pub async fn image_url(path: &str) -> Option<String> {
+/// An object URL that is valid as long as this value lives.
+pub struct ImageUrl(pub String);
+
+impl Drop for ImageUrl {
+    fn drop(&mut self) {
+        let _ = web_sys::Url::revoke_object_url(&self.0);
+    }
+}
+
+/// Loads an image with fetch; `None` when that fails.
+pub async fn image(path: &str) -> Option<ImageUrl> {
     let r = Request::get(path).send().await.ok().filter(Response::ok)?;
     let bytes = js_sys::Uint8Array::from(r.binary().await.ok()?.as_slice());
     let blob = web_sys::Blob::new_with_u8_array_sequence(&js_sys::Array::of1(&bytes)).ok()?;
-    web_sys::Url::create_object_url_with_blob(&blob).ok()
+    let url = web_sys::Url::create_object_url_with_blob(&blob).ok()?;
+    Some(ImageUrl(url))
 }
 
 pub async fn post<B: Serialize, T: DeserializeOwned>(path: &str, body: &B) -> Result<T, String> {

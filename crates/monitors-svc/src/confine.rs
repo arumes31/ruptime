@@ -41,6 +41,9 @@ pub fn run_if_requested() -> anyhow::Result<()> {
     let (Some(exe), Some(dir)) = (std::env::var_os(EXE), std::env::var_os(DIR)) else {
         return Ok(());
     };
+    // Google Chrome is a link into /opt, and start scripts look for the browser next to themselves.
+    // A plain name such as `chromium` stays as it is and is found through PATH.
+    let exe = std::fs::canonicalize(&exe).unwrap_or_else(|_| exe.into());
     let read = AccessFs::from_read(FEATURES);
     let all = AccessFs::from_all(FEATURES);
     // Paths that do not exist are skipped. Under /proc, Landlock hides the memory and environment of the server.
@@ -59,12 +62,7 @@ pub fn run_if_requested() -> anyhow::Result<()> {
         .scope(Scope::from_all(FEATURES))?
         .create()?
         .add_rules(path_beneath_rules(system, read))?
-        .add_rules(path_beneath_rules(Path::new(&exe).parent(), read))?
-        // Google Chrome is a link into /opt.
-        .add_rules(path_beneath_rules(
-            std::fs::canonicalize(&exe)?.parent(),
-            read,
-        ))?
+        .add_rules(path_beneath_rules(exe.parent(), read))?
         .add_rules(path_beneath_rules(
             [Path::new("/dev"), Path::new(&dir)],
             all,

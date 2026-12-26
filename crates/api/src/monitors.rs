@@ -1122,7 +1122,12 @@ async fn screenshot_h<A: Auth>(
 ) -> Result<axum::response::Response> {
     use axum::http::header;
     use axum::response::IntoResponse;
-    if headers.get("sec-fetch-dest").is_some_and(|v| v == "image") {
+    // Browsers leave out Sec-Fetch-Dest on plain HTTP, but always ask for images first here.
+    if headers.get("sec-fetch-dest").is_some_and(|v| v == "image")
+        || headers
+            .get(header::ACCEPT)
+            .is_some_and(|v| v.as_bytes().starts_with(b"image/"))
+    {
         return Err(bad("Load the screenshot with fetch"));
     }
     let path = std::path::Path::new(&s.config.data_dir)
