@@ -23,7 +23,7 @@ tokio-tungstenite = { workspace = true }
 x509-parser = "0.18.1"
 tokio-rustls = "0.26.6"
 webpki-roots = { workspace = true }
-async-snmp = "0.19.1"
+async-snmp = "0.20.0"
 prost = "0.14.6"
 prost-reflect = { version = "0.16.5", features = ["serde"] }
 protox = "0.10.0"
