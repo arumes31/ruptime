@@ -76,7 +76,7 @@ mkdir ruptime && cd ruptime \
 
 ### First login
 
-Open <http://localhost:3001> and create the first user within ten minutes of server start. Keep a fresh instance bound to localhost until the first administrator exists. To skip the setup page, set `RUPTIME_INITIAL_ADMIN_USERNAME` and `RUPTIME_INITIAL_ADMIN_PASSWORD` before the first start (with Compose in `.env`). See [the full Docker setup](docs/deployment-reference.md#run-with-docker).
+Open <http://localhost:3001> and create the first user within ten minutes of server start. Keep a fresh instance bound to localhost until the first administrator exists. To skip the setup page, set `RUPTIME_INITIAL_ADMIN_USERNAME` and `RUPTIME_INITIAL_ADMIN_PASSWORD` before the first start: as `-e` options of the second `docker run`, or in `.env` with Compose. See [the full Docker setup](docs/deployment-reference.md#run-with-docker).
 
 ## Key features
 
