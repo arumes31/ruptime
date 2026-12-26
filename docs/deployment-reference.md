@@ -190,7 +190,7 @@ A mounted `/var/run/docker.sock` stays reachable for Chromium. If you mount it a
 
 ### Analytics on status pages
 
-The analytics script runs on the address of the status page. If the admin interface has the same address, the script could use the session of a logged-in admin, so pages with analytics get a browser policy: the script can send data only to its own server and cannot call the admin API, open frames or submit forms. Windows it opens are cut off as well, but browsers do this only over HTTPS (or on `localhost`), so serve such pages over HTTPS. Analytics is left out when the page is opened by IPv6 address.
+The analytics script runs on the address of the status page. If the admin interface has the same address, the script could use the session of a logged-in admin, so pages with analytics get a browser policy: the script can send data only to its own server and cannot call the admin API, open frames or submit forms. Windows it opens are cut off as well, but browsers do this only over HTTPS (or on `localhost`), so serve such pages over HTTPS. Analytics is left out when the page is opened by IPv6 address. A policy cannot stop a fake login form on the page itself. The safest setup is a separate domain for such status pages (Domain Names in the status page editor) that you never use to log in.
 
 ### Configuration
 
