@@ -182,6 +182,17 @@ docker compose start ruptime
 
 `GET /healthz` answers 200 while the database responds and the monitoring engine is running, 503 otherwise; the image's health check uses it.
 
+### Chromium in the container
+
+Docker's default seccomp profile blocks Chromium's own sandbox. ruptime confines Chromium with [Landlock](https://docs.kernel.org/userspace-api/landlock.html) instead: it can create and change files only in its temporary profile and `/dev/shm`, and it cannot read `/app/data`, a mounted `.env` file, or the memory and environment (database password) of the server. It can still change the permissions of files in `/app/data`, which Landlock does not cover. This needs Linux 5.13 or newer with Landlock switched on; otherwise the log says `This kernel has no Landlock` and Chromium runs unconfined. Before Linux 6.2 Chromium can also empty files in `/app/data`, and before 6.12 it can stop the server.
+
+A mounted `/var/run/docker.sock` stays reachable for Chromium. If you mount it and real-browser monitors open pages you do not trust, use a remote browser (Settings → Remote Browsers).
+
+### Analytics on status pages
+
+The analytics script runs on the address of the status page. If the admin interface has the same address, the script could use the session of a logged-in admin, so pages with analytics get a browser policy: the script cannot call the admin API, open frames, start workers or submit forms. Windows it opens are cut off as well, but browsers do this only over HTTPS (or on `localhost`), so serve such pages over HTTPS. Analytics is left out, and the visit not counted, when the page is opened from a page on the same address, by IPv6 address, or by a host name with `_`.
+
+The policy cannot stop a fake login form on the page itself, and it does not help when the analytics tool runs in a subfolder of the same address. The safest setup is a separate domain for such status pages (Domain Names in the status page editor) that you never use to log in.
 
 ### Configuration
 
@@ -199,7 +210,7 @@ docker compose start ruptime
 | `RUPTIME_WS_ORIGIN_CHECK` | – | `bypass` disables the WebSocket Origin check |
 | `RUPTIME_DISABLE_LEAK_PWD_CHECK` | – | `1` skips the Have I Been Pwned password check |
 | `RUPTIME_ALLOW_ALL_CHROME_EXEC` | – | `1` allows any Chrome executable path for real-browser monitors |
-| `RUPTIME_CONTAINER` | set in the image | Marks a container: Chromium runs without its own sandbox |
+| `RUPTIME_CONTAINER` | set in the image | Marks a container: Chromium runs without its own sandbox and is confined by ruptime instead (see [Chromium in the container](#chromium-in-the-container)) |
 | `DOCKER_TLS_DIR_PATH` | `<data>/docker-tls` | Client certificates for TCP Docker hosts |
 | `RUPTIME_CLOUDFLARED_TOKEN` | – | Start a Cloudflare Tunnel with this token at boot (`UPTIME_KUMA_CLOUDFLARED_TOKEN` is honoured as a fallback) |
 | `NOTIFICATION_PROXY` | – | Proxy for outgoing notifications |

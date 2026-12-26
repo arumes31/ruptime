@@ -42,7 +42,11 @@ async fn public_monitor_ids(db: &PgPool, page_id: i64) -> sqlx::Result<Vec<i64>>
 }
 
 /// Request host as upstream reads it: `X-Forwarded-Host` when `trustProxy` is on, else `Host` (port kept / stripped).
-async fn request_host(db: &PgPool, headers: &HeaderMap, keep_port: bool) -> sqlx::Result<String> {
+pub(crate) async fn request_host(
+    db: &PgPool,
+    headers: &HeaderMap,
+    keep_port: bool,
+) -> sqlx::Result<String> {
     let header_str = |h: &str| {
         headers
             .get(h)

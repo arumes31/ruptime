@@ -137,6 +137,8 @@ fn load_dotenv() {
 }
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(target_os = "linux")]
+    ruptime_monitors_svc::confine::run_if_requested()?;
     load_dotenv();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = parse_args(&args)?;

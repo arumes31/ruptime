@@ -1,14 +1,14 @@
 //! Server-rendered `index.html` for status pages (upstream `StatusPage.renderHTML`, server.js entry page) and
 //! the plain index for the SPA fallback. Only the `<head>` is rewritten; trunk's script and link tags stay.
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use ruptime_core::StatusPage;
 use ruptime_state::AppState;
 use sqlx::Row;
 
 use crate::Fail;
-use crate::status_page::{find_page, page_data, slug_for_request};
+use crate::status_page::{find_page, page_data, request_host, slug_for_request};
 
 /// `<web_dir>/index.html`, cached and read again when its modification time changes (a rebuilt UI
 /// bundle has new integrity hashes, so a stale copy would break the page until a restart).
@@ -64,44 +64,77 @@ pub(crate) async fn not_found_index(state: &AppState) -> Response {
 }
 
 /// upstream `handleStatusPageResponse`: the page's HTML, or the plain index with 404.
-async fn page_response(state: &AppState, slug: &str) -> Response {
+async fn page_response(state: &AppState, headers: &HeaderMap, slug: &str) -> Response {
     let index = match index_html(state).await {
         Ok(i) => i,
         Err(e) => return index_error(&e),
     };
-    let rendered = render_page(state, &index, slug).await;
+    let rendered = render_page(state, headers, &index, slug).await;
     match rendered {
-        Ok(Some(body)) => html(StatusCode::OK, "no-store", body),
+        Ok(Some(body)) => {
+            let analytics = body.contains("<script id=\"ruptime-analytics\"");
+            let mut res = html(StatusCode::OK, "no-store", body);
+            if analytics {
+                // Part of `analytics_policy`; browsers apply it on HTTPS and localhost only.
+                res.headers_mut().insert(
+                    "cross-origin-opener-policy",
+                    HeaderValue::from_static("same-origin"),
+                );
+            }
+            res
+        }
         Ok(None) => html(StatusCode::NOT_FOUND, "no-store", index.to_string()),
         Err(e) => Fail::from(e).into_response(),
     }
 }
 
-async fn render_page(state: &AppState, index: &str, slug: &str) -> anyhow::Result<Option<String>> {
+async fn render_page(
+    state: &AppState,
+    headers: &HeaderMap,
+    index: &str,
+    slug: &str,
+) -> anyhow::Result<Option<String>> {
     let Some(row) = find_page(&state.db, slug).await? else {
         return Ok(None);
     };
     let icon: Option<String> = row.try_get("icon")?;
-    let data = page_data(&state.db, &row).await?;
+    let mut data = page_data(&state.db, &row).await?;
+    // No analytics where the policy does not hold:
+    // - It cannot name an IPv6 address or a host with `_`.
+    // - A window opened by the script starts with a document the script can prepare, so that the policy is never
+    //   set. Without analytics, `page_response` sends no opener policy, which separates the two windows.
+    let host = request_host(&state.db, headers, false).await?;
+    if host.starts_with('[')
+        || host.contains('_')
+        || headers
+            .get("sec-fetch-site")
+            .is_some_and(|v| v == "same-origin")
+    {
+        data.config.analytics_type = None;
+    }
     let preload = serde_json::to_string(&data)?;
     Ok(Some(render(index, &data.config, icon.as_deref(), &preload)))
 }
 
 /// GET /status/{slug}
-pub async fn status_slug(State(state): State<AppState>, Path(slug): Path<String>) -> Response {
-    page_response(&state, &slug).await
+pub async fn status_slug(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    page_response(&state, &headers, &slug).await
 }
 
 /// GET /status, /status-page
-pub async fn status_default(State(state): State<AppState>) -> Response {
-    page_response(&state, "default").await
+pub async fn status_default(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    page_response(&state, &headers, "default").await
 }
 
 /// GET /: a mapped domain shows its status page; else redirect to the entry page (upstream server.js).
 pub async fn root(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let target = root_target(&state, &headers).await;
     match target {
-        Ok(Err(slug)) => page_response(&state, &slug).await,
+        Ok(Err(slug)) => page_response(&state, &headers, &slug).await,
         Ok(Ok(location)) => (StatusCode::FOUND, [(header::LOCATION, location)]).into_response(),
         Err(e) => Fail::from(e).into_response(),
     }
@@ -168,7 +201,6 @@ fn js_single(s: &str) -> String {
 }
 
 /// Analytics snippet of the page (upstream server/analytics/*.js); empty when the configuration is incomplete.
-/// The first element carries id `ruptime-analytics`, which stops the UI from injecting the snippet again.
 fn analytics(cfg: &StatusPage) -> String {
     fn clean(s: &Option<String>) -> Option<&str> {
         s.as_deref().map(str::trim).filter(|s| !s.is_empty())
@@ -213,6 +245,91 @@ fn analytics(cfg: &StatusPage) -> String {
             .unwrap_or_default(),
         _ => String::new(),
     }
+}
+
+/// CSP sources the analytics tool of the page sends data to: the directory of its script, plus fixed hosts and
+/// endpoints per tool.
+fn analytics_sources(cfg: &StatusPage) -> Vec<String> {
+    let list = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let kind = cfg.analytics_type.as_deref().unwrap_or_default();
+    if kind == "google" {
+        // https://developers.google.com/tag-platform/security/guides/csp
+        return list(&[
+            "https://*.googletagmanager.com",
+            "https://*.google-analytics.com",
+            "https://*.google.com",
+            "https://*.g.doubleclick.net",
+            "https://pagead2.googlesyndication.com",
+        ]);
+    }
+    let script = cfg.analytics_script_url.as_deref().unwrap_or("").trim();
+    let matomo = kind == "matomo";
+    let parsed = if matomo {
+        url::Url::parse(&format!("https://{}/", script.trim_end_matches('/')))
+    } else {
+        url::Url::parse(script)
+    };
+    let Ok(url) = parsed else {
+        return vec![];
+    };
+    let origin = url.origin().ascii_serialization();
+    let dir = url.path().rsplit_once('/').map_or("", |(dir, _)| dir);
+    let mut out = vec![format!("{origin}{dir}/")];
+    match kind {
+        // Umami Cloud's script sends to another host.
+        "umami" => out.extend([format!("{origin}/api/send"), "https://*.umami.is".into()]),
+        "plausible" => out.push(format!("{origin}/api/event")),
+        _ => {}
+    }
+    for s in &mut out {
+        // Separators of the policy syntax. Matomo is loaded with the scheme of the page.
+        *s = s.replace(';', "%3B").replace(',', "%2C");
+        if matomo {
+            *s = s.trim_start_matches("https://").to_string();
+        }
+    }
+    out
+}
+
+/// The analytics script runs on the origin of the admin UI, so without limits it could use the session of a
+/// logged-in visitor. This script runs before it and adds a policy: requests go only to what the public page
+/// needs and to the analytics tool, and there are no frames, workers (WebKit lets them import JSON from anywhere)
+/// or forms. Popups are cut off by the `Cross-Origin-Opener-Policy` header. Going back to a page of the admin UI
+/// in the same document loads it afresh, without script and policy. Paths are exact (no trailing `/`), as some reverse proxies decode `..%2f`.
+/// It is built in the browser because a reverse proxy may send another `Host` than the visitor uses.
+fn analytics_policy(index: &str, cfg: &StatusPage) -> String {
+    let wasm: Vec<&str> = index
+        .split(['"', '\''])
+        .filter(|s| s.starts_with('/') && s.ends_with(".wasm"))
+        .collect();
+    let frames = match cfg.analytics_type.as_deref() {
+        Some("google") => "https://www.googletagmanager.com",
+        _ => "'none'",
+    };
+    let json = |v: serde_json::Value| script_safe(&v.to_string());
+    format!(
+        r#"<script>(function () {{
+var slug = (/^\/status\/([\w-]+)/.exec(unescape(location.pathname)) || [0, {slug}])[1], page = '/api/status-page/';
+var own = {wasm}.concat('/api/auth/status', '/api/entry-page', page + slug, page + 'heartbeat/' + slug, page + slug + '/incident-history');
+var stored;
+try {{ stored = localStorage.getItem('locale'); }} catch (e) {{}}
+[stored, navigator.language].concat(navigator.languages).forEach(function (l) {{
+  if (!l || !/^[\w-]+$/.test(l)) return;
+  own.push('/lang/' + l + '.json', '/lang/' + (l.length === 2 ? l + '-' + l.toUpperCase() : l.slice(0, 2)) + '.json');
+}});
+var tool = {tool}.filter(function (s) {{ return s.replace(/^https?:\/\//, '') !== location.host + '/'; }});
+var meta = document.createElement('meta');
+meta.httpEquiv = 'Content-Security-Policy';
+meta.content = 'connect-src ' + own.map(function (p) {{ return location.host + p; }}).concat(tool).join(' ') + "; frame-src {frames}; worker-src 'none'; form-action 'none'";
+document.head.appendChild(meta);
+var path = location.pathname;
+addEventListener('popstate', function () {{ if (location.pathname !== path) location.reload(); }});
+}})();</script>
+"#,
+        slug = js(&cfg.slug),
+        wasm = json(wasm.into()),
+        tool = json(analytics_sources(cfg).into()),
+    )
 }
 
 /// The text of a Markdown description, blocks separated by spaces (raw HTML kept for the tag strip).
@@ -329,7 +446,11 @@ fn render(index: &str, cfg: &StatusPage, icon: Option<&str>, preload: &str) -> S
         "<link rel=\"manifest\" href=\"/api/status-page/{}/manifest.json\">\n",
         esc(&cfg.slug)
     );
-    head += &analytics(cfg);
+    let analytics = analytics(cfg);
+    if !analytics.is_empty() {
+        head += &analytics_policy(index, cfg);
+        head += &analytics;
+    }
     head += &format!(
         "<meta property=\"og:title\" content=\"{title}\">\n<meta property=\"og:description\" content=\"{description}\">\n<meta property=\"og:type\" content=\"website\">\n"
     );
@@ -474,5 +595,39 @@ mod tests {
         assert_eq!(analytics(&cfg("google", " ", None)), "");
         assert_eq!(analytics(&cfg("other", "x", Some("https://y"))), "");
         assert_eq!(analytics(&StatusPage::default()), "");
+    }
+
+    #[test]
+    fn analytics_run_after_their_policy() {
+        let sources = |kind: &str, url: &str| analytics_sources(&cfg(kind, "x", Some(url)));
+        assert_eq!(
+            sources("umami", "https://U.example:3000/stats/script.js?a=1"),
+            [
+                "https://u.example:3000/stats/",
+                "https://u.example:3000/api/send",
+                "https://*.umami.is"
+            ]
+        );
+        assert_eq!(
+            sources("plausible", "https://p.example/js/script.js"),
+            ["https://p.example/js/", "https://p.example/api/event"]
+        );
+        assert_eq!(
+            sources("rybbit", "https://r.example/a;b,c/script.js"),
+            ["https://r.example/a%3Bb%2Cc/"]
+        );
+        assert_eq!(sources("matomo", "m.example/matomo"), ["m.example/matomo/"]);
+        assert_eq!(sources("matomo", "m.example"), ["m.example/"]);
+
+        let index = INDEX.replace("'/app.js'", "'/app.js'; init('/app_bg.wasm')");
+        let out = render(&index, &cfg("matomo", "3", Some("m.example")), None, "{}");
+        let policy = out.find("meta.httpEquiv").unwrap();
+        assert!(policy < out.find("ruptime-analytics").unwrap());
+        assert!(out.contains("var own = [\"/app_bg.wasm\"].concat("));
+        assert!(out.contains("|| [0, \"main\"])[1]"));
+        assert!(out.contains("var tool = [\"m.example/\"]"));
+        assert!(out.contains("frame-src 'none'; worker-src 'none'; form-action 'none'\""));
+        let out = render(INDEX, &cfg("google", "G-1", None), None, "{}");
+        assert!(out.contains("frame-src https://www.googletagmanager.com; worker-src 'none'"));
     }
 }

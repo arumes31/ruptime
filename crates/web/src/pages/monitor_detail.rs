@@ -473,13 +473,18 @@ fn Details(id: i64) -> impl IntoView {
     let show_cert = RwSignal::new(false);
     let show_badge = RwSignal::new(false);
     let show_screenshot = RwSignal::new(false);
-    // Cache-busted per beat, like upstream's screenshot URL.
-    let screenshot_url = Memo::new(move |_| {
-        format!(
-            "/api/monitors/{id}/screenshot?time={}",
-            last.get().map(|b| b.time.timestamp_millis()).unwrap_or(0)
-        )
+    // Loaded again per beat, like upstream's screenshot URL.
+    let screenshot_path = Memo::new(move |_| {
+        monitor.get().filter(|m| m.kind == "real-browser")?;
+        let time = last.get().map(|b| b.time.timestamp_millis()).unwrap_or(0);
+        Some(format!("/api/monitors/{id}/screenshot?time={time}"))
     });
+    let screenshot_image = LocalResource::new(move || {
+        let path = screenshot_path.get();
+        async move { api::image(&path?).await }
+    });
+    let screenshot =
+        move || screenshot_image.with(|i| i.as_ref()?.as_ref().map(|image| image.0.clone()));
     // Latest saved response body (monitor option "save response"): newest live beat first, then the events page.
     let saved_response = move || {
         beats
@@ -623,7 +628,7 @@ fn Details(id: i64) -> impl IntoView {
 
                 {(kind == "real-browser").then(|| view! {
                     <div class="shadow-box">
-                        <img class="screenshot" src=move || screenshot_url.get() alt=t("screenshot of the website")
+                        <img class="screenshot" src=screenshot alt=t("screenshot of the website")
                             on:click=move |_| show_screenshot.set(true)/>
                     </div>
                 })}
@@ -662,7 +667,7 @@ fn Details(id: i64) -> impl IntoView {
                     {move || uptime.get().map(|u| u.cert_chain).unwrap_or_default().into_iter().map(cert_row).collect::<Vec<_>>()}
                 </Modal>
                 <Modal show=show_screenshot title=Signal::derive(|| t("Browser Screenshot")) class="modal-lg">
-                    <img class="screenshot-full" src=move || screenshot_url.get() alt=move || t("screenshot of the website")/>
+                    <img class="screenshot-full" src=screenshot alt=move || t("screenshot of the website")/>
                 </Modal>
                 <BadgeDialog show=show_badge monitor_id=id name=name/>
             </div>

@@ -422,6 +422,23 @@ async fn status_page_html_and_entry_page() {
         assert!(r.body.contains(&part), "missing {part} in {}", r.body);
     }
     assert!(!r.body.contains("favicon.ico"));
+    // The analytics script runs under a policy, and without a link to windows of the admin UI.
+    assert!(
+        r.body
+            .contains("meta.httpEquiv = 'Content-Security-Policy'")
+    );
+    assert_eq!(r.headers["cross-origin-opener-policy"], "same-origin");
+    // No analytics where the policy would not hold, such as a window opened by the script itself.
+    for header in [
+        ("host", "[::1]:3001"),
+        ("host", "my_host:3001"),
+        ("sec-fetch-site", "same-origin"),
+    ] {
+        let r = request(&s, "GET", &format!("/status/{slug}"), &[header]).await;
+        assert_eq!(r.status, StatusCode::OK);
+        assert!(!r.body.contains("ruptime-analytics") && !r.body.contains("meta.httpEquiv"));
+        assert!(!r.headers.contains_key("cross-origin-opener-policy"));
+    }
 
     let index = std::fs::read_to_string("tests/fixtures/web/index.html").expect("fixture");
     for uri in [

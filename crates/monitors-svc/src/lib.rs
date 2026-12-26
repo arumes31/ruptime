@@ -6,6 +6,8 @@ use ruptime_plugin::ruptime_core::Monitor;
 
 mod util;
 
+#[cfg(target_os = "linux")]
+pub mod confine;
 pub mod docker;
 pub mod gamedig;
 pub mod kafka_producer;
