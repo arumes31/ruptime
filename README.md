@@ -48,7 +48,7 @@ ruptime watches your websites, services and servers, tells you when something go
 
 ### Run the published image
 
-`ghcr.io/arumes31/ruptime` is public and multi-arch (`linux/amd64` and `linux/arm64`). Start it with a PostgreSQL container:
+`ghcr.io/arumes31/ruptime` is public and multi-arch (`linux/amd64` and `linux/arm64`). Start it with a PostgreSQL container, in a Linux or macOS terminal, WSL or Git Bash (not PowerShell):
 
 ```sh
 DB_PASSWORD=$(openssl rand -hex 24)
@@ -63,7 +63,9 @@ docker run -d --name ruptime --network ruptime --restart unless-stopped -p 127.0
 
 ### Or with Docker Compose
 
-Better for a permanent installation: the database password stays in `.env`, and `docker compose pull && docker compose up -d` updates ruptime. This downloads [`docker-compose.yml`](docker-compose.yml), which uses the same image:
+Better for a permanent installation: the database password stays in `.env`, and `docker compose pull && docker compose up -d` updates ruptime ([back up the database](docs/deployment-reference.md#run-with-docker) first). If you ran the commands above, remove those containers with `docker rm -f ruptime ruptime-db`; monitors you created there are not carried over.
+
+This downloads [`docker-compose.yml`](docker-compose.yml), which uses the same image:
 
 ```sh
 mkdir ruptime && cd ruptime \
@@ -74,7 +76,7 @@ mkdir ruptime && cd ruptime \
 
 ### First login
 
-Open <http://localhost:3001> and create the first user within ten minutes of server start. Keep a fresh instance bound to localhost until the first administrator exists, or set both initial-administrator variables before starting. See [the full Docker setup](docs/deployment-reference.md#run-with-docker).
+Open <http://localhost:3001> and create the first user within ten minutes of server start. Keep a fresh instance bound to localhost until the first administrator exists. To skip the setup page, set `RUPTIME_INITIAL_ADMIN_USERNAME` and `RUPTIME_INITIAL_ADMIN_PASSWORD` before the first start (with Compose in `.env`). See [the full Docker setup](docs/deployment-reference.md#run-with-docker).
 
 ## Key features
 
