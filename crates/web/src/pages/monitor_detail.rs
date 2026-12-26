@@ -473,12 +473,25 @@ fn Details(id: i64) -> impl IntoView {
     let show_cert = RwSignal::new(false);
     let show_badge = RwSignal::new(false);
     let show_screenshot = RwSignal::new(false);
-    // Cache-busted per beat, like upstream's screenshot URL.
-    let screenshot_url = Memo::new(move |_| {
-        format!(
-            "/api/monitors/{id}/screenshot?time={}",
-            last.get().map(|b| b.time.timestamp_millis()).unwrap_or(0)
-        )
+    // Loaded again per beat, like upstream's screenshot URL.
+    let screenshot_path = Memo::new(move |_| {
+        monitor.get().filter(|m| m.kind == "real-browser")?;
+        let time = last.get().map(|b| b.time.timestamp_millis()).unwrap_or(0);
+        Some(format!("/api/monitors/{id}/screenshot?time={time}"))
+    });
+    let screenshot_url = LocalResource::new(move || {
+        let path = screenshot_path.get();
+        async move { api::image_url(&path?).await }
+    });
+    let screenshot = move || screenshot_url.get().flatten();
+    let revoke = |url: Option<String>| url.map(|u| web_sys::Url::revoke_object_url(&u));
+    Effect::new(move |old: Option<Option<String>>| {
+        let new = screenshot();
+        revoke(old.flatten().filter(|u| new.as_ref() != Some(u)));
+        new
+    });
+    on_cleanup(move || {
+        revoke(screenshot_url.try_get_untracked().flatten().flatten());
     });
     // Latest saved response body (monitor option "save response"): newest live beat first, then the events page.
     let saved_response = move || {
@@ -623,7 +636,7 @@ fn Details(id: i64) -> impl IntoView {
 
                 {(kind == "real-browser").then(|| view! {
                     <div class="shadow-box">
-                        <img class="screenshot" src=move || screenshot_url.get() alt=t("screenshot of the website")
+                        <img class="screenshot" src=screenshot alt=t("screenshot of the website")
                             on:click=move |_| show_screenshot.set(true)/>
                     </div>
                 })}
@@ -662,7 +675,7 @@ fn Details(id: i64) -> impl IntoView {
                     {move || uptime.get().map(|u| u.cert_chain).unwrap_or_default().into_iter().map(cert_row).collect::<Vec<_>>()}
                 </Modal>
                 <Modal show=show_screenshot title=Signal::derive(|| t("Browser Screenshot")) class="modal-lg">
-                    <img class="screenshot-full" src=move || screenshot_url.get() alt=move || t("screenshot of the website")/>
+                    <img class="screenshot-full" src=screenshot alt=move || t("screenshot of the website")/>
                 </Modal>
                 <BadgeDialog show=show_badge monitor_id=id name=name/>
             </div>

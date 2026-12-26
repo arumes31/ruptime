@@ -41,6 +41,14 @@ pub async fn get<T: DeserializeOwned>(path: &str) -> Result<T, String> {
     finish(Request::get(path).send().await).await
 }
 
+/// An image as an object URL, `None` when it cannot be loaded. The caller revokes the URL.
+pub async fn image_url(path: &str) -> Option<String> {
+    let r = Request::get(path).send().await.ok().filter(Response::ok)?;
+    let bytes = js_sys::Uint8Array::from(r.binary().await.ok()?.as_slice());
+    let blob = web_sys::Blob::new_with_u8_array_sequence(&js_sys::Array::of1(&bytes)).ok()?;
+    web_sys::Url::create_object_url_with_blob(&blob).ok()
+}
+
 pub async fn post<B: Serialize, T: DeserializeOwned>(path: &str, body: &B) -> Result<T, String> {
     finish(
         Request::post(path)

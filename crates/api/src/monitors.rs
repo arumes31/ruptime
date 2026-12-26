@@ -1112,13 +1112,19 @@ async fn domain_info_h<A: Auth>(
 }
 
 /// Last real-browser screenshot, written by the check to `<data_dir>/screenshots/<id>.png`.
+/// Not for `<img>`: the analytics script of a status page could read its pixels, and a policy cannot block images
+/// by path.
 async fn screenshot_h<A: Auth>(
     _: A,
     State(s): State<AppState>,
     Path(id): Path<i64>,
+    headers: axum::http::HeaderMap,
 ) -> Result<axum::response::Response> {
     use axum::http::header;
     use axum::response::IntoResponse;
+    if headers.get("sec-fetch-dest").is_some_and(|v| v == "image") {
+        return Err(bad("Load the screenshot with fetch"));
+    }
     let path = std::path::Path::new(&s.config.data_dir)
         .join("screenshots")
         .join(format!("{id}.png"));

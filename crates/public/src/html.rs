@@ -99,10 +99,16 @@ async fn render_page(
     };
     let icon: Option<String> = row.try_get("icon")?;
     let mut data = page_data(&state.db, &row).await?;
-    // A policy cannot name an IPv6 address: no analytics there.
-    if request_host(&state.db, headers, false)
-        .await?
-        .starts_with('[')
+    // No analytics where the policy does not hold:
+    // - It cannot name an IPv6 address or a host with `_`.
+    // - A window opened by the script starts with a document the script can prepare, so that the policy is never
+    //   set. Without analytics, `page_response` sends no opener policy, which separates the two windows.
+    let host = request_host(&state.db, headers, false).await?;
+    if host.starts_with('[')
+        || host.contains('_')
+        || headers
+            .get("sec-fetch-site")
+            .is_some_and(|v| v == "same-origin")
     {
         data.config.analytics_type = None;
     }
@@ -287,8 +293,9 @@ fn analytics_sources(cfg: &StatusPage) -> Vec<String> {
 
 /// The analytics script runs on the origin of the admin UI, so without limits it could use the session of a
 /// logged-in visitor. This script runs before it and adds a policy: requests go only to what the public page
-/// needs and to the analytics tool, and there are no frames or forms. Popups are cut off by the
-/// `Cross-Origin-Opener-Policy` header. Paths are exact (no trailing `/`), as some reverse proxies decode `..%2f`.
+/// needs and to the analytics tool, and there are no frames, workers (WebKit lets them import JSON from anywhere)
+/// or forms. Popups are cut off by the `Cross-Origin-Opener-Policy` header. Going back to a page of the admin UI
+/// in the same document loads it afresh, without script and policy. Paths are exact (no trailing `/`), as some reverse proxies decode `..%2f`.
 /// It is built in the browser because a reverse proxy may send another `Host` than the visitor uses.
 fn analytics_policy(index: &str, cfg: &StatusPage) -> String {
     let wasm: Vec<&str> = index
@@ -313,8 +320,10 @@ try {{ stored = localStorage.getItem('locale'); }} catch (e) {{}}
 var tool = {tool}.filter(function (s) {{ return s.replace(/^https?:\/\//, '') !== location.host + '/'; }});
 var meta = document.createElement('meta');
 meta.httpEquiv = 'Content-Security-Policy';
-meta.content = 'connect-src ' + own.map(function (p) {{ return location.host + p; }}).concat(tool).join(' ') + "; frame-src {frames}; form-action 'none'";
+meta.content = 'connect-src ' + own.map(function (p) {{ return location.host + p; }}).concat(tool).join(' ') + "; frame-src {frames}; worker-src 'none'; form-action 'none'";
 document.head.appendChild(meta);
+var path = location.pathname;
+addEventListener('popstate', function () {{ if (location.pathname !== path) location.reload(); }});
 }})();</script>
 "#,
         slug = js(&cfg.slug),
@@ -617,8 +626,8 @@ mod tests {
         assert!(out.contains("var own = [\"/app_bg.wasm\"].concat("));
         assert!(out.contains("|| [0, \"main\"])[1]"));
         assert!(out.contains("var tool = [\"m.example/\"]"));
-        assert!(out.contains("frame-src 'none'; form-action 'none'\""));
+        assert!(out.contains("frame-src 'none'; worker-src 'none'; form-action 'none'\""));
         let out = render(INDEX, &cfg("google", "G-1", None), None, "{}");
-        assert!(out.contains("frame-src https://www.googletagmanager.com; form-action"));
+        assert!(out.contains("frame-src https://www.googletagmanager.com; worker-src 'none'"));
     }
 }

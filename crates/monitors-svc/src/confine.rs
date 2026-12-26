@@ -30,7 +30,10 @@ pub fn supported() -> bool {
 fn passed_on(name: &str) -> bool {
     matches!(name, "PATH" | "LANG" | "LANGUAGE" | "TZ" | "CHROMIUM_FLAGS")
         || name.starts_with("LC_")
-        || name.to_ascii_lowercase().ends_with("_proxy")
+        || matches!(
+            name.to_ascii_lowercase().as_str(),
+            "http_proxy" | "https_proxy" | "all_proxy" | "no_proxy"
+        )
 }
 
 /// First call in `main`: becomes the confined browser when asked to, else returns.
@@ -57,6 +60,11 @@ pub fn run_if_requested() -> anyhow::Result<()> {
         .create()?
         .add_rules(path_beneath_rules(system, read))?
         .add_rules(path_beneath_rules(Path::new(&exe).parent(), read))?
+        // Google Chrome is a link into /opt.
+        .add_rules(path_beneath_rules(
+            std::fs::canonicalize(&exe)?.parent(),
+            read,
+        ))?
         .add_rules(path_beneath_rules(
             [Path::new("/dev"), Path::new(&dir)],
             all,

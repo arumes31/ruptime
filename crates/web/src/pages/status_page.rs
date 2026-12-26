@@ -118,6 +118,16 @@ fn document() -> Option<web_sys::Document> {
     web_sys::window().and_then(|w| w.document())
 }
 
+/// The policy of a page with analytics allows only the language files known when it was loaded.
+fn change_language(code: &str) {
+    if document().is_some_and(|d| d.get_element_by_id("ruptime-analytics").is_some()) {
+        crate::state::local_set("locale", code);
+        let _ = window().location().reload();
+    } else {
+        crate::i18n::set_locale(code);
+    }
+}
+
 /// Points the favicon links at the page icon and adds the page's manifest; `restore_head` undoes it.
 fn apply_head(slug: &str, icon: Option<&str>) {
     let Some(doc) = document() else { return };
@@ -469,7 +479,7 @@ pub fn StatusPage() -> impl IntoView {
                             <div class="sp-language mb-2">
                                 <select class="form-select form-select-sm" aria-label=move || t("Language")
                                     prop:value=crate::i18n::locale
-                                    on:change=move |ev| crate::i18n::set_locale(&event_target_value(&ev))>
+                                    on:change=move |ev| change_language(&event_target_value(&ev))>
                                     {crate::i18n::LANGUAGES.iter().map(|(code, name)| view! {
                                         <option value=*code>{*name}</option>
                                     }).collect::<Vec<_>>()}
