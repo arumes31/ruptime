@@ -19,7 +19,7 @@ All notable changes are recorded here. The format follows [Keep a Changelog](htt
 
 ### Fixed
 - Remote browsers behind `wss://` or `https://` connect again; a dependency update had switched off TLS in the browser client.
-- The container health check uses HTTPS when `RUPTIME_SSL_KEY` and `RUPTIME_SSL_CERT` are set; such containers were always reported unhealthy.
+- The container health check uses HTTPS when `RUPTIME_SSL_KEY` and `RUPTIME_SSL_CERT` are set in the container environment (not only in a mounted `.env`); such containers were always reported unhealthy.
 - RADIUS monitors send a Message-Authenticator (RFC 3579): FreeRADIUS 3.2.5+ (BlastRADIUS fix) dropped every request without it, so checks timed out.
 - Real-browser monitors work in the container: the image ships Chromium (and fonts) and launches it without Chrome's own sandbox there.
 - Alert emails show the "Open target" button only for a real web address; push monitors that kept the bare `https://` from the form no longer get an empty button.
@@ -32,5 +32,5 @@ All notable changes are recorded here. The format follows [Keep a Changelog](htt
 - Password and 2FA re-checks of signed-in users are rate limited, 2FA codes used to enable or disable 2FA cannot be replayed, enabling 2FA signs out other sessions, logout refuses cross-site requests, and API keys on the OpenAPI and docs pages go through the API rate limit and scope check.
 - SFTP host key pinning, no push tokens over MCP, password re-check and audit for backups, redacted monitor URLs, security headers, 2FA-safe `/metrics`.
 - MCP: secrets inside structured settings (imported Kafka SASL options, RabbitMQ node URLs) are masked, and a monitor cannot be pointed at another server, proxy or probe while it keeps masked secrets. A push monitor copied through MCP gets its own token; if one still has the push URL `/api/push/********`, reset its token.
-- Login, 2FA, API key and `/metrics` limits and the account lockout count an IPv6 /64 network as one client; pause links from alert mails appear in the audit log and their pages are not cached; status pages no longer publish the login of a monitor URL.
+- The limits per address (login, 2FA at login, API keys, `/metrics`) and the account lockout count an IPv6 /64 network as one client; pause links from alert mails appear in the audit log and their pages are not cached; status pages no longer publish the login of a monitor URL.
 - Webhooks and templates no longer get the SASL secrets of Kafka monitors or RabbitMQ node URLs with a login, and notification providers get a monitor URL without its login and query (before, these contained the login: expiry notices, Mattermost, ntfy, 360messenger, FlashDuty, PagerDuty, Splunk and Trigv).
