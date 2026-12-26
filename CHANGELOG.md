@@ -18,6 +18,7 @@ All notable changes are recorded here. The format follows [Keep a Changelog](htt
 - Alerting: per-link delay and escalation, recoveries only to channels that got the DOWN alert, channel tag and active-hour rules, template preview, SMTP certificate expiry.
 
 ### Fixed
+- DKIM signatures of alert mails with an HTML part (the normal case) are valid; receivers rejected them before because the signature missed the `Content-Type` header.
 - Remote browsers behind `wss://` or `https://` connect again; a dependency update had switched off TLS in the browser client.
 - The container health check uses HTTPS when `RUPTIME_SSL_KEY` and `RUPTIME_SSL_CERT` are set in the container environment (not only in a mounted `.env`); such containers were always reported unhealthy.
 - RADIUS monitors send a Message-Authenticator (RFC 3579): FreeRADIUS 3.2.5+ (BlastRADIUS fix) dropped every request without it, so checks timed out.

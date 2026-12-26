@@ -5024,9 +5024,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "74c0ec585af44e96b4e54c87bf85d21288d6e77ca99b3c1dcb41bbc0f064f635"
 dependencies = [
  "async-tungstenite 0.35.0",
- "futures-io",
- "futures-util",
- "http",
  "rustls-native-certs",
  "rustls-pki-types",
  "rustls-webpki",
@@ -5046,9 +5043,7 @@ dependencies = [
  "bytes",
  "fixedbitset",
  "flume",
- "futures-io",
  "futures-util",
- "http",
  "log",
  "mqttbytes-core-next",
  "rumqttc-core-next",
