@@ -17,8 +17,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::hooks::{use_location, use_navigate, use_params_map};
 use ruptime_core::{
-    AuthStatus, Incident, Maintenance, PublicStatusPage, StatusPage as Config,
-    StatusPageHeartbeats, StatusPageMonitor,
+    AuthStatus, Incident, Maintenance, PublicStatusPage, StatusPageHeartbeats, StatusPageMonitor,
 };
 use serde::Deserialize;
 
@@ -182,109 +181,6 @@ fn take_preload(slug: &str) -> Option<PublicStatusPage> {
         .filter(|p| p.config.slug == slug)
 }
 
-/// One `<script>` element of an analytics snippet.
-#[derive(Debug, PartialEq, Default)]
-pub struct Script {
-    pub src: Option<String>,
-    pub attrs: Vec<(&'static str, String)>,
-    pub body: Option<String>,
-}
-
-/// The analytics snippet of a page as script elements (upstream server/analytics/*.js); empty when the
-/// configuration is incomplete. Values go into JS as JSON string literals.
-pub fn analytics_scripts(cfg: &Config) -> Vec<Script> {
-    let clean = |s: &Option<String>| {
-        s.as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-    };
-    let Some(id) = clean(&cfg.analytics_id) else {
-        return vec![];
-    };
-    let url = clean(&cfg.analytics_script_url);
-    let js = |s: &str| serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into());
-    let hosted = |id_attr: &'static str| {
-        url.clone()
-            .map(|u| {
-                vec![Script {
-                    src: Some(u),
-                    attrs: vec![("defer", String::new()), (id_attr, id.clone())],
-                    body: None,
-                }]
-            })
-            .unwrap_or_default()
-    };
-    match cfg.analytics_type.as_deref() {
-        Some("google") => vec![
-            Script {
-                src: Some(format!("https://www.googletagmanager.com/gtag/js?id={id}")),
-                attrs: vec![("async", String::new())],
-                body: None,
-            },
-            Script {
-                body: Some(format!(
-                    "window.dataLayer = window.dataLayer || []; function gtag(){{dataLayer.push(arguments);}} gtag('js', new Date());gtag('config', {});",
-                    js(&id)
-                )),
-                ..Default::default()
-            },
-        ],
-        Some("umami") => hosted("data-website-id"),
-        Some("plausible") => hosted("data-domain"),
-        Some("rybbit") => hosted("data-site-id"),
-        Some("matomo") => url
-            .map(|u| {
-                vec![
-                    Script {
-                        body: Some(format!(
-                            "var _paq = window._paq = window._paq || []; _paq.push(['trackPageView']); _paq.push(['enableLinkTracking']); _paq.push(['setTrackerUrl', {}]); _paq.push(['setSiteId', {}]);",
-                            js(&format!("//{u}/matomo.php")),
-                            js(&id)
-                        )),
-                        ..Default::default()
-                    },
-                    Script {
-                        src: Some(format!("//{u}/matomo.js")),
-                        attrs: vec![("async", String::new())],
-                        body: None,
-                    },
-                ]
-            })
-            .unwrap_or_default(),
-        _ => vec![],
-    }
-}
-
-/// Adds the analytics snippet once; the server-rendered page already carries it (id `ruptime-analytics`).
-fn inject_analytics(cfg: &Config) {
-    let Some(doc) = document() else { return };
-    if doc.get_element_by_id("ruptime-analytics").is_some() {
-        return;
-    }
-    let Ok(Some(head)) = doc.query_selector("head") else {
-        return;
-    };
-    for (i, s) in analytics_scripts(cfg).into_iter().enumerate() {
-        let Ok(el) = doc.create_element("script") else {
-            continue;
-        };
-        if i == 0 {
-            el.set_id("ruptime-analytics");
-        }
-        if let Some(src) = &s.src {
-            let _ = el.set_attribute("src", src);
-        }
-        for (k, v) in &s.attrs {
-            let _ = el.set_attribute(k, v);
-        }
-        if let Some(body) = &s.body {
-            el.set_text_content(Some(body));
-        }
-        let _ = head.append_child(&el);
-    }
-}
-
 /// Group ids in the `collapse=` pairs of a query string (upstream PublicGroupList.getCollapsedList).
 pub fn collapsed_ids(search: &str) -> Vec<String> {
     search
@@ -360,7 +256,6 @@ pub fn StatusPage() -> impl IntoView {
                     set_title(&p.config.title);
                     set_document_theme(&p.config.theme, p.config.accent_color.as_deref());
                     apply_head(&slug, p.config.icon.as_deref());
-                    inject_analytics(&p.config);
                     page.set(Some(p));
                     error.set(None);
                 }
@@ -494,9 +389,10 @@ pub fn StatusPage() -> impl IntoView {
                         <h1 class="sp-title">{cfg.title.clone()}</h1>
                     </header>
                     <Show when=move || logged_in.get()>
+                        // rel=external: a full page load leaves the analytics script and its policy behind.
                         <div class="sp-admin">
-                            <a class="btn btn-primary" href=edit_href.clone()><Icon name="edit"/> " " {t("Edit Status Page")}</a>
-                            <a class="btn btn-primary" href="/manage-status-page"><Icon name="dashboard"/> " " {t("Go to Dashboard")}</a>
+                            <a class="btn btn-primary" href=edit_href.clone() rel="external"><Icon name="edit"/> " " {t("Edit Status Page")}</a>
+                            <a class="btn btn-primary" href="/manage-status-page" rel="external"><Icon name="dashboard"/> " " {t("Go to Dashboard")}</a>
                         </div>
                     </Show>
                     {p.incidents.iter().filter(|i| i.pin && !i.resolved).map(incident_banner).collect_view()}
@@ -774,61 +670,6 @@ mod tests {
         assert_eq!(on_accent("#1a2b3c"), "#ffffff");
         assert_eq!(on_accent("#00ff00"), "#0b2e17");
         assert_eq!(on_accent("#000000"), "#ffffff");
-    }
-
-    fn cfg(ty: &str, id: &str, url: Option<&str>) -> Config {
-        Config {
-            analytics_type: Some(ty.into()),
-            analytics_id: Some(id.into()),
-            analytics_script_url: url.map(String::from),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn analytics_snippets() {
-        let g = analytics_scripts(&cfg("google", " G-1 ", None));
-        assert_eq!(
-            g[0].src.as_deref(),
-            Some("https://www.googletagmanager.com/gtag/js?id=G-1")
-        );
-        assert!(
-            g[1].body
-                .as_deref()
-                .is_some_and(|b| b.ends_with("gtag('config', \"G-1\");"))
-        );
-        // The id cannot leave its string literal.
-        let g = analytics_scripts(&cfg("google", "');alert(1)//\"</script>", None));
-        assert!(
-            g[1].body
-                .as_deref()
-                .is_some_and(|b| b.contains(r#"gtag('config', "');alert(1)//\"</script>");"#))
-        );
-
-        let u = analytics_scripts(&cfg("umami", "abc", Some("https://u.example/script.js")));
-        assert_eq!(u.len(), 1);
-        assert_eq!(u[0].src.as_deref(), Some("https://u.example/script.js"));
-        assert!(u[0].attrs.contains(&("data-website-id", "abc".into())));
-        let p = analytics_scripts(&cfg(
-            "plausible",
-            "example.com",
-            Some("https://p.example/js/script.js"),
-        ));
-        assert!(p[0].attrs.contains(&("data-domain", "example.com".into())));
-        let r = analytics_scripts(&cfg("rybbit", "7", Some("https://r.example/api/script.js")));
-        assert!(r[0].attrs.contains(&("data-site-id", "7".into())));
-        let m = analytics_scripts(&cfg("matomo", "3", Some("matomo.example")));
-        assert!(m[0].body.as_deref().is_some_and(|b| {
-            b.contains(r#"['setTrackerUrl', "//matomo.example/matomo.php"]"#)
-                && b.contains(r#"['setSiteId', "3"]"#)
-        }));
-        assert_eq!(m[1].src.as_deref(), Some("//matomo.example/matomo.js"));
-
-        // Incomplete or unknown configurations inject nothing.
-        assert!(analytics_scripts(&cfg("umami", "abc", None)).is_empty());
-        assert!(analytics_scripts(&cfg("google", " ", None)).is_empty());
-        assert!(analytics_scripts(&cfg("other", "x", Some("y"))).is_empty());
-        assert!(analytics_scripts(&Config::default()).is_empty());
     }
 
     #[test]

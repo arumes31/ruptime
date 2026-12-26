@@ -43,5 +43,8 @@ chromiumoxide = "0.9.1"
 async-tungstenite = { version = "0.32", default-features = false, features = ["tokio-rustls-webpki-roots"] }
 oracle = { version = "0.6.3", optional = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock = "0.4.8"
+
 [features]
 oracle = ["dep:oracle"]

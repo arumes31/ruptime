@@ -19,6 +19,7 @@ tracing = { workspace = true }
 ruptime-auth = { workspace = true }
 ruptime-engine = { workspace = true }
 base64 = { workspace = true }
+url = { workspace = true }
 
 [dev-dependencies]
 reqwest = { workspace = true }

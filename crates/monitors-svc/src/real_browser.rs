@@ -1,12 +1,15 @@
 //! Monitor type `real-browser`. Upstream: server/monitor-types/real-browser-monitor-type.js.
 //! Uses CDP (chromiumoxide): a remote browser is a Chrome DevTools endpoint (upstream connects to a
 //! Playwright server instead, which has no Rust client), otherwise a local Chrome/Chromium is launched.
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use chromiumoxide::browser::BrowserConfigBuilder;
 use chromiumoxide::cdp::browser_protocol::page::CaptureScreenshotFormat;
 use chromiumoxide::cdp::browser_protocol::target::{
     CreateBrowserContextParams, CreateTargetParams,
 };
+use chromiumoxide::detection::default_executable;
 use chromiumoxide::page::ScreenshotParams;
 use chromiumoxide::{Browser, BrowserConfig};
 use futures::StreamExt;
@@ -15,6 +18,8 @@ use ruptime_plugin::ruptime_core::{Field, Monitor};
 use ruptime_plugin::{CheckContext, CheckResult, MonitorType};
 use serde_json::Value;
 
+#[cfg(target_os = "linux")]
+use crate::confine;
 use crate::util::{elapsed_ms, interval_deadline};
 
 pub struct RealBrowser;
@@ -219,21 +224,24 @@ impl Session {
     async fn local(executable: Option<&str>) -> anyhow::Result<Self> {
         let profile =
             std::env::temp_dir().join(format!("ruptime-chrome-{:016x}", rand::random::<u64>()));
+        let exe = match chrome_executable(executable)? {
+            Some(exe) => exe.into(),
+            None => default_executable(Default::default()).map_err(|_| {
+                anyhow::anyhow!(
+                    "Chromium not found, please specify Chromium executable path in the settings page."
+                )
+            })?,
+        };
         let mut builder = BrowserConfig::builder().user_data_dir(&profile);
-        // Docker's default seccomp profile blocks Chrome's sandbox; the container is the sandbox there.
+        // Docker's default seccomp profile blocks Chrome's sandbox: `confine` takes its place there.
         if std::env::var_os("RUPTIME_CONTAINER").is_some() {
             // Docker's 64 MB /dev/shm crashes Chromium on heavy pages; use /tmp instead
             builder = builder.no_sandbox().arg("--disable-dev-shm-usage");
-        }
-        if let Some(exe) = chrome_executable(executable)? {
+            builder = confined(builder, exe, &profile).await?;
+        } else {
             builder = builder.chrome_executable(exe);
         }
-        let config = builder.build().map_err(|_| {
-            anyhow::anyhow!(
-                "Chromium not found, please specify Chromium executable path in the settings page."
-            )
-        })?;
-        match Browser::launch(config).await {
+        match Browser::launch(builder.build().map_err(anyhow::Error::msg)?).await {
             Ok((browser, handler)) => Self::open(browser, handler, Some(profile)).await,
             Err(e) => {
                 let _ = tokio::fs::remove_dir_all(&profile).await;
@@ -259,6 +267,42 @@ impl Session {
         }
         self.events.abort();
     }
+}
+
+/// The browser locked into its `profile` directory (see `confine`), or as it is on a kernel without Landlock.
+#[cfg(target_os = "linux")]
+async fn confined(
+    builder: BrowserConfigBuilder,
+    exe: PathBuf,
+    profile: &Path,
+) -> anyhow::Result<BrowserConfigBuilder> {
+    static SUPPORTED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        let ok = confine::supported();
+        if !ok {
+            tracing::warn!(
+                "This kernel has no Landlock: Chromium runs unconfined. Use a remote browser if monitors open untrusted pages."
+            );
+        }
+        ok
+    });
+    if !*SUPPORTED {
+        return Ok(builder.chrome_executable(exe));
+    }
+    // The directory has to exist before the browser is locked into it.
+    tokio::fs::create_dir(profile).await?;
+    Ok(builder
+        .chrome_executable(std::env::current_exe()?)
+        .env(confine::EXE, exe.to_string_lossy())
+        .env(confine::DIR, profile.to_string_lossy()))
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn confined(
+    builder: BrowserConfigBuilder,
+    exe: PathBuf,
+    _profile: &Path,
+) -> anyhow::Result<BrowserConfigBuilder> {
+    Ok(builder.chrome_executable(exe))
 }
 
 /// Upstream `testRemoteBrowser`: connect over CDP and return the browser version.
